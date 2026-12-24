@@ -6,8 +6,8 @@ use key.{Key, NONE}
 use layout.{
     ARRAY, BYTES, Cell, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, PROP_TABLE,
     PROTO_CACHED, PropEntry, PropTable, SHAPE_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_PARTED, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP, STRING, Shape,
-    Sparse, Text, Thrown
+    SHAPE_FROZEN, SHAPE_MANY_CHILDREN, SHAPE_PARTED, SHAPE_SEALED, SHAPE_UNBUILT, SPARSE_CAP,
+    STRING, Shape, Sparse, Text, Thrown
 }
 use platform.pages_unmap
 use roots.shape_drop_dead
@@ -593,8 +593,7 @@ impl Vm {
             }
             c = next
         }
-        let fits = s.cell.aux == c.cell.aux &&
-            ool_cap_for(s, s.slots) == ool_cap_for(c, c.slots)
+        let fits = s.cell.aux == c.cell.aux && ool_cap_for(s, s.slots) == ool_cap_for(c, c.slots)
         if fits { Some(c) } else { None }
     }
     pub fn dictionary_remove(mut self, s: Gc<Shape>, key: Key) -> Gc<Shape>
@@ -653,12 +652,20 @@ impl Vm {
         s.now().key = 0
         s.now().child = 0
         s.now().sflags = SHAPE_DICTIONARY
+        self.heap.disabled += 1
         self.shapes.building = o.bits
         self.object_open(o, n)?
     }
-    pub fn object_done(mut self) {
+    pub fn object_done(mut self, o: Gc<Object>)
+        fails Thrown
+    {
+        let s = self.shape_of(o)
+        let (room, held) = (self.shapes.room, ool_cap_for(s, s.slots))
         self.shapes.building = 0
         self.shapes.room = 0
+        let fitted = if room == held { Ok(()) } else { try self.storage_grow(o, held, 0) }
+        self.heap.disabled -= 1
+        fitted?
     }
     pub fn object_open(mut self, o: Gc<Object>, n: usize)
         fails Thrown

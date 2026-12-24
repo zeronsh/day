@@ -24,6 +24,7 @@ use builtin_typed
 use builtin_weak
 
 use elements.nothing
+use gc.collect
 use known.KNOWN
 use layout.{
     ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION,
@@ -33,9 +34,11 @@ use member_table.{GLOBAL_LIST, SPACE_NAMES, TITLES, Title, list_put, listed}
 use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
 use protos
 use protos.PROTOS
-use shape.{CONFIGURABLE, HIDDEN}
+use shape.{CONFIGURABLE, HIDDEN, ool_cap_for}
+use sizes.{BLOCK, GRANULE}
 use value.{FALSE, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
+use watch.watch
 
 const NONE: u8 = 255
 const CTORS: u64 = 256
@@ -589,10 +592,21 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     }
     let base = vm.protos.object
     let global = unbuilt(mut vm, GLOBAL, 16, base, 0)?
-    vm.object_begin(global, PROTOS + SPACE_NAMES.len + listed(GLOBAL_LIST) + more.len)?
     global.mark(EXOTIC)
     vm.global = global.link()
     vm.lexicals = vm.object_new(Link.none())?.link()
+    let filled = try global_fill(mut vm, global, more)
+    let done = try vm.object_done(global)
+    vm.shapes.booting = false
+    filled?
+    done?
+}
+
+fn global_fill(mut vm: Vm, global: Gc<Object>, more: [Member])
+    fails Thrown
+{
+    vm.object_begin(global, PROTOS + SPACE_NAMES.len + listed(GLOBAL_LIST) + more.len)?
+    let base = vm.protos.object
     let itself = vm.names.globalThis
     vm.put(global, itself, global.value(), HIDDEN)?
     for (i, c) in TITLES.iter().enumerate() {
@@ -625,8 +639,6 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     }
     list_put(mut vm, global, GLOBAL_LIST)?
     members(mut vm, global, more)?
-    vm.object_done()
-    vm.shapes.booting = false
 }
 
 pub fn build(mut vm: Vm, o: Gc<Object>, builder: u64)
@@ -671,4 +683,25 @@ pub fn build(mut vm: Vm, o: Gc<Object>, builder: u64)
         let iterator = vm.names.Symbol_iterator
         vm.arguments.values = vm.get(o.value(), iterator)?
     }
+}
+
+test "a realm made while the heap collects all the time is whole"(stress: u8) {
+    var vm = vm_new() else { return }
+    vm.heap.stress = stress as u32 % 8
+    vm.heap.watcher = Some(watch)
+    if try realm_open(mut vm) is Err(_) { panic("no realm") }
+    let Some(global) = vm.global.get() else { panic("no global object") }
+    let s = vm.shape_of(global)
+    expect vm.heap.disabled == 0 && vm.shapes.building == 0
+    expect s.count as usize <= PROTOS + SPACE_NAMES.len + listed(GLOBAL_LIST)
+    let start = vm.heap.offset(global.it().bf as u64 - 16 - 8 * ool_cap_for(s, s.slots) as u64)
+    expect start % BLOCK % (vm.heap.block((start / BLOCK) as u32).units as u64 * GRANULE) == 0
+    collect(mut vm)
+    for c in TITLES {
+        if c.name == "" || c.hidden { continue }
+        let Ok(key) = try key_named(mut vm, c.name) else { panic("no name") }
+        let Ok(v) = try vm.get(global.value(), key) else { panic("no constructor") }
+        expect v.is_callable()
+    }
+    vm.close()
 }
