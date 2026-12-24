@@ -87,6 +87,7 @@ pub fn is_id_continue(c: u32) -> bool {
     }
 }
 
+@noinline
 fn is_case_ignorable(c: u32) -> bool {
     if is_one_of(c, IGNORABLE) { return true }
     match c {
@@ -130,6 +131,7 @@ const RUN_UP: u32 = 0
 const RUN_DOWN: u32 = 1
 const RUN_ALTERNATES: u32 = 2
 
+@noinline
 pub fn change_case(c: u32, up: bool) -> u32 {
     if c < 0x80 { return if c -% (if up { 97 } else { 65 }) < 26 { c ^ 32 } else { c } }
     if c >= 0x20000 { return c }
@@ -257,13 +259,13 @@ pub struct Units {
 impl Units {
     @inline
     pub fn is_wide(self) -> bool { self.all >= 0x100 }
-    @inline
+    @noinline
     fn put(mut self, unit: u16, mut to: [u16]) {
         if self.len < to.len { to[self.len] = unit }
         self.len = self.len +% 1
         self.all |= unit
     }
-    @inline
+    @noinline
     fn put_point(mut self, c: u32, mut to: [u16]) {
         if c < 0x10000 || c >= 0x110000 { return self.put(c as u16, mut to) }
         let (lead, trail) = surrogates(c)
@@ -300,6 +302,7 @@ pub fn code_point_before(text: [u16], i: usize) -> (u32, usize)
     (d, 1)
 }
 
+@noinline
 fn ends_word(text: [u16], at: usize) -> bool
     requires at < text.len
 {

@@ -1,28 +1,42 @@
 const SLOTS: usize = 128
 const HALF: u16 = 2048
 
-pub struct Packed<const MODELS: usize> {
+pub struct Packed {
     data: [u8]
     at: usize = 0
     range: u32 = 0xffff_ffff
     code: u32 = 0
-    odds: [[u16; SLOTS]; MODELS]
+    models: usize
+    odds: Vec<u16>
+    invariant odds.len == models * SLOTS
 }
 
-impl<const MODELS: usize> Packed<MODELS> {
-    pub fn new(data: [u8]) -> Packed<MODELS> {
-        var p: Packed<MODELS> = Packed { data, odds: [[HALF; SLOTS]; MODELS] }
-        for _ in 0..4 { p.refill() }
+impl Packed {
+    pub fn new(data: [u8], models: usize) -> Packed
+        needs Alloc
+        requires models <= 1024
+        ensures result.models == models
+    {
+        var p = Packed { data, models, odds: [0; models * SLOTS] }
+        while p.at < 4
+            invariant p.models == models
+        {
+            p.refill()
+        }
         p
     }
-    @inline
-    fn refill(mut self) {
+    @noinline
+    fn refill(mut self)
+        ensures self.models == old(self).models
+    {
         let next = if self.at < self.data.len { self.data[self.at] as u32 } else { 0 }
         self.code = self.code << 8 | next
         self.at = self.at +% 1
     }
-    @inline
-    fn choose(mut self, bound: u32) -> bool {
+    @noinline
+    fn choose(mut self, bound: u32) -> bool
+        ensures self.models == old(self).models
+    {
         let high = self.code >= bound
         if high {
             self.code = self.code -% bound
@@ -30,33 +44,35 @@ impl<const MODELS: usize> Packed<MODELS> {
         } else {
             self.range = bound
         }
-        for _ in 0..2 {
+        for _ in 0..2
+            invariant self.models == old(self).models
+        {
             if self.range >= 1 << 24 { break }
             self.range <<= 8
             self.refill()
         }
         high
     }
+    @noinline
     fn bit(mut self, model: usize, slot: usize) -> u32
-        requires model < MODELS && slot < SLOTS
-        ensures result <= 1
+        requires model < self.models && slot < SLOTS
+        ensures result <= 1 && self.models == old(self).models
     {
-        let odds = self.odds[model][slot]
+        let odds = self.odds[model * SLOTS + slot] ^ HALF
         let high = self.choose((self.range >> 12) *% odds as u32)
-        self.odds[model][slot] = if high {
-            odds -% (odds >> 4)
-        } else {
-            odds +% (4096u16 -% odds >> 4)
-        }
+        let next = if high { odds -% odds / 16 } else { odds +% (4096u16 -% odds) / 16 }
+        self.odds[model * SLOTS + slot] = next ^ HALF
         if high { 1 } else { 0 }
     }
     pub fn number(mut self, model: usize) -> u32
-        requires model < MODELS
+        requires model < self.models
+        ensures self.models == old(self).models
     {
         if self.bit(model, 0) == 0 { return 0 }
         var node = 1usize
         for i in 0..5
-            invariant node >= 1 && node < 64
+            invariant node >= 1 && node < 64 && model < self.models
+            invariant self.models == old(self).models
             invariant i == 0 implies node < 2
             invariant i == 1 implies node < 4
             invariant i == 2 implies node < 8
@@ -67,7 +83,9 @@ impl<const MODELS: usize> Packed<MODELS> {
         }
         let size = node % 32
         var value = 1u32
-        for _ in 1..size {
+        for _ in 1..size
+            invariant model < self.models && self.models == old(self).models
+        {
             let next = if value < 4 {
                 self.bit(model, (32 + size * 4 + value as usize) % SLOTS)
             } else if self.choose((self.range >> 12) *% HALF as u32) {
