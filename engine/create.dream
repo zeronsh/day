@@ -19,22 +19,50 @@ const TEMPLATE_MOST: u32 = 62
 const DIRECT: usize = 14
 
 @inline
-pub fn copy_pairs(from: Regs, to: Regs, n: u64) {
+pub fn copy_pairs(from: Regs, to: Regs, pairs: u64) {
     var j = 0u64
-    while unlikely(j < n) {
-        let (a, b) = (from.pick(j), from.pick(j + 1))
-        to.put(j, a)
-        to.put(j + 1, b)
-        j += 2
+    while unlikely(j < pairs)
+        decreases pairs - j
+    {
+        let (a, b) = (from.pick(j *% 2), from.pick(j *% 2 +% 1))
+        to.put(j *% 2, a)
+        to.put(j *% 2 +% 1, b)
+        j += 1
     }
 }
 
 const FEW: u64 = 8
+pub const ROW: u64 = 24
 
 @inline
 pub fn copy_values(from: Regs, to: Regs, n: u64) {
     if unlikely(n > FEW) { return memory_copy(to.at as usize, from.at as usize, n as usize * 8) }
-    copy_pairs(from, to, n)
+    copy_pairs(from, to, n / 2)
+    if n % 2 == 1 { to.put(n - 1, from.pick(n - 1)) }
+}
+
+@inline
+pub fn units_after(head: u64, n: u64) -> usize
+    requires head % 16 == 8 && head <= 128 && n <= 0x1000_0000
+    ensures result as u64 * 16 >= head + slots_filled(n) * 8
+    ensures result as u64 * 16 < head + slots_filled(n) * 8 + 16
+{
+    (head / 16 + 1 + n / 2) as usize
+}
+
+pub fn slots_filled(n: u64) -> u64
+    requires n <= 0x1000_0000
+{
+    n / 2 * 2 + 1
+}
+
+@inline
+pub fn fill_slots(from: Regs, to: Regs, n: u64)
+    requires n <= 0x1000_0000
+{
+    to.put(0, from.pick(0))
+    copy_pairs(from.above(1), to.above(1), n / 2)
+    if n % 2 == 0 { to.put(n, EMPTY) }
 }
 
 @op
@@ -81,7 +109,7 @@ pub fn op_new_object_lit() {
     let o: Gc<Object> = cell.to()
     o.now().bf = nothing()
     let to = Regs { at: o.bits + 16 }
-    copy_pairs(r.above(i.b() as u64), to, head >> 56)
+    copy_pairs(r.above(i.b() as u64), to, head >> 57)
     if template.n & 1 != 0 { to.put(template.n as u64, EMPTY) }
     r.set(i.a(), o.value())
     go! {}
@@ -146,13 +174,13 @@ pub fn op_new_array() {
 }
 
 @inline
-pub fn fill_array(a: Gc<Object>, from: Regs, n: u64) {
+pub fn fill_array(a: Gc<Object>, from: Regs, n: u64)
+    requires n <= 0x1000_0000
+{
     let to = Regs { at: a.bits + 24 }
     a.now().bf = to.at as usize
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
-    to.put(0, from.pick(0))
-    copy_pairs(from.above(1), to.above(1), (n | 1) - 1)
-    if n & 1 == 0 { to.put(n, EMPTY) }
+    fill_slots(from, to, n)
 }
 
 @op
@@ -231,4 +259,9 @@ fn push_all(mut vm: Vm, i: Ins, r: Regs)
 {
     let a: Gc<Object> = Gc.at(r.get(i.a()).bits)
     for v in r.above(i.b() as u64).values(i.c() as u64) { vm.array_push(a, v)? }
+}
+
+law a_filled_row_is_one_slot_and_its_pairs {
+    any n: u32
+    n <= 0x1000_0000 implies slots_filled(n as u64) == 1 + 2 * (n as u64 / 2) && slots_filled(n as u64) >= n as u64
 }

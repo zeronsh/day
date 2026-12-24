@@ -1,6 +1,7 @@
 use arguments.arguments_shown
 use bytecode.{Ins, Op}
 use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
+use create.{ROW, units_after}
 use cursor.{
     ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_VALUES,
     STRING_POINTS, outcome_open
@@ -316,7 +317,7 @@ fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) ->
     let head = vm.array_header
     let cap = held + n + spare
     if cap -% 1 >= JOINED_MOST || head == 0 || vm.shapes.indexed_protos { return None }
-    let units = 2 + cap as usize / 2
+    let units = units_after(ROW, cap)
     let o: Gc<Object> = vm.heap.bump_run(units, units, head)?.to()
     let to = Regs { at: o.bits + 24 }
     o.now().bf = to.at as usize

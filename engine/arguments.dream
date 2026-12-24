@@ -1,7 +1,7 @@
 use builtin_function.restricted
 use bytecode.Ins
 use calls.{arguments_pad, frame_argc, is_entry, op_unwind, stack_low}
-use create.{copy_pairs, copy_values, fill_array}
+use create.{ROW, copy_values, fill_array, fill_slots, units_after}
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc, barrier_cell}
@@ -106,7 +106,7 @@ pub fn op_create_args() {
         vm.argc = n
         jump! { op_create_args_slow }
     }
-    let units = 4 + n as usize / 2
+    let units = units_after(BARE, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else {
         vm.argc = n
         jump! { op_create_args_slow }
@@ -115,8 +115,7 @@ pub fn op_create_args() {
     let to = Regs { at: cell.bits + BARE }
     cell.to<Object>().now().bf = to.at as usize
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
-    copy_pairs(r.above(1), to, (n + 1) / 2 * 2)
-    if n & 1 == 0 { to.put(n, EMPTY) }
+    fill_slots(r.above(1), to, n)
     r.set(i.a(), cell.value())
     go! {}
 }
@@ -242,7 +241,7 @@ pub fn op_create_rest() {
     if i.x() != 0 || head == 0 { jump! { op_create_rest_slow } }
     let n = (frame_argc(vm, r) as i64 - i.b() as i64) as u64
     if unlikely(n -% 1 >= ARRAY_DIRECT) { jump! { op_create_rest_slow } }
-    let units = 2 + n as usize / 2
+    let units = units_after(ROW, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_rest_slow } }
     fill_array(cell.to(), r.above(1 + i.b() as u64), n)
     r.set(i.a(), cell.value())
