@@ -2028,6 +2028,36 @@ ghost fn single(a: [u64])
     assert power(0) == 1
 }
 
+ghost fn squared_single(r: [u64], was: [u64], m: usize)
+    requires was.len == 1 && r.len >= 2 && m == (if r[1] != 0 { 2 } else { 1 })
+    requires r[0] + r[1] * (HALF * HALF) == was[0] * was[0]
+    ensures value(r[..m]) == value(was) * value(was)
+{
+    assert value(was) == was[0] by single(was)
+    assert value(r[..1]) == r[0] by single(r[..1])
+    assert value(r[..2]) == value(r[..1]) + r[1] * power(1) by longer(r, 1)
+    assert power(1) == HALF * HALF * power(0)
+    assert power(0) == 1
+}
+
+ghost fn times_single(r: [u64], t: [u64], was: [u64], a: [u64], high: u64, m: usize)
+    requires a.len == 1 && was.len == t.len && t.len < r.len && r[..t.len] == t && r[t.len] == high
+    requires m == (if high != 0 { t.len + 1 } else { t.len })
+    requires value(t) + high * power(t.len) == value(was) * a[0]
+    ensures value(r[..m]) == value(was) * value(a)
+{
+    let n = t.len
+    assert value(a) == a[0] by single(a)
+    assert value(was) * a[0] == value(was) * value(a) by times_value(a, a[0], was)
+    assert value(r[..n]) == value(t) by same_value(r[..n], t)
+    if high == 0 {
+        assert high * power(n) == 0 by scaled(high, 0, power(n))
+    } else {
+        assert value(r[..n + 1]) == value(r[..n]) + r[n] * power(n) by longer(r, n)
+        assert r[n] * power(n) == high * power(n) by scaled(r[n], high, power(n))
+    }
+}
+
 ghost fn parted(x: u64, y: u64, n: usize)
     requires y <= x
     ensures (x - y) * power(n) + y * power(n) == x * power(n)

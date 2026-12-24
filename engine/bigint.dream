@@ -360,9 +360,15 @@ fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
     let r = blank(mut vm, min(n, most / 64 + 2))?
     let n = min(n, most / 64 + 2)
     if n < x.limbs.len { fail too_large(mut vm) }
-    let t = scratch(mut vm, 5 * n)?
-    let done = try limbs_exp(mut r.space(n), x.limbs, e, mut limbs_in(t, 5 * n), NEVER)
-    buffer_free(mut vm, t)
+    let done = if 5 * n <= ROOM {
+        var t = [0u64; ROOM]
+        try limbs_exp(mut r.space(n), x.limbs, e, mut t, NEVER)
+    } else {
+        let t = scratch(mut vm, 5 * n)?
+        let done = try limbs_exp(mut r.space(n), x.limbs, e, mut limbs_in(t, 5 * n), NEVER)
+        buffer_free(mut vm, t)
+        done
+    }
     let Ok(made) = done else { fail halted(mut vm) }
     let Some(len) = made else { fail too_large(mut vm) }
     checked(mut vm, r, Signed { len, negative: minus })?

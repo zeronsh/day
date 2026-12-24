@@ -178,6 +178,12 @@ fn op_compare_any() {
         r.set(i.a(), Value.bool(judged(i.op_byte() as usize, order)))
         go! {}
     }
+    jump! { op_compare_other }
+}
+
+@op
+@noinline
+fn op_compare_other() {
     slow_set! {
         compare_value(mut vm, i.op_byte() as usize, r.get(i.b()), r.get(i.c()))
     }
@@ -227,14 +233,22 @@ fn op_compare_jump_far() {
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
     let (a, b) = compared(i, r, k)
-    var holds = false
-    if small_order(a, b, m) is Some(order) {
-        holds = judged(c, order)
-    } else {
-        sync(mut vm, pc, r, k)
-        let Ok(told) = try compare_any(mut vm, c, a, b) else { jump! { op_unwind } }
-        holds = told
+    let Some(order) = small_order(a, b, m) else { jump! { op_compare_jump_other } }
+    if judged(c, order) != negated {
+        let pc = pc.jump(i.far_c())
+        go! {}
     }
+    go! {}
+}
+
+@op
+@noinline
+fn op_compare_jump_other() {
+    let acc = 0.0
+    let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
+    let (a, b) = compared(i, r, k)
+    sync(mut vm, pc, r, k)
+    let Ok(holds) = try compare_any(mut vm, c, a, b) else { jump! { op_unwind } }
     if holds != negated {
         let pc = pc.jump(i.far_c())
         go! {}

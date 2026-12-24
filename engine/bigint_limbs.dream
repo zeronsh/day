@@ -2675,6 +2675,15 @@ fn square_back(mut r: [u64], n: usize, mut t: [u64], stop: Halt) -> usize
     ensures 0 < result && result <= r.len
     ensures value(r[..result]) == value(old(r)[..n]) * value(old(r)[..n])
 {
+    if n == 1 {
+        ghost let was = r[..1]
+        let (low, high) = r[0].mul_full(r[0])
+        r[0] = low
+        r[1] = high
+        let m = 1 + (high != 0) as usize
+        assert value(r[..m]) == value(was) * value(was) by squared_single(r, was, m)
+        return m
+    }
     let w = 2 * n
     square_sparse(mut t[..w], r[..n], mut t[w..], stop)?
     take_back(mut r, t, w)
@@ -2687,6 +2696,15 @@ fn multiply_back(mut r: [u64], n: usize, a: [u64], mut t: [u64], stop: Halt) -> 
     ensures 0 < result && result <= r.len
     ensures value(r[..result]) == value(old(r)[..n]) * value(a)
 {
+    if a.len == 1 {
+        ghost let was = r[..n]
+        let high = times(mut t[..n], r[..n], a[0])
+        copy(mut r[..n], t[..n])
+        r[n] = high
+        let m = n + (high != 0) as usize
+        assert value(r[..m]) == value(was) * value(a) by times_single(r, t[..n], was, a, high, m)
+        return m
+    }
     let w = n + a.len
     multiply_sparse(mut t[..w], r[..n], a, mut t[w..], stop)?
     take_back(mut r, t, w)
