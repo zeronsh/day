@@ -11,7 +11,9 @@ use function.{closure_new, upvalues_of}
 use gc.{alloc, alloc_leaf, barrier_cell, collect, lull_begin, lull_end}
 use image.{Image, open}
 use key.Key
-use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
+use layout.{
+    BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, STR_ATOM, Source, Template, Text, Thrown
+}
 use module.{
     Counts, Exported, Imported, export_put, import_put, module_new, request_put, slot_code, slot_put
 }
@@ -203,9 +205,8 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             } else {
                 made.names.count() as u64 + (at - FRESH) as u64
             }
-            let known = memo.pick(i)
-            if known != EMPTY && !as_name { return known }
-            let v = if known.string() is Some(text) {
+            let v = if memo.pick(i).string() is Some(text) {
+                if !as_name || text.flags & STR_ATOM != 0 { return text.value() }
                 unique(mut vm, text)?
             } else {
                 word_new(mut vm, made.text(at), as_name)?
