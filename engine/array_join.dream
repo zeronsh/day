@@ -182,10 +182,6 @@ fn piece(mut vm: Vm, mut out: Builder, v: Value, local: bool, between: Gc<Text>)
     out.text(mut vm, between)?
 }
 
-fn is_flat(vm: Vm, o: Gc<Object>) -> bool {
-    (o.kind() == ARRAY || o.kind() == OBJECT) && o.is_dense() && vm.bare_above(o)
-}
-
 fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
     fails Thrown
 {
@@ -201,7 +197,7 @@ fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> 
         if v.is_number() || v.is_string() { return vm.to_text(v)?.value() }
         if v.is_nullish() || v == EMPTY { return vm.empty().value() }
     }
-    if !local && is_flat(vm, o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
+    if !local && vm.is_plain(o) && len == o.count() && woven(mut vm, o, between)? is Some(s) {
         return s.value()
     }
     if native_low(vm) { fail too_deep(mut vm) }
@@ -271,7 +267,7 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     let len = vm.length_of(e)?
     let end = n +% len
     if end > SAFE_LENGTH { fail too_far(mut vm) }
-    if fresh && a.count() == n && vm.is_plain(e) && end < EAGER {
+    if fresh && vm.is_plain(e) && len == e.count() && end < EAGER {
         vm.array_extend(a, e.values())?
         return end
     }

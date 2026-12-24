@@ -4,7 +4,7 @@ use std.cpu.likely
 use string.equal
 use value.{EMPTY, FALSE, NAN_BITS, NOT_CELL, TRUE, UNDEFINED, Value}
 use vm.Vm
-use walk.{Holes, Walk}
+use walk.{INDEXES, Holes, Walk}
 
 const LANES: usize = 4
 const AT_ONCE: usize = 16
@@ -175,7 +175,7 @@ pub fn array_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     if len == 0 { return Value.int(-1) }
     let wanted = arg(args, 0)
     let i = vm.relative(arg(args, 1), len, 0)?
-    if vm.is_plain(o) {
+    if vm.is_plain(o) && len <= INDEXES {
         let n = min(len, o.count())
         if i >= n || is_nan(wanted) { return Value.int(-1) }
         let found = value_first(mut vm, o.words(i, n), wanted)?

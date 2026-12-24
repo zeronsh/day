@@ -255,8 +255,8 @@ fn copied_out(mut vm: Vm, o: Gc<Object>, start: i64, count: i64) -> Gc<Object>
     requires start >= 0 && count >= 0
 {
     let end = start +| count
-    let counted = o.kind() == ARRAY || o.kind() == ARGUMENTS
-    if counted && o.is_dense() && vm.species_untouched(o)? && vm.bare_above(o) && end <= o.count() {
+    let ours = o.kind() != ARRAY || vm.species_untouched(o)?
+    if ours && vm.is_plain(o) && end <= o.count() {
         return vm.array_of(o.part(start, end))?
     }
     let made = vm.species_create(o, count)?

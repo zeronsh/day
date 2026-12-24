@@ -1,8 +1,8 @@
 use elements.{is_index_special, sparse_new}
 use gc.barrier_cell
 use layout.{
-    ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH, SLOW_ELEMENTS,
-    Sparse, Thrown
+    ARGUMENTS, ARRAY, Gc, IS_PROTO, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_FIXED_LENGTH,
+    SLOW_ELEMENTS, Sparse, Thrown
 }
 use property.{get_index, get_known, set_index}
 use shape.PLAIN
@@ -54,7 +54,9 @@ impl Vm {
     }
     @noinline
     pub fn is_plain(self, o: Gc<Object>) -> bool {
-        o.kind() == ARRAY && o.is_dense() && self.bare_above(o)
+        let kind = o.kind()
+        let counted = kind == ARRAY || kind == OBJECT || kind == ARGUMENTS
+        counted && o.is_dense() && self.bare_above(o)
     }
     @noinline
     pub fn is_growable(self, o: Gc<Object>) -> bool {
