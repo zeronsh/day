@@ -13,7 +13,12 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <Availability.h>
+#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 140400
 #include <os/os_sync_wait_on_address.h>
+#else
+int ownsync_wake_by_address_all(void *, size_t, uint32_t);
+#endif
 #else
 #include <linux/futex.h>
 #include <sys/syscall.h>
@@ -101,6 +106,8 @@ static void ring(_Atomic uint32_t *bell) {
 	atomic_fetch_add(bell, 1);
 #ifdef _WIN32
 	WakeByAddressAll((void *)bell);
+#elif defined(__APPLE__) && __MAC_OS_X_VERSION_MIN_REQUIRED < 140400
+	ownsync_wake_by_address_all((void *)bell, 4, 0);
 #elif defined(__APPLE__)
 	os_sync_wake_by_address_all((void *)bell, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 #else
@@ -117,7 +124,7 @@ void own_arm(stop *s) {
 	ring(&s->wake);
 }
 
-void day_interrupt(char *vm) {
+__attribute__((visibility("default"))) void day_interrupt(char *vm) {
 	stop *s = (stop *)(vm + atomic_load_explicit(&stop_offset, memory_order_relaxed));
 	atomic_fetch_add(&s->arming, 1);
 	atomic_store(&s->requested, 1);
