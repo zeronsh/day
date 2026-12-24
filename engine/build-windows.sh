@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/program" "$work/library" "$work/engine"
 flags="/nologo /machine:x64 /nodefaultlib /highentropyva:no /dynamicbase /nxcompat /opt:noref /Brepro"
 
-compiled() { "$dream" build $3 -O --small --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
+compiled() { "$dream" build $3 -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
 object() {
   python3 "$root/tools/settle-elf.py" "$1/day.elf" "$1/day.elf" || echo "the object stays as the compiler made it" >&2
   python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"

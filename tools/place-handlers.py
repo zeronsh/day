@@ -372,9 +372,10 @@ def space(data):
     return data, stats
 
 
-if len(sys.argv) not in (2, 3): sys.exit(USAGE)
-with open(sys.argv[1], "rb") as f: result, found = space(f.read())
-if len(sys.argv) == 3:
-    with open(sys.argv[2], "wb") as f: f.write(result)
-print(", ".join(f"{k} {v}" for k, v in found.items()))
-if not found["handlers"]: sys.exit("no handlers found")
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3): sys.exit(USAGE)
+    with open(sys.argv[1], "rb") as f: result, found = space(f.read())
+    if len(sys.argv) == 3:
+        with open(sys.argv[2], "wb") as f: f.write(result)
+    print(", ".join(f"{k} {v}" for k, v in found.items()))
+    if not found["handlers"]: sys.exit("no handlers found")

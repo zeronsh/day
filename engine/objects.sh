@@ -19,6 +19,7 @@ renamed() { perl -0777 -pi -e "$1" "$work/dream.o"; }
 shorter() {
   case $target in
     x86_64-linux) python3 "$root/tools/settle-elf.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
+    aarch64-linux) python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
     aarch64-macos)
       python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o"
       python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o" ;;
