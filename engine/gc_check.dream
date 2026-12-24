@@ -109,7 +109,22 @@ fn shaped(mut vm: Vm, kind: u8, shape: u64, count: usize) -> Made {
     Made { at: cell, first: cell + 24, told: cell + 16 }
 }
 
+fn slots_apart(mut vm: Vm, count: usize) -> Made {
+    let cell = plain(mut vm, OBJECT, 24)
+    let shape = made(try shape_cell(mut vm)).to<Shape>()
+    shape.now().slots = count as u32 + 1
+    put_head(cell, OBJECT, vm.heap.offset(shape.bits) / 16, 1)
+    barrier_cell(mut vm, Gc.at(cell))
+    let storage = made(try buffer_new(mut vm, 24 + count * 8, AUX)).bits
+    let end = storage + 16 + count as u64 * 8
+    put_word(end, 0)
+    put_word(cell + 8, end + 8)
+    barrier_cell(mut vm, Gc.at(cell))
+    Made { at: cell, first: storage + 16, told: cell + 16 }
+}
+
 fn cell_made(mut vm: Vm, shape: u64, kind: u8, count: usize) -> Made {
+    if kind == OBJECT && count % 3 == 1 { return slots_apart(mut vm, count) }
     if kind == ARRAY && count < INLINE_MOST { return array_whole(mut vm, shape, count) }
     if kind == ARRAY { return array_apart(mut vm, shape, count) }
     if kind == OBJECT || kind == FUNCTION || kind == HOST {
