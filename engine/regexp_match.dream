@@ -4,7 +4,7 @@ use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
     REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND,
     PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS,
-    RUN_LAZY, UNSET, Words, field_a, frame, high_half, low_half
+    RUN_LAZY, UNSET, Words, both, field_a, frame, high_half, low_half
 }
 use regexp_parse.STICKY
 use near.ahead
@@ -27,6 +27,7 @@ pub struct State {
     pub wide: bool = false
     base: Words = Words { at: 0 }
     unread: u64 = 0
+    high: u64 = 0
     pc: Words = Words { at: 0 }
     p: usize = 0
     top: Words = Words { at: 0 }
@@ -35,6 +36,8 @@ pub struct State {
 impl State {
     @inline
     fn reg(self, at: usize) -> Words { Words { at: place_of(self) +% at as u64 } }
+    @inline
+    fn far(self, frame: u64) -> Words { Words { at: self.high | frame >> 32 } }
     @inline
     fn first(self) -> Words { self.reg(REGISTERS) }
 }
@@ -114,7 +117,7 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.Capture, op_capture),
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
-        (Op.RestoreCount, op_restore_count),
+        (Op.PutBack, op_put_back),
         (Op.Save, op_save),
         (Op.Split, op_split),
         (Op.Branch, op_branch<1>),
@@ -217,7 +220,18 @@ comptime fn tail(to: Code) -> Code {
 
 macro go(input: Tokens) -> Code { tail(quote { next }) }
 
-macro undo(input: Tokens) -> Code { tail(quote { op_fail }) }
+macro undo(input: Tokens) -> Code {
+    let (i, pc, s) = (Code.ident("i"), Code.ident("pc"), Code.ident("s"))
+    let (d, h, top) = (Code.ident("d"), Code.ident("h"), Code.ident("top"))
+    quote {
+        let $top = $top.back(1)
+        let f = $top.word(0)
+        let $pc = $s.far(f)
+        let $i = $pc.word(0)
+        let $h = Here { text: $h.text, p: min(low_half(f), $h.text.len) }
+        become $d.entry($i % 256).run($i, $pc.on(1), mut $s, $d, $h, $top)
+    }
+}
 
 macro to(input: Tokens) -> Code { tail(quote { $input }) }
 
@@ -233,6 +247,8 @@ pub fn enter(how: u64, program: Program, mut s: State, h: Here) -> Found {
     let (first, code) = (s.first(), program.words())
     let regs = program.regs()
     if first.on(regs + 1).at > s.limit { return CROWDED }
+    if program.crosses() { return BROKEN }
+    s.high = code.at >> 32 << 32
     let unset: Simd<u64, 4> = Simd.splat(UNSET)
     var r = 0usize
     while r < regs
@@ -268,24 +284,7 @@ fn op_match() {
 }
 
 @op
-fn op_fail() {
-    let top = top.back(1)
-    let f = top.word(0)
-    let (p, pc) = (low_half(f), pc.left(f))
-    if p > h.text.len {
-        let h = Here { text: h.text, p: 0 }
-        to! { unset }
-    }
-    let h = Here { text: h.text, p }
-    go! {}
-}
-
-@op
-@noinline
-fn unset() {
-    s.reg(field_a(pc.word(0))).put(0, UNSET)
-    undo! {}
-}
+fn op_fail() { undo! {} }
 
 @op
 @cold
@@ -918,25 +917,31 @@ fn lazy<const W: usize>(
     requires from <= h.text.len && h.p <= from
 {
     let sets = pc.word(0)
-    let e = if kind_of(i, Op.LazyUnit) == UNIT {
-        find_unit<W>(h.text, from, high_half(i) as u32)
-    } else {
-        find<W, 1>(h.text, from, pc.high(i))
+    let units = kind_of(i, Op.LazyUnit) == UNIT
+    var there = Here { text: h.text, p: from }
+    var unit = letter! { W, there }
+    let stops = if units { unit == high_half(i) as u32 } else { holds! { pc.high(i), unit } }
+    if !stops || unit >= 256 {
+        let e = if units {
+            find_unit<W>(h.text, from, high_half(i) as u32)
+        } else {
+            find<W, 1>(h.text, from, pc.high(i))
+        }
+        if is_spent_on(mut s, e - h.p) { to! { spent } }
+        there = Here { text: h.text, p: e }
+        unit = letter! { W, there }
     }
-    if is_spent_on(mut s, e - h.p) { to! { spent } }
-    let there = Here { text: h.text, p: e }
-    let unit = letter! { W, there }
     if holds! { pc.low(sets), unit } {
         if holds! { pc.high(sets), unit } {
             if is_full(s, top) { to! { full } }
-            top.put(0, frame(e, pc.on(1)))
+            top.put(0, frame(there.p, pc.on(1)))
             let (pc, h, top) = (pc.on(2), there, top.on(1))
             go! {}
         }
         let (pc, h) = (pc.on(2), there)
         go! {}
     }
-    remember(i, s, e)
+    remember(i, s, there.p)
     undo! {}
 }
 
@@ -978,33 +983,44 @@ fn op_straight() {
 
 @op
 fn op_restore() {
-    s.reg(field_a(i)).put(0, h.p as u64)
-    undo! {}
-}
-
-@op
-fn op_restore_count() {
-    let top = top.back(1)
-    s.reg(field_a(i)).put(0, top.word(0))
+    s.reg(field_a(i)).put(0, low_half(top.word(0)) as u64)
     undo! {}
 }
 
 @op
 fn op_save() {
-    let (from, w) = (s.reg(field_a(i)), pc.word(0))
-    let (count, clears) = (low_half(w), high_half(w) != 0)
+    let (from, count) = (s.reg(field_a(i)), high_half(pc.word(0)))
     if top.on(count).at > s.limit { to! { full } }
-    let restores = pc.high(i)
-    var at = top
-    for n in 0..count {
-        let old = low_half(from.word(n))
-        if clears && old == UNSET as usize { continue }
-        at.put(0, frame(old, restores.on(n)))
-        if clears { from.put(n, UNSET) }
+    let clears = i >> 32
+    var (at, n) = (top, 0usize)
+    loop {
+        let (start, end) = (from.word(n), from.word(n + 1))
+        at.put(0, both(start as u32, end as u32))
+        from.put(n, start | clears)
+        from.put(n + 1, end | clears)
         at = at.on(1)
+        n += 2
+        if n >= count { break }
     }
-    let (pc, top) = (pc.on(1), at)
+    at.put(0, frame(0, pc))
+    let (pc, top) = (pc.on(1), at.on(1))
     go! {}
+}
+
+@op
+fn op_put_back() {
+    let from = s.reg(field_a(i))
+    var (at, n) = (top, high_half(i))
+    loop {
+        at = at.back(1)
+        n -%= 2
+        let kept = at.word(0)
+        from.put(n, low_half(kept) as u64)
+        from.put(n +% 1, high_half(kept) as u64)
+        if n == 0 { break }
+    }
+    let top = at
+    undo! {}
 }
 
 @op
@@ -1210,10 +1226,9 @@ fn op_memo_run_failed() {
 fn op_counter_zero() {
     if is_full(s, top) { to! { full } }
     let r = s.reg(field_a(i))
-    top.put(0, r.word(0))
-    top.put(1, frame(h.p, pc.high(i)))
+    top.put(0, frame(low_half(r.word(0)), pc.high(i)))
     r.put(0, (low_half(pc.word(0)) -| (h.text.len +| 2)) as u64)
-    let (pc, top) = (pc.on(1), top.on(2))
+    let (pc, top) = (pc.on(1), top.on(1))
     go! {}
 }
 
@@ -1237,10 +1252,9 @@ fn op_counter<const GREEDY: usize>() {
         top.put(0, frame(h.p, pc.high(to)))
         at = top.on(1)
     }
-    at.put(0, n)
-    at.put(1, frame(h.p, pc.high(i)))
+    at.put(0, frame(low_half(n), pc.high(i)))
     r.put(0, n +% 1)
-    let (pc, top) = (pc.low(to), at.on(2))
+    let (pc, top) = (pc.low(to), at.on(1))
     go! {}
 }
 
@@ -1250,10 +1264,10 @@ fn op_counter_enter() {
     let from = pc.back(3)
     let first = pc.back(4).word(0)
     let r = s.reg(field_a(first))
-    top.put(0, r.word(0))
-    top.put(1, frame(h.p, from.high(first)))
-    r.put(0, r.word(0) +% 1)
-    let (pc, top) = (from.low(from.word(1)), top.on(2))
+    let n = r.word(0)
+    top.put(0, frame(low_half(n), from.high(first)))
+    r.put(0, n +% 1)
+    let (pc, top) = (from.low(from.word(1)), top.on(1))
     go! {}
 }
 

@@ -17,7 +17,7 @@ use property.{cache_epoch, undefined_slot}
 use quick
 use raw.peek
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
-use regexp_code.{Found, Program, UNSET, Words}
+use regexp_code.{Found, Program, UNSET, Words, crosses}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
 use regexp_runs.{Runs, short_runs}
@@ -103,6 +103,21 @@ impl Patterns for Watched {
 const WORK_PER_LETTER: i64 = 512
 
 @cold
+fn program_new(mut vm: Vm, code: [u64]) -> Gc<ProgramCell>
+    fails Thrown
+{
+    let size = PROGRAM_BYTES + code.len * 8
+    var c = alloc_leaf(mut vm, size, BYTES)?.to<ProgramCell>()
+    if crosses(c.bits, size) {
+        let kept = c
+        c = alloc_leaf(mut vm, size, BYTES)?.to<ProgramCell>()
+        if crosses(c.bits, size) || c.bits == kept.bits { fail too_complex(mut vm) }
+    }
+    c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
+    c
+}
+
+@cold
 @noinline
 pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     fails Thrown
@@ -133,8 +148,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
         p.now().marks |= UNLIMITED
         return
     }
-    let c = alloc_leaf(mut vm, PROGRAM_BYTES + code.len * 8, BYTES)?.to<ProgramCell>()
-    c.room<u64>(PROGRAM_BYTES, code.len).copy_from(code)
+    let c = program_new(mut vm, code)?
     p.program_slot(variant as usize % 8).set(c.value())
     let other = p.program_slot((variant ^ CAPTURES) as usize % 8)
     let serves_both = p.groups <= 1 || variant & CAPTURES != 0

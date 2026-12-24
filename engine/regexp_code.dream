@@ -7,14 +7,13 @@ pub enum Op {
     SpanUnitWide, SpanSet, SpanSetWide, SpanAny, SpanAnyWide, PushUnit, PushUnitWide, PushSet,
     PushSetWide, PushAny, PushAnyWide, PushPoints, Retry, RetryWide, LazyUnit, LazyUnitWide,
     LazySet, LazySetWide, AgainUnit, AgainUnitWide, AgainSet, AgainSetWide, Capture, Straight,
-    Restore, RestoreCount, Save, Split, Branch, BranchWide, Choose, ChooseWide, Dispatch,
-    DispatchWide, Memo, MemoFailed, MemoRun, MemoRunFailed, CounterZero, CounterGreedy, CounterLazy,
-    CounterEnter, Progress, ProgressCounted, LookBegin, LookEnd, RefuteBegin, RefuteEnd, StepBack,
-    StepBackPoint, Same, Reference, Boundary, BoundaryWide, Start, End, LineStart, LineStartWide,
-    LineEnd, LineEndWide, FirstStart, Advance, AdvanceWide, NearEnd, NearLastRun, NearLastRunWide,
-    Require, RequireWide, ScanUnit, ScanUnitWide, ScanSet, ScanSetWide, ScanPair, ScanPairWide,
-    ScanAll, ScanAllWide, ScanLine, ScanLineWide, ScanBoth, Next, NextWide, ScanRun, ScanMark,
-    PastStart
+    Restore, PutBack, Save, Split, Branch, BranchWide, Choose, ChooseWide, Dispatch, DispatchWide,
+    Memo, MemoFailed, MemoRun, MemoRunFailed, CounterZero, CounterGreedy, CounterLazy, CounterEnter,
+    Progress, ProgressCounted, LookBegin, LookEnd, RefuteBegin, RefuteEnd, StepBack, StepBackPoint,
+    Same, Reference, Boundary, BoundaryWide, Start, End, LineStart, LineStartWide, LineEnd,
+    LineEndWide, FirstStart, Advance, AdvanceWide, NearEnd, NearLastRun, NearLastRunWide, Require,
+    RequireWide, ScanUnit, ScanUnitWide, ScanSet, ScanSetWide, ScanPair, ScanPairWide, ScanAll,
+    ScanAllWide, ScanLine, ScanLineWide, ScanBoth, Next, NextWide, ScanRun, ScanMark, PastStart
 }
 
 pub const POINTS: u32 = 1
@@ -113,14 +112,13 @@ impl Words {
     pub fn target(self, n: usize) -> Words {
         self.moved(load<i32>(self.at +% n as u64 *% 4) as i64)
     }
-    @inline
-    pub fn left(self, frame: u64) -> Words {
-        self.moved(((frame >> 32) as u32 -% self.at as u32) as i32 as i64)
-    }
 }
 
 @inline
 pub fn frame(p: usize, to: Words) -> u64 { p as u64 | to.at << 32 }
+
+@inline
+pub fn crosses(at: u64, bytes: usize) -> bool { (at ^ at +% (bytes -| 1) as u64) >> 32 != 0 }
 
 @inline
 pub fn apart(from: u32, to: u32) -> u32 { (to -% from) *% 8 }
@@ -131,7 +129,7 @@ test "a place is found again from the half that was kept"(code: [u64], from: u16
     let (from, to) = (from as usize % code.len, to as usize % code.len)
     let (here, there) = (start.on(from), start.on(to))
     let f = frame(p as usize, there)
-    expect low_half(f) == p as usize && here.left(f).at == there.at
+    expect low_half(f) == p as usize && (f >> 32) as u32 == there.at as u32
     let by = apart(from as u32, to as u32)
     expect here.high(both(p, by)).at == there.at && here.low(both(by, p)).at == there.at
     expect here.middle(ins(Op.No, (to as u32 -% from as u32) & 0xff_ffff, p)).at == there.at
@@ -188,6 +186,10 @@ impl Program {
     pub fn data(self) -> Words { self.words().on(high_half(self.code[2])) }
     @inline
     pub fn words(self) -> Words { Words.over(self.code) }
+    @inline
+    pub fn crosses(self) -> bool {
+        crosses(place(self.code), self.code.len * 8)
+    }
     @inline
     pub fn last(self) -> u32 { self.code[3] as u32 }
     @inline

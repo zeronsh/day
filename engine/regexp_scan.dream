@@ -35,21 +35,23 @@ fn whole_word(set: Words, n: u32) -> u32 {
 @noinline
 pub fn in_wide(set: Words, c: u32) -> bool {
     let head = set.word(4)
-    if head & WIDE_BIT == 0 { return false }
+    let count = (head >> 16) as u32 & 0xffff
+    if count == 0 { return false }
     let table = set.on(SET_WORDS)
     if head & PAGED != 0 {
         let page = (table.word((c / 2048 % 32) as usize) >> (c / 256 % 8 * 8) & 255) as usize
         return table.word(PAGE_WORDS + page * 4 + (c / 64 % 4) as usize) >> (c % 64) & 1 != 0
     }
-    var (low, high) = (0u32, (head >> 16) as u32 & 0xffff)
-    while low < high
-        invariant high <= 0xffff
-        decreases high - low
-    {
-        let middle = (low + high) / 2
-        if half_word(table, middle) <= c { low = middle + 1 } else { high = middle }
-    }
-    low % 2 == 1
+    let near = if count > 8 && half_word(table, 7) < c { table.on(2) } else { table }
+    let edges: Simd<u16, 8> = load_lanes(near.at)
+    let below: Simd<u8, 16> = edges.lanes_lt(Simd.splat(c as u16)).view_as()
+    Hits.of(below).run(0) & 2 != 0
+}
+
+@inline
+pub fn edge_words(head: u64) -> usize {
+    let count = (head >> 16) as usize % 0x1_0000
+    if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 7) / 8 * 2 }
 }
 
 @inline
@@ -61,9 +63,7 @@ pub fn in_set(set: Words, c: u32) -> bool {
 pub fn in_points(set: Words, c: u32) -> bool {
     if c < 0x1_0000 { return in_set(set, c) }
     let head = set.word(4)
-    let count = (head >> 16) as usize % 0x1_0000
-    let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 3) / 4 }
-    let table = set.on(SET_WORDS + edges)
+    let table = set.on(SET_WORDS + edge_words(head))
     var (low, high) = (0u32, (head >> 32) as u32)
     while low < high
         decreases high - low
@@ -556,8 +556,8 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
     let count = (head >> 16) as u32 & 0xffff
     let exact = head & PAGED == 0 && count <= 2
     let above = head & WIDE_BIT != 0 || !want
-    let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) } else { 0 }
-    let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) } else { 0 }
+    let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) + 1 } else { 0 }
+    let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) + 1 } else { 0 }
     let size = if exact && count > 0 { end -% low } else { 0 }
     while text.len - p >= 2
         invariant from <= p && p <= text.len

@@ -3,7 +3,7 @@ use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
     PAGED, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
     RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS,
-    apart, both, ins, register
+    UNSET, apart, both, ins, register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -208,6 +208,7 @@ struct Builder {
     captures: bool
     guarded: bool
     straight: bool = true
+    fresh: (u32, u32) = (0, 0)
     bounds: Bounds
     broken: bool = false
     code: Vec<u64> = []
@@ -216,7 +217,6 @@ struct Builder {
     labels: Vec<u32> = []
     fixups: Vec<Fixup> = []
     from: u32 = 0
-    counts: Vec<u32> = []
     regs: u32
     restored: (u32, u32) = (NONE, 0)
     failing: u32 = 0
@@ -562,7 +562,10 @@ impl Builder {
     }
     @cold
     @noinline
-    fn place(mut self, label: u32) { self.labels[label as usize] = self.code.len as u32 }
+    fn place(mut self, label: u32) {
+        self.labels[label as usize] = self.code.len as u32
+        self.fresh = (0, 0)
+    }
     @cold
     fn register(mut self, count: u32) -> u32 {
         self.regs += count
@@ -613,9 +616,12 @@ impl Builder {
             head |= PAGED | blocks << 16
         } else {
             head |= (near.len as u64) << 16
+            while near.len % 8 != 0 { near.push(0x1_0000) }
             for group in near.chunks(4) {
                 var word = 0u64
-                for (i, c) in group.iter().enumerate() { word |= (c as u64) << (i * 16) as u32 }
+                for (i, c) in group.iter().enumerate() {
+                    word |= (c -% 1 & 0xffff) as u64 << (i * 16) as u32
+                }
                 words.push(word)
             }
         }
@@ -784,9 +790,17 @@ impl Builder {
     fn capture(mut self, r: u32)
         needs Alloc
     {
-        if self.straight { return self.op(Op.Straight, register(r), 0) }
+        if self.straight || r >= self.fresh.0 && r < self.fresh.1 {
+            return self.op(Op.Straight, register(r), 0)
+        }
         self.op(Op.Capture, register(r), 0)
         self.restore(r, 1)
+    }
+    @cold
+    @noinline
+    fn divide(mut self) {
+        self.straight = false
+        self.fresh = (0, 0)
     }
     @cold
     fn reads_open_group(self, n: u32, mut closed: Vec<bool>) -> bool {
@@ -983,7 +997,7 @@ impl Builder {
     fn alternatives(mut self, node: Node, follow: Follow, back: bool)
         needs Alloc
     {
-        self.straight = false
+        self.divide()
         var kids: Vec<u32> = []
         for k in self.tree.part(node) { if !self.facts[k as usize].never { kids.push(k) } }
         if kids is [only] { return self.emit(only, follow, back) }
@@ -1099,9 +1113,9 @@ impl Builder {
         needs Alloc
     {
         let (from, end) = (node.group as u32 * 2, node.groups_end as u32 * 2)
-        self.op(Op.Save, register(from), 0)
-        self.restore(from, end - from)
-        self.word(both(end - from, if clears { 1 } else { 0 }))
+        self.op(Op.Save, register(from), if clears { UNSET as u32 } else { 0 })
+        self.op(Op.PutBack, register(from), end - from)
+        if clears { self.fresh = (from, end) }
     }
     @cold
     fn new_memo(mut self) -> u32 {
@@ -1261,7 +1275,7 @@ impl Builder {
         let inside = Follow { bits: body.or(after) }
         let looped = Follow { bits: inside.bits, memoized: self.guarded && !nullable }
         let exit = self.new_label()
-        self.straight = false
+        self.divide()
         if unrolls(node, k) {
             let last = self.new_label()
             for i in 0..node.least {
@@ -1300,7 +1314,6 @@ impl Builder {
             return
         }
         let counter = self.register(1)
-        self.counts.push(counter)
         let position = if nullable { self.register(1) } else { NONE }
         self.op(Op.CounterZero, register(counter), 0)
         self.restore(counter, 1)
@@ -1383,7 +1396,7 @@ impl Builder {
         let (least, most) = (node.least, node.most)
         let exclusive = node.is(POSSESSIVE) || follow.accept || k.first.is_disjoint(follow.bits)
         let leading = if node.is(LEADS) { LEADING } else { 0 }
-        if !exclusive && least != most { self.straight = false }
+        if !exclusive && least != most { self.divide() }
         let points = self.wide && self.tree.node(kid).kind == Points
         let after = if follow.accept { ALL } else { follow.bits }
         if points {
@@ -1404,7 +1417,7 @@ impl Builder {
                 let found = self.outside(kid)
                 self.span(Op.PushUnit, leading | POINTS, found, least, most)
             } else {
-                self.straight = false
+                self.divide()
                 let class = self.class_of(kid)
                 self.op_to(Op.PushPoints, leading | POINTS, class)
                 self.word(both(
@@ -1499,7 +1512,7 @@ impl Builder {
             self.wide_op_to(Op.Peek, flags, class)
             return
         }
-        self.straight = false
+        self.divide()
         let fixed = behind &&
             k.least == k.most &&
             !self.has(kid, Reference) &&
@@ -1905,11 +1918,7 @@ impl Builder {
         var self = move self
         let restores = self.code.len as u32
         for r in self.restored.0..self.restored.1 {
-            self.op(
-                if self.counts.contains(r) { Op.RestoreCount } else { Op.Restore },
-                register(r),
-                0
-            )
+            self.op(Op.Restore, register(r), 0)
         }
         let data = self.code.len as u32
         if self.code.len + self.data.len > MOST_CODE || self.regs > MOST_REGISTERS { return None }
