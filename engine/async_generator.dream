@@ -1,0 +1,240 @@
+use calls.{
+    JOB, STEPPED, exit_code, frame_open, frame_run, op_call_native, op_unwind, place_of, stack_low
+}
+use cursor.outcome
+use frame.{Pc, Regs}
+use gc.{alloc, barrier_cell}
+use generator.{
+    AWAITS, DRAINING, DRAINS, ENDED, NEXT, NO_WAIT, RETURN, RETURNS, RUNNING, START, SUSPENDED,
+    THROW, YIELDS, go_on, leave, resume_at
+}
+use layout.{ASYNC_GENERATOR, Gc, Generator, INTERNAL, Link, Promise, Request, Thrown}
+use native.arg
+use promise.{
+    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
+    promise_settle
+}
+use step.{go, jump, op, sync}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub enum Turn {
+    Leave
+    Run(u8, Value)
+}
+
+fn first_of(g: Gc<Generator>) -> Gc<Request>? {
+    let tail = g.owner.get()?
+    tail.to<Request>().next.get()
+}
+
+fn request_add(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Gc<Promise>
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let q = alloc(mut vm, 32, INTERNAL)?.to<Request>()
+    q.now().cell.flags = kind
+    q.now().value = v
+    q.now().promise = p.link()
+    q.now().next = q.link()
+    if g.owner.get() is Some(cell) {
+        let tail: Gc<Request> = cell.to()
+        q.now().next = tail.next
+        tail.now().next = q.link()
+        barrier_cell(mut vm, tail.cell())
+    }
+    g.now().owner = q.cell().link()
+    barrier_cell(mut vm, g.cell())
+    p
+}
+
+fn complete(mut vm: Vm, g: Gc<Generator>, v: Value, done: bool, rejected: bool)
+    fails Thrown
+{
+    let Some(q) = first_of(g) else { return }
+    if q.bits == g.owner.bits {
+        g.now().owner = Link.none()
+    } else {
+        let tail: Gc<Request> = Gc.at(g.owner.bits)
+        tail.now().next = q.next
+        barrier_cell(mut vm, tail.cell())
+    }
+    let p: Gc<Promise> = Gc.at(q.promise.bits)
+    if rejected { return promise_settle(mut vm, p, v, true)? }
+    let o = outcome(mut vm, v, done)?
+    promise_resolve(mut vm, p, o)?
+}
+
+fn turn_for(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Turn
+    fails Thrown
+{
+    if kind != RETURN || g.state == START { return Run(kind, v) }
+    g.now().state = RUNNING
+    let target = await_target(mut vm, v) catch { _ => return Run(THROW, exception_take(mut vm)) }
+    g.now().wait = RETURNS
+    await_on(mut vm, target, v, g.cell())?
+    Leave
+}
+
+fn turn_next(mut vm: Vm, g: Gc<Generator>) -> Turn
+    fails Thrown
+{
+    let Some(q) = first_of(g) else {
+        g.now().state = SUSPENDED
+        return Leave
+    }
+    turn_for(mut vm, g, q.cell.flags, q.value)?
+}
+
+fn enter(mut vm: Vm, g: Gc<Generator>, r: Regs, turn: Turn) {
+    match turn {
+        Leave => leave(mut vm, r)
+        Run(kind, v) => {
+            g.place(r)
+            let pc = resume_at(mut vm, g, r, kind, v)
+            g.now().state = RUNNING
+            g.now().wait = NO_WAIT
+            go_on(mut vm, pc, r)
+        }
+    }
+}
+
+pub fn async_yield(mut vm: Vm, g: Gc<Generator>, r: Regs, pc: Pc, raw: bool, v: Value)
+    fails Thrown
+{
+    if !raw && !(place_of(r) == JOB && vm.jobs.count == 0 && !v.is_object()) {
+        let target = await_target(mut vm, v)?
+        g.save(r, pc)
+        barrier_cell(mut vm, g.cell())
+        g.now().wait = YIELDS
+        await_on(mut vm, target, v, g.cell())?
+        return leave(mut vm, r)
+    }
+    g.save(r, pc)
+    barrier_cell(mut vm, g.cell())
+    complete(mut vm, g, v, false, false)?
+    let turn = turn_next(mut vm, g)?
+    enter(mut vm, g, r, turn)
+}
+
+pub fn async_finish(mut vm: Vm, g: Gc<Generator>, v: Value, rejected: bool)
+    fails Thrown
+{
+    g.end()
+    g.now().state = DRAINING
+    complete(mut vm, g, v, true, rejected)?
+    drain(mut vm, g)?
+}
+
+fn drain(mut vm: Vm, g: Gc<Generator>)
+    fails Thrown
+{
+    g.now().state = DRAINING
+    while first_of(g) is Some(q) {
+        let v = q.value
+        match q.cell.flags {
+            NEXT => complete(mut vm, g, UNDEFINED, true, false)?
+            THROW => complete(mut vm, g, v, true, true)?
+            _ => match try await_target(mut vm, v) {
+                Ok(target) => {
+                    g.now().wait = DRAINS
+                    return await_on(mut vm, target, v, g.cell())?
+                }
+                Err(_) => {
+                    let reason = exception_take(mut vm)
+                    complete(mut vm, g, reason, true, true)?
+                }
+            }
+        }
+    }
+    g.now().state = ENDED
+}
+
+pub fn async_job(mut vm: Vm, g: Gc<Generator>, r: Regs, v: Value, rejected: bool)
+    fails Thrown
+{
+    let wait = g.wait
+    g.now().wait = NO_WAIT
+    if wait == DRAINS {
+        complete(mut vm, g, v, true, rejected)?
+        drain(mut vm, g)?
+        return leave(mut vm, r)
+    }
+    let turn = if rejected {
+        Run(THROW, v)
+    } else if wait == YIELDS {
+        complete(mut vm, g, v, false, false)?
+        turn_next(mut vm, g)?
+    } else {
+        Run(if wait == RETURNS { RETURN } else { NEXT }, v)
+    }
+    enter(mut vm, g, r, turn)
+}
+
+fn ended_at_once(mut vm: Vm, kind: u8, v: Value) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    if kind == THROW {
+        promise_settle(mut vm, p, v, true)?
+    } else {
+        let o = outcome(mut vm, UNDEFINED, true)?
+        promise_resolve(mut vm, p, o)?
+    }
+    p.value()
+}
+
+fn stepped(mut vm: Vm, this: Value, kind: u8, v: Value) -> Value
+    fails Thrown
+{
+    let Some(g) = this.of_kind<Generator>(ASYNC_GENERATOR) else {
+        let _ = type_error(mut vm, "AsyncGenerator method called on incompatible receiver %", this)
+        let p = promise_new(mut vm)?
+        promise_reject(mut vm, p)?
+        return p.value()
+    }
+    if g.state == START && kind != NEXT {
+        g.end()
+    }
+    if g.state == ENDED && kind != RETURN { return ended_at_once(mut vm, kind, v)? }
+    let p = request_add(mut vm, g, kind, v)?.value()
+    if g.state == ENDED {
+        drain(mut vm, g)?
+    } else if g.state <= SUSPENDED && turn_for(mut vm, g, kind, v)? is Run(kind, v) {
+        let r = frame_open(mut vm, Gc.at(g.callee.bits), EMPTY, [])?
+        enter(mut vm, g, r, Run(kind, v))
+        let pc = vm.pc
+        frame_run(mut vm, r, pc)?
+    }
+    p
+}
+
+pub fn async_generator_method<const KIND: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    stepped(mut vm, this, KIND, arg(args, 0))?
+}
+
+@op
+@noinline
+pub fn op_async_gen_call() {
+    let c = r.above(i.b() as u64 + 4)
+    let Some(g) = c.get(0).of_kind<Generator>(ASYNC_GENERATOR) else { jump! { op_call_native } }
+    let f = c.above(4)
+    if g.state > SUSPENDED || stack_low(vm, f) { jump! { op_call_native } }
+    let v = if i.c() == 0 { UNDEFINED } else { c.get(1) }
+    sync(mut vm, pc, r, k)
+    let acc = 0.0
+    match try request_add(mut vm, g, NEXT, v) {
+        Ok(p) => r.set(i.a(), p.value())
+        Err(_) => jump! { op_unwind }
+    }
+    f.set_link(7, Value { bits: r.at })
+    f.set_link(6, Value { bits: pc.at })
+    f.set_link(3, Value { bits: exit_code(STEPPED).at })
+    enter(mut vm, g, f, Run(NEXT, v))
+    let r = f
+    let (pc, k) = (vm.pc, Regs { at: r.link(1).bits })
+    go! {}
+}

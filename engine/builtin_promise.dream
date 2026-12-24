@@ -1,13 +1,411 @@
-use layout.Thrown
-use native.{Member, missing}
-use value.Value
+use calls.{call, construct}
+use error_trace.error_new
+use function.proto_from
+use gc.{alloc, barrier_cell}
+use iterate.{Iterate, get_method, is_quick, iterate_close, iterate_next, iterate_open}
+use layout.{
+    Capability, Cell, Gc, INTERNAL, Link, Object, PROMISE as PROMISE_KIND, Promise, Reaction, Thrown
+}
+use native.{Member, arg, held, method, native_closure, species, tag}
+use promise.{
+    await_on, await_target, capability_new, capability_promise, capability_settle, exception_take,
+    promise_resolve_with, promise_then, promises_are_ours, reaction_new, resolvers_new,
+    species_constructor, then_invoke
+}
+use quick
+use shape.HIDDEN
+use string.text_of_bytes
+use throw.type_error
+use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
 use vm.Vm
 
-pub const PROMISE: [Member; 0] = []
-pub const PROMISE_CTOR: [Member; 0] = []
+const ALL: u8 = 0
+const ALL_SETTLED: u8 = 1
+const ANY: u8 = 2
+const RACE: u8 = 3
 
-pub fn promise_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+pub const PROMISE: [Member; 4] = [
+    method("then", 2, promise_then_method, quick.PROMISE_THEN),
+    method("catch", 1, promise_catch),
+    method("finally", 1, promise_finally),
+    tag("Promise")
+]
+
+pub const PROMISE_CTOR: [Member; 9] = [
+    method("all", 1, promise_combine<ALL>),
+    method("allSettled", 1, promise_combine<ALL_SETTLED>),
+    method("any", 1, promise_combine<ANY>),
+    method("race", 1, promise_combine<RACE>),
+    method("reject", 1, promise_reject_static),
+    method("resolve", 1, promise_resolve_static, quick.PROMISE_RESOLVE),
+    method("try", 1, promise_try),
+    method("withResolvers", 0, promise_with_resolvers),
+    species()
+]
+
+pub fn promise_new(mut vm: Vm, target: Value, args: [Value]) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    let run = arg(args, 0)
+    if !run.is_callable() { fail type_error(mut vm, "Promise resolver % is not a function", run) }
+    let usual = vm.protos.promise
+    let proto = proto_from(mut vm, target, usual)?
+    let p = vm.object_of_kind(PROMISE_KIND, 32, proto)?.to<Promise>()
+    let (resolve, reject) = resolvers_new(mut vm, p)?
+    if try call(mut vm, run, UNDEFINED, [resolve, reject]) is Err(_) {
+        let reason = exception_take(mut vm)
+        call(mut vm, reject, UNDEFINED, [reason])?
+    }
+    p.value()
+}
+
+fn promise_then_method(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(p) = this.of_kind<Promise>(PROMISE_KIND) else {
+        fail type_error(
+            mut vm,
+            "Method Promise.prototype.then called on incompatible receiver %",
+            this
+        )
+    }
+    promise_then(mut vm, p, arg(args, 0), arg(args, 1))?
+}
+
+fn promise_catch(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    then_invoke(mut vm, this, UNDEFINED, arg(args, 0))?
+}
+
+fn finally_return(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    held(vm).first
+}
+
+fn finally_throw(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    vm.exception = held(vm).first
+    fail Thrown {}
+}
+
+fn finally_run<const REJECTED: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = held(vm)
+    let r = call(mut vm, f.first, UNDEFINED, [])?
+    let p = promise_resolve_with(mut vm, f.second, r)?
+    let empty = vm.empty()
+    let after = if REJECTED {
+        native_closure(mut vm, empty, 0, finally_throw, arg(args, 0))?
+    } else {
+        native_closure(mut vm, empty, 0, finally_return, arg(args, 0))?
+    }
+    then_invoke(mut vm, p, after.value(), UNDEFINED, 1)?
+}
+
+fn promise_finally(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_object() {
+        fail type_error(mut vm, "Promise.prototype.finally called on a non-object")
+    }
+    let usual = Value { bits: vm.ctors.promise.bits }
+    let ctor = species_constructor(mut vm, this, usual)?
+    let f = arg(args, 0)
+    if !f.is_callable() { return then_invoke(mut vm, this, f, f)? }
+    let empty = vm.empty()
+    let first = native_closure(mut vm, empty, 1, finally_run<false>, f, ctor)?.value()
+    let second = native_closure(mut vm, empty, 1, finally_run<true>, f, ctor)?.value()
+    then_invoke(mut vm, this, first, second)?
+}
+
+fn promise_resolve_static(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_object() { fail type_error(mut vm, "PromiseResolve called on non-object") }
+    promise_resolve_with(mut vm, this, arg(args, 0))?
+}
+
+fn settled_by(mut vm: Vm, ctor: Value, v: Value, rejected: bool) -> Value
+    fails Thrown
+{
+    let c = capability_new(mut vm, ctor)?
+    capability_settle(mut vm, c.link(), v, rejected)?
+    capability_promise(c)
+}
+
+fn promise_reject_static(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    settled_by(mut vm, this, arg(args, 0), true)?
+}
+
+fn promise_try(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_object() { fail type_error(mut vm, "Promise.try called on non-object") }
+    let rest = args[min(1, args.len)..]
+    match try call(mut vm, arg(args, 0), UNDEFINED, rest) {
+        Ok(v) => promise_resolve_with(mut vm, this, v)?
+        Err(_) => {
+            let reason = exception_take(mut vm)
+            settled_by(mut vm, this, reason, true)?
+        }
+    }
+}
+
+fn promise_with_resolvers(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c = capability_new(mut vm, this)?
+    let (resolve, reject) = if c.kind == PROMISE_KIND {
+        resolvers_new(mut vm, c.to())?
+    } else {
+        let held = c.to<Capability>()
+        (held.resolve, held.reject)
+    }
+    let above = vm.protos.object
+    let o = vm.object_new(above)?
+    let (promise, resolving, rejecting) = (vm.names.promise, vm.names.resolve, vm.names.reject)
+    vm.put(o, promise, capability_promise(c))?
+    vm.put(o, resolving, resolve)?
+    vm.put(o, rejecting, reject)?
+    o.value()
+}
+
+@ordered
+struct Aggregate {
+    cell: Cell
+    target: Link<Cell>
+    values: Link<Object>
+    resolve: Value
+    reject: Value
+    remaining: u64
+    how: u8
+    finished: bool
+}
+
+@ordered
+struct Element {
+    cell: Cell
+    owner: Link<Aggregate>
+    index: u64
+    called: bool
+}
+
+impl Gc<Aggregate> {
+    fn finish(self, mut vm: Vm, v: Value, rejected: bool)
+        fails Thrown
+    {
+        let Some(target) = self.target.get() else { return }
+        if target.kind == PROMISE_KIND {
+            if self.finished { return }
+            self.now().finished = true
+        }
+        capability_settle(mut vm, self.target, v, rejected)?
+    }
+    fn release(self, mut vm: Vm)
+        fails Thrown
+    {
+        self.now().remaining -|= 1
+        if self.remaining > 0 { return }
+        let values = Value { bits: self.values.bits }
+        if self.how != ANY { return self.finish(mut vm, values, false)? }
+        let above = vm.protos.aggregate_error
+        let message = text_of_bytes(mut vm, b"All promises were rejected")?
+        let e = error_new(mut vm, above, message.value())?
+        let errors = vm.names.errors
+        vm.put(e, errors, values, HIDDEN)?
+        self.finish(mut vm, e.value(), true)?
+    }
+    fn settle(self, mut vm: Vm, index: u64, v: Value, rejected: bool)
+        fails Thrown
+    {
+        let ends = match self.how {
+            RACE => true
+            ALL => rejected
+            ANY => !rejected
+            _ => false
+        }
+        if ends { return self.finish(mut vm, v, rejected)? }
+        let kept = if self.how == ALL_SETTLED { outcome_of(mut vm, v, rejected)? } else { v }
+        if self.values.get() is Some(list) && index < list.extent().len as u64 {
+            list.element(index as u32).set(kept)
+            barrier_cell(mut vm, list.cell())
+        }
+        self.release(mut vm)?
+    }
+    fn settler(self, mut vm: Vm, rejected: bool) -> Value
+        fails Thrown
+    {
+        if self.target.get() is Some(target) && target.kind != PROMISE_KIND {
+            let c = target.to<Capability>()
+            return if rejected { c.reject } else { c.resolve }
+        }
+        let known = if rejected { self.reject } else { self.resolve }
+        if known != EMPTY { return known }
+        let empty = vm.empty()
+        let which = Value.bool(rejected)
+        let made = native_closure(mut vm, empty, 1, finish_run, self.value(), which)?.value()
+        if rejected { self.now().reject = made } else { self.now().resolve = made }
+        barrier_cell(mut vm, self.cell())
+        made
+    }
+}
+
+fn outcome_of(mut vm: Vm, v: Value, rejected: bool) -> Value
+    fails Thrown
+{
+    let above = vm.protos.object
+    let o = vm.object_new(above, 2)?
+    let status = vm.names.status
+    let (word, key) = if rejected {
+        (vm.names.rejected, vm.names.reason)
+    } else {
+        (vm.names.fulfilled, vm.names.value)
+    }
+    vm.put(o, status, word.value())?
+    vm.put(o, key, v)?
+    o.value()
+}
+
+fn combined(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    Gc<Aggregate>.at(r.target.bits).settle(mut vm, r.first.to_int() as u32 as u64, v, rejected)?
+}
+
+fn element_run(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = held(vm)
+    let e: Gc<Element> = Gc.at(f.first.bits)
+    if e.called { return UNDEFINED }
+    e.now().called = true
+    let rejected = f.second == TRUE
+    Gc<Aggregate>.at(e.owner.bits).settle(mut vm, e.index, arg(args, 0), rejected)?
+    UNDEFINED
+}
+
+fn finish_run(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = held(vm)
+    let rejected = f.second == TRUE
+    Gc<Aggregate>.at(f.first.bits).finish(mut vm, arg(args, 0), rejected)?
+    UNDEFINED
+}
+
+struct Combine {
+    ctor: Value
+    resolve: Value
+    all: Gc<Aggregate>
+}
+
+impl Combine {
+    fn add(self, mut vm: Vm, item: Value, index: u32)
+        fails Thrown
+    {
+        let ours = self.ctor.bits == vm.ctors.promise.bits &&
+            is_quick(self.resolve, quick.PROMISE_RESOLVE) &&
+            promises_are_ours(mut vm)?
+        if !ours {
+            let p = call(mut vm, self.resolve, self.ctor, [item])?
+            return self.follow(mut vm, p, index)?
+        }
+        let target = await_target(mut vm, item)?
+        if target.get() is Some(p) && p.object.cell.shape != vm.promises.header as u32 {
+            return self.follow(mut vm, p.value(), index)?
+        }
+        let (at, all) = (Value.int(index as i32), self.all.cell().link())
+        let r = reaction_new(mut vm, combined, all, at, UNDEFINED)?
+        await_on(mut vm, target, item, r.cell())?
+    }
+    fn follow(self, mut vm: Vm, p: Value, index: u32)
+        fails Thrown
+    {
+        let how = self.all.how
+        var e = UNDEFINED
+        if how != RACE {
+            let made = alloc(mut vm, 32, INTERNAL)?.to<Element>()
+            made.now().owner = self.all.link()
+            made.now().index = index as u64
+            e = made.value()
+        }
+        let empty = vm.empty()
+        let first = if how == RACE || how == ANY {
+            self.all.settler(mut vm, false)?
+        } else {
+            native_closure(mut vm, empty, 1, element_run, e, FALSE)?.value()
+        }
+        let second = if how == RACE || how == ALL {
+            self.all.settler(mut vm, true)?
+        } else {
+            native_closure(mut vm, empty, 1, element_run, e, TRUE)?.value()
+        }
+        then_invoke(mut vm, p, first, second)?
+    }
+    fn fill(self, mut vm: Vm, items: Iterate, values: Gc<Object>)
+        fails Thrown
+    {
+        var it = items
+        var index = 0u32
+        while iterate_next(mut vm, mut it)? is Some(item) {
+            if self.all.how != RACE {
+                vm.array_push(values, UNDEFINED)?
+                self.all.now().remaining += 1
+            }
+            if try self.add(mut vm, item, index) is Err(e) {
+                fail iterate_close(mut vm, it, e)
+            }
+            index +%= 1
+        }
+        if self.all.how != RACE { self.all.release(mut vm)? }
+    }
+}
+
+fn combine_open(mut vm: Vm, ctor: Value, items: Value) -> (Value, Iterate)
+    fails Thrown
+{
+    let key = vm.names.resolve
+    let resolve = vm.get(ctor, key)?
+    if !resolve.is_callable() {
+        fail type_error(mut vm, "Promise resolve or reject function is not callable")
+    }
+    (resolve, iterate_open(mut vm, items)?)
+}
+
+fn promise_combine<const HOW: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    combine(mut vm, this, arg(args, 0), HOW)?
+}
+
+fn combine(mut vm: Vm, ctor: Value, items: Value, how: u8) -> Value
+    fails Thrown
+{
+    let target = capability_new(mut vm, ctor)?
+    let promise = capability_promise(target)
+    let (resolve, it) = combine_open(mut vm, ctor, items) catch {
+        _ => {
+            let reason = exception_take(mut vm)
+            capability_settle(mut vm, target.link(), reason, true)?
+            return promise
+        }
+    }
+    let values = vm.array_new(0)?
+    let all = alloc(mut vm, 56, INTERNAL)?.to<Aggregate>()
+    all.now().target = target.link()
+    all.now().values = values.link()
+    all.now().how = how
+    all.now().remaining = 1
+    let c = Combine { ctor, resolve, all }
+    if try c.fill(mut vm, it, values) is Err(_) {
+        let reason = exception_take(mut vm)
+        all.finish(mut vm, reason, true)?
+    }
+    promise
 }

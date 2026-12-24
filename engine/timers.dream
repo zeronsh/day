@@ -1,9 +1,10 @@
 use calls.call
 use gc.barrier_cell
-use jobs.{Job, job_take, jobs_rest}
+use generator.run_jobs
 use layout.{Gc, Link, Object, Thrown}
 use native.{Member, arg, method}
 use platform.clock_nanos
+use promise.rejection_next
 use space.List
 use system.rest
 use throw.type_error
@@ -178,17 +179,15 @@ fn timer_add(mut vm: Vm, args: [Value], given: usize, repeats: bool) -> Value
     Value.number(id as f64)
 }
 
-fn job_run(mut vm: Vm, job: Job)
-    fails Thrown
-{
-    if job.what() == Callback { call(mut vm, job.cell().value(), UNDEFINED, [])? }
-}
-
 pub fn jobs_drain(mut vm: Vm, reports: bool)
     fails Thrown
 {
-    while job_take(mut vm) is Some(job) { job_run(mut vm, job)? }
-    jobs_rest(mut vm)
+    run_jobs(mut vm)?
+    if !reports { return }
+    if rejection_next(mut vm) is Some(reason) {
+        vm.exception = reason
+        fail Thrown {}
+    }
 }
 
 pub fn events_run(mut vm: Vm, reports: bool)

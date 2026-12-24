@@ -1,9 +1,10 @@
 use bytecode.Op
 use calls.{
-    op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow,
+    FAIL, NEXT_JOB, op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow,
     op_new_target, op_resume, op_super_call, op_super_ctor, op_throw
 }
 use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_object_lit}
+use generator.{op_await, op_fail, op_gen_return, op_gen_start, op_next_job, op_yield}
 use interp.{
     ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH,
     IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB,
@@ -131,6 +132,12 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.Return as usize] = Handler { run: op_return }
     t[Op.ReturnUndef as usize] = Handler { run: op_return_undefined }
     t[Op.Throw as usize] = Handler { run: op_throw }
+    t[Op.GenStart as usize] = Handler { run: op_gen_start }
+    t[Op.Yield as usize] = Handler { run: op_yield<false> }
+    t[Op.Await as usize] = Handler { run: op_await }
+    t[Op.GenReturn as usize] = Handler { run: op_gen_return }
+    t[NEXT_JOB as usize] = Handler { run: op_next_job }
+    t[FAIL as usize] = Handler { run: op_fail }
     t[Op.ThrowErr as usize] = Handler { run: op_throw_error }
     t[Op.Catch as usize] = Handler { run: op_catch }
     t[Op.Exit as usize] = Handler { run: op_exit }

@@ -2,7 +2,7 @@
 
 use bytecode.Ins
 use layout.{Gc, Object}
-use std.intrinsics.{int_to_ptr, size_of, slice_from_raw, slice_ptr}
+use std.intrinsics.{int_to_ptr, simd_load, simd_store, size_of, slice_from_raw, slice_ptr}
 use value.Value
 
 pub struct Regs { pub at: u64 }
@@ -35,6 +35,15 @@ impl Regs {
         ensures result.len == n as usize
     {
         slice_from_raw(int_to_ptr<Value>(self.at as usize), n as usize)
+    }
+    @inline
+    pub fn copy_to(self, to: Regs, n: u64) {
+        var j = 0u64
+        while j < n {
+            let words: Simd<u64, 4> = simd_load(int_to_ptr<u64>(self.above(j).at as usize))
+            simd_store(int_to_ptr<u64>(to.above(j).at as usize), words)
+            j +%= 4
+        }
     }
     @inline
     pub fn of(values: [Value]) -> Regs { Regs { at: slice_ptr(values).address() as u64 } }

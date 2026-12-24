@@ -1,20 +1,177 @@
-use layout.{Gc, Generator, Thrown}
-use native.{Member, missing}
-use value.Value
+use async_generator.async_generator_method
+use calls.call
+use cursor.{FROM_SYNC, cursor_new, outcome}
+use generator.{ENDED, NEXT, RETURN, THROW, generator_resume}
+use iterate.{get_method, iterator_abandon, iterator_close}
+use layout.{Cursor, GENERATOR as GENERATOR_KIND, Gc, Generator, ITERATOR, Promise, Reaction, Thrown}
+use native.{Member, arg, kept, method, tag}
+use promise.{
+    await_on, await_target, exception_take, promise_new, promise_reject, promise_resolve,
+    promise_settle, reaction_new
+}
+use quick.{ASYNC_GENERATOR_NEXT, GENERATOR_NEXT}
+use throw.type_error
+use value.{UNDEFINED, Value}
 use vm.Vm
 
-pub const ASYNC_FROM_SYNC_ITERATOR: [Member; 0] = []
-pub const GENERATOR: [Member; 0] = []
-pub const ASYNC_GENERATOR: [Member; 0] = []
+pub const ASYNC_FROM_SYNC_ITERATOR: [Member; 3] = [
+    method("next", 1, from_sync_next),
+    method("return", 1, from_sync_return),
+    method("throw", 1, from_sync_throw)
+]
 
-pub fn generator_step(mut vm: Vm, g: Gc<Generator>) -> Value
+pub const GENERATOR: [Member; 5] = [
+    kept("constructor", generator_constructor),
+    method("next", 1, generator_method<NEXT>, GENERATOR_NEXT),
+    method("return", 1, generator_method<RETURN>),
+    method("throw", 1, generator_method<THROW>),
+    tag("Generator")
+]
+
+pub const ASYNC_GENERATOR: [Member; 5] = [
+    kept("constructor", async_generator_constructor),
+    method("next", 1, async_generator_method<NEXT>, ASYNC_GENERATOR_NEXT),
+    method("return", 1, async_generator_method<RETURN>),
+    method("throw", 1, async_generator_method<THROW>),
+    tag("AsyncGenerator")
+]
+
+fn generator_constructor(mut vm: Vm) -> Value
     fails Thrown
 {
-    fail missing(mut vm)
+    Value { bits: vm.protos.generator_function.bits }
+}
+
+fn async_generator_constructor(mut vm: Vm) -> Value
+    fails Thrown
+{
+    Value { bits: vm.protos.async_generator_function.bits }
+}
+
+fn generator_method<const KIND: u8>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    generator_stepped(mut vm, this, KIND, arg(args, 0))?
+}
+
+fn generator_stepped(mut vm: Vm, this: Value, kind: u8, v: Value) -> Value
+    fails Thrown
+{
+    let Some(g) = this.of_kind<Generator>(GENERATOR_KIND) else {
+        fail type_error(mut vm, "Generator method called on incompatible receiver %", this)
+    }
+    let out = generator_resume(mut vm, g, kind, v)?
+    let done = g.state == ENDED
+    if !done && g.raw { return out }
+    outcome(mut vm, out, done)?
 }
 
 pub fn async_from_sync(mut vm: Vm, iter: Value, next: Value) -> (Value, Value)
     fails Thrown
 {
-    fail missing(mut vm)
+    let above = vm.protos.async_from_sync_iterator
+    let it = cursor_new(mut vm, above, FROM_SYNC, iter)?
+    it.now().b = next
+    let key = vm.names.next
+    (it.value(), vm.get(it.value(), key)?)
+}
+
+fn inner_of(this: Value) -> Gc<Cursor> { Gc.at(this.bits) }
+
+fn from_sync_settled(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let p: Gc<Promise> = Gc.at(r.target.bits)
+    if rejected {
+        if r.first != UNDEFINED { iterator_abandon(mut vm, r.first) }
+        return promise_settle(mut vm, p, v, true)?
+    }
+    let o = outcome(mut vm, v, r.second.truthy())?
+    promise_resolve(mut vm, p, o)?
+}
+
+fn follow(mut vm: Vm, p: Gc<Promise>, result: Value, iter: Value, closes: bool)
+    fails Thrown
+{
+    if !result.is_object() {
+        fail type_error(mut vm, "Iterator result % is not an object", result)
+    }
+    let (done, value) = (vm.names.done, vm.names.value)
+    let done = vm.get(result, done)?.truthy()
+    let v = vm.get(result, value)?
+    let closes = closes && !done
+    let target = await_target(mut vm, v) catch {
+        e => {
+            if closes { iterator_abandon(mut vm, iter) }
+            fail e
+        }
+    }
+    let closed = if closes { iter } else { UNDEFINED }
+    let at = p.cell().link()
+    let r = reaction_new(mut vm, from_sync_settled, at, closed, Value.bool(done))?
+    await_on(mut vm, target, v, r.cell())?
+}
+
+fn answered(mut vm: Vm, p: Gc<Promise>, got: Result<(), Thrown>) -> Value
+    fails Thrown
+{
+    if got is Err(_) { promise_reject(mut vm, p)? }
+    p.value()
+}
+
+fn next_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
+    fails Thrown
+{
+    let r = call(mut vm, it.b, it.a, args)?
+    follow(mut vm, p, r, it.a, true)?
+}
+
+fn from_sync_next(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let got = try next_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
+    answered(mut vm, p, got)?
+}
+
+fn return_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
+    fails Thrown
+{
+    let key = vm.names.return_
+    let f = get_method(mut vm, it.a, key)?
+    if f == UNDEFINED {
+        let o = outcome(mut vm, arg(args, 0), true)?
+        return promise_resolve(mut vm, p, o)?
+    }
+    let r = call(mut vm, f, it.a, args)?
+    follow(mut vm, p, r, it.a, false)?
+}
+
+fn from_sync_return(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let got = try return_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
+    answered(mut vm, p, got)?
+}
+
+fn throw_followed(mut vm: Vm, p: Gc<Promise>, it: Gc<Cursor>, args: [Value])
+    fails Thrown
+{
+    let key = vm.names.throw_
+    let f = get_method(mut vm, it.a, key)?
+    if f == UNDEFINED {
+        iterator_close(mut vm, it.a)?
+        fail type_error(mut vm, "The iterator does not provide a 'throw' method")
+    }
+    let r = call(mut vm, f, it.a, args)?
+    follow(mut vm, p, r, it.a, true)?
+}
+
+fn from_sync_throw(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let p = promise_new(mut vm)?
+    let got = try throw_followed(mut vm, p, inner_of(this), args[..min(args.len, 1)])
+    answered(mut vm, p, got)?
 }

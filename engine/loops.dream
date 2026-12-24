@@ -5,6 +5,7 @@ use cursor.{
     STRING_POINTS, outcome_open
 }
 use frame.{Pc, Regs, Slot}
+use generator.op_gen_iterate
 use iterate.{
     GENERATED, Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end,
     iterate_open, iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain,
@@ -116,7 +117,7 @@ fn op_iterate_other() {
     let next = s.get(1)
     if next.bits < t { jump! { op_iterate_call } }
     let code = next.bits as u32
-    if code == GENERATED as u32 { jump! { op_iter_next_slow } }
+    if code == GENERATED as u32 { jump! { op_gen_iterate } }
     let it: Gc<Cursor> = Gc.at(s.get(0).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
     var at = it.index as u64
@@ -219,7 +220,7 @@ fn result_skip(mut vm: Vm, v: Value) -> Value
     if iterate_skip(mut vm, v)? { DONE } else { UNDEFINED }
 }
 
-fn settle(i: Ins, r: Regs, got: Result<Value, Thrown>) -> i64
+pub fn settle(i: Ins, r: Regs, got: Result<Value, Thrown>) -> i64
     fails Thrown
 {
     if i.x() != LOOPS && !(got is Ok(v) && v != DONE) { finish(r.above(i.b() as u64)) }
@@ -246,7 +247,7 @@ fn result_learn(mut vm: Vm, v: Value)
 
 @op
 @noinline
-fn op_iter_next_slow() {
+pub fn op_iter_next_slow() {
     sync(mut vm, pc, r, k)
     let acc = 0.0
     match try step_loop(mut vm, i, r) {

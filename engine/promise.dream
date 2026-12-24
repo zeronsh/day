@@ -1,0 +1,484 @@
+use calls.{call, construct, is_constructor}
+use elements.nothing
+use gc.{alloc, alloc_headed, barrier, barrier_cell}
+use iterate.is_quick
+use jobs.{What, job_push, rejection_take, rejection_track}
+use key.Key
+use layout.{
+    Accessor, Capability, Cell, Gc, INTERNAL, Link, NativeClosure, Object, PROMISE, Promise,
+    Reaction, Settled, Thrown
+}
+use native.{arg, held, native_closure}
+use property.{get_known, known_slot}
+use quick
+use shape.ACCESSOR
+use std.cpu.{likely, unlikely}
+use throw.type_error
+use value.{EMPTY, UNDEFINED, Value}
+use vm.Vm
+
+pub const PENDING: u8 = 0
+pub const FULFILLED: u8 = 1
+pub const REJECTED: u8 = 2
+
+const ABSENT: u32 = 0xffff_ffff
+
+pub struct Promises {
+    pub header: u64 = 0
+    above_shape: u32 = 0
+    ctor_shape: u32 = 0
+    then_slot: u32 = ABSENT
+    ctor_slot: u32 = ABSENT
+    species_slot: u32 = ABSENT
+    then: Value = EMPTY
+    species: Value = EMPTY
+}
+
+pub fn exception_take(mut vm: Vm) -> Value {
+    let e = vm.exception
+    vm.exception = EMPTY
+    e
+}
+
+@inline
+pub fn promise_new(mut vm: Vm) -> Gc<Promise>
+    fails Thrown
+{
+    let head = vm.promises.header
+    if unlikely(head == 0) { return promise_first(mut vm)? }
+    let p = alloc_headed(mut vm, 32, head)?.to<Promise>()
+    p.now().object.bf = nothing()
+    p
+}
+
+@cold
+@noinline
+fn promise_first(mut vm: Vm) -> Gc<Promise>
+    fails Thrown
+{
+    let above = vm.protos.promise
+    let s = vm.shape_root(above, PROMISE, 0)?
+    vm.promises.header = s.header
+    promise_new(mut vm)?
+}
+
+@inline
+fn is_plain(vm: Vm, o: Gc<Object>) -> bool { o.cell.shape == vm.promises.header as u32 }
+
+fn slot_of(mut vm: Vm, o: Gc<Object>, key: Key) -> u32
+    fails Thrown
+{
+    let s = vm.shape_of(o)
+    let Some(e) = vm.shape_find(s, key)?.get() else { return ABSENT }
+    if (e.attrs & ACCESSOR != 0) == (key == vm.names.Symbol_species) { e.slot } else { ABSENT }
+}
+
+@cold
+@noinline
+fn guard_refresh(mut vm: Vm)
+    fails Thrown
+{
+    let Some(above) = vm.protos.promise.get() else { return }
+    let Some(ctor) = vm.ctors.promise.get() else { return }
+    vm.object_ready(above)?
+    vm.object_ready(ctor)?
+    let (then, constructor, species) = (
+        vm.names.then,
+        vm.names.constructor,
+        vm.names.Symbol_species
+    )
+    vm.promises.then_slot = slot_of(mut vm, above, then)?
+    vm.promises.ctor_slot = slot_of(mut vm, above, constructor)?
+    vm.promises.species_slot = slot_of(mut vm, ctor, species)?
+    vm.promises.above_shape = above.cell.shape
+    vm.promises.ctor_shape = ctor.cell.shape
+    let then = value_in(above, vm.promises.then_slot)
+    if is_quick(then, quick.PROMISE_THEN) { vm.promises.then = then }
+    let species = species_in(vm, ctor)
+    if is_quick(species, quick.SPECIES) { vm.promises.species = species }
+}
+
+@inline
+fn value_in(o: Gc<Object>, slot: u32) -> Value {
+    if slot == ABSENT { UNDEFINED } else { o.slot(slot).get() }
+}
+
+@inline
+fn species_in(vm: Vm, ctor: Gc<Object>) -> Value {
+    let slot = vm.promises.species_slot
+    if slot == ABSENT { UNDEFINED } else { Gc<Accessor>.at(ctor.slot(slot).get().bits).getter }
+}
+
+@inline
+fn guard_ready(mut vm: Vm)
+    fails Thrown
+{
+    let (above, ctor) = (vm.protos.promise.bits, vm.ctors.promise.bits)
+    if likely(
+        Gc<Cell>.at(above).shape == vm.promises.above_shape &&
+            Gc<Cell>.at(ctor).shape == vm.promises.ctor_shape
+    ) {
+        return
+    }
+    guard_refresh(mut vm)?
+}
+
+@inline
+fn then_is_ours(vm: Vm) -> bool {
+    value_in(Gc.at(vm.protos.promise.bits), vm.promises.then_slot) == vm.promises.then
+}
+
+@inline
+fn constructor_is_ours(vm: Vm) -> bool {
+    let found = value_in(Gc.at(vm.protos.promise.bits), vm.promises.ctor_slot)
+    found.bits == vm.ctors.promise.bits
+}
+
+@inline
+fn species_is_ours(vm: Vm) -> bool {
+    species_in(vm, Gc.at(vm.ctors.promise.bits)) == vm.promises.species
+}
+
+pub fn promises_are_ours(mut vm: Vm) -> bool
+    fails Thrown
+{
+    guard_ready(mut vm)?
+    then_is_ours(vm) && constructor_is_ours(vm) && species_is_ours(vm)
+}
+
+fn has_our_then(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if o.kind() != PROMISE || !is_plain(vm, o) { return false }
+    guard_ready(mut vm)?
+    then_is_ours(vm)
+}
+
+fn derives_ours(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    if !is_plain(vm, o) { return false }
+    guard_ready(mut vm)?
+    constructor_is_ours(vm) && species_is_ours(vm)
+}
+
+@inline
+pub fn settled_already(vm: Vm, v: Value) -> Gc<Promise>? {
+    let p: Gc<Promise> = Gc.at(v.bits)
+    if !is_plain(vm, p.to()) || p.state == PENDING { return None }
+    if Gc<Cell>.at(vm.protos.promise.bits).shape != vm.promises.above_shape { return None }
+    if constructor_is_ours(vm) { Some(p) } else { None }
+}
+
+pub fn promise_react(mut vm: Vm, p: Gc<Promise>, cell: Gc<Cell>)
+    fails Thrown
+{
+    p.now().handled = true
+    if p.state != PENDING {
+        let how = if p.state == FULFILLED { What.Fulfilled } else { What.Rejected }
+        return job_push(mut vm, how, cell, p.value)?
+    }
+    let r: Gc<Reaction> = cell.to()
+    if p.value == EMPTY {
+        r.now().next = cell.link()
+    } else {
+        let last: Gc<Reaction> = Gc.at(p.value.bits)
+        r.now().next = last.next
+        last.now().next = cell.link()
+        barrier_cell(mut vm, last.cell())
+    }
+    barrier_cell(mut vm, cell)
+    p.now().value = cell.value()
+    barrier_cell(mut vm, p.cell())
+}
+
+fn is_handled(cell: Gc<Cell>) -> bool { cell.to<Promise>().handled }
+
+pub fn rejection_next(mut vm: Vm) -> Value? {
+    let p: Gc<Promise> = rejection_take(mut vm, is_handled)?.to()
+    p.now().handled = true
+    Some(p.value)
+}
+
+pub fn promise_settle(mut vm: Vm, p: Gc<Promise>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let tail = p.value
+    p.now().value = v
+    p.now().state = if rejected { REJECTED } else { FULFILLED }
+    barrier(mut vm, p.cell(), v)
+    if tail == EMPTY {
+        if rejected && !p.handled { rejection_track(mut vm, p.cell(), is_handled)? }
+        return
+    }
+    let how = if rejected { What.Rejected } else { What.Fulfilled }
+    var at = Gc<Reaction>.at(tail.bits).next
+    while at.get() is Some(cell) {
+        let r: Gc<Reaction> = cell.to()
+        at = if cell.bits == tail.bits { Link.none() } else { r.next }
+        r.now().next = Link.none()
+        job_push(mut vm, how, cell, v)?
+    }
+}
+
+pub fn promise_reject(mut vm: Vm, p: Gc<Promise>)
+    fails Thrown
+{
+    let reason = exception_take(mut vm)
+    promise_settle(mut vm, p, reason, true)?
+}
+
+pub fn promise_resolve(mut vm: Vm, p: Gc<Promise>, v: Value)
+    fails Thrown
+{
+    let Some(o) = v.object() else { return promise_settle(mut vm, p, v, false)? }
+    if o.bits == p.bits {
+        let _ = type_error(mut vm, "Chaining cycle detected for promise #<Promise>")
+        return promise_reject(mut vm, p)?
+    }
+    if has_our_then(mut vm, o)? {
+        let r = reaction_new(mut vm, adopt, p.cell().link(), UNDEFINED, UNDEFINED)?
+        return job_push(mut vm, Fulfilled, r.cell(), v)?
+    }
+    let key = vm.names.then
+    let then = get_known(mut vm, v, key) catch { _ => return promise_reject(mut vm, p)? }
+    if !then.is_callable() { return promise_settle(mut vm, p, v, false)? }
+    let r = reaction_new(mut vm, follow, p.cell().link(), then, UNDEFINED)?
+    job_push(mut vm, Fulfilled, r.cell(), v)?
+}
+
+pub fn reaction_new(
+    mut vm: Vm,
+    run: Settled,
+    target: Link<Cell>,
+    first: Value,
+    second: Value
+) -> Gc<Reaction>
+    fails Thrown
+{
+    let r = alloc(mut vm, 48, INTERNAL)?.to<Reaction>()
+    r.now().run = run
+    r.now().target = target
+    r.now().first = first
+    r.now().second = second
+    r
+}
+
+fn follow(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let (resolve, reject) = resolvers_new(mut vm, Gc.at(r.target.bits))?
+    if try call(mut vm, r.first, v, [resolve, reject]) is Ok(_) { return }
+    let reason = exception_take(mut vm)
+    call(mut vm, reject, UNDEFINED, [reason])?
+}
+
+fn adopt(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let source: Gc<Promise> = Gc.at(v.bits)
+    if !derives_ours(mut vm, source.to())? {
+        r.now().first = vm.promises.then
+        return follow(mut vm, r, v, false)?
+    }
+    r.now().run = pass_on
+    promise_react(mut vm, source, r.cell())?
+}
+
+pub fn pass_on(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    capability_settle(mut vm, r.target, v, rejected)?
+}
+
+pub fn answer(mut vm: Vm, r: Gc<Reaction>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let handler = if rejected { r.second } else { r.first }
+    if handler == EMPTY { return capability_settle(mut vm, r.target, v, rejected)? }
+    match try call(mut vm, handler, UNDEFINED, [v]) {
+        Ok(out) => capability_settle(mut vm, r.target, out, false)?
+        Err(_) => {
+            let reason = exception_take(mut vm)
+            capability_settle(mut vm, r.target, reason, true)?
+        }
+    }
+}
+
+fn resolver_take(mut vm: Vm) -> Gc<Promise>? {
+    let f = held(vm)
+    let p = f.first
+    if p == EMPTY { return None }
+    f.now().first = EMPTY
+    Gc<NativeClosure>.at(f.second.bits).now().first = EMPTY
+    Some(Gc.at(p.bits))
+}
+
+fn resolve_run(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if resolver_take(mut vm) is Some(p) { promise_resolve(mut vm, p, arg(args, 0))? }
+    UNDEFINED
+}
+
+fn reject_run(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if resolver_take(mut vm) is Some(p) { promise_settle(mut vm, p, arg(args, 0), true)? }
+    UNDEFINED
+}
+
+pub fn resolvers_new(mut vm: Vm, p: Gc<Promise>) -> (Value, Value)
+    fails Thrown
+{
+    let empty = vm.empty()
+    let resolve = native_closure(mut vm, empty, 1, resolve_run, p.value())?
+    let reject = native_closure(mut vm, empty, 1, reject_run, p.value(), resolve.value())?
+    resolve.now().second = reject.value()
+    barrier_cell(mut vm, resolve.cell())
+    (resolve.value(), reject.value())
+}
+
+fn capability_fill(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let c: Gc<Capability> = Gc.at(held(vm).first.bits)
+    if c.resolve != UNDEFINED || c.reject != UNDEFINED {
+        fail type_error(
+            mut vm,
+            "Promise executor has already been invoked with non-undefined arguments"
+        )
+    }
+    c.now().resolve = arg(args, 0)
+    c.now().reject = arg(args, 1)
+    barrier_cell(mut vm, c.cell())
+    UNDEFINED
+}
+
+pub fn capability_new(mut vm: Vm, ctor: Value) -> Gc<Cell>
+    fails Thrown
+{
+    if ctor.bits == vm.ctors.promise.bits { return promise_new(mut vm)?.cell() }
+    if !is_constructor(ctor) { fail type_error(mut vm, "% is not a constructor", ctor) }
+    let c = alloc(mut vm, 32, INTERNAL)?.to<Capability>()
+    c.write(Capability { cell: c.cell, promise: UNDEFINED, resolve: UNDEFINED, reject: UNDEFINED })
+    let empty = vm.empty()
+    let executor = native_closure(mut vm, empty, 2, capability_fill, c.value())?
+    let promise = construct(mut vm, ctor, ctor, [executor.value()])?
+    if !c.resolve.is_callable() || !c.reject.is_callable() {
+        fail type_error(mut vm, "Promise resolve or reject function is not callable")
+    }
+    c.now().promise = promise
+    barrier_cell(mut vm, c.cell())
+    c.cell()
+}
+
+@inline
+pub fn capability_promise(target: Gc<Cell>) -> Value {
+    if target.kind == PROMISE { target.value() } else { target.to<Capability>().promise }
+}
+
+pub fn capability_settle(mut vm: Vm, target: Link<Cell>, v: Value, rejected: bool)
+    fails Thrown
+{
+    let Some(target) = target.get() else { return }
+    if target.kind == PROMISE {
+        if rejected { return promise_settle(mut vm, target.to(), v, true)? }
+        return promise_resolve(mut vm, target.to(), v)?
+    }
+    let c: Gc<Capability> = target.to()
+    call(mut vm, if rejected { c.reject } else { c.resolve }, UNDEFINED, [v])?
+}
+
+fn promise_of(mut vm: Vm, v: Value) -> Gc<Promise>
+    fails Thrown
+{
+    if v.of_kind<Promise>(PROMISE) is Some(p) {
+        guard_ready(mut vm)?
+        if is_plain(vm, p.to()) && constructor_is_ours(vm) { return p }
+        let key = vm.names.constructor
+        if vm.get(v, key)?.bits == vm.ctors.promise.bits { return p }
+    }
+    let p = promise_new(mut vm)?
+    promise_resolve(mut vm, p, v)?
+    p
+}
+
+pub fn await_target(mut vm: Vm, v: Value) -> Link<Promise>
+    fails Thrown
+{
+    let Some(o) = v.object() else { return Link.none() }
+    if o.kind() != PROMISE {
+        let key = vm.names.then
+        if known_slot(mut vm, v, key)? is Some(slot) && !slot.get().is_callable() {
+            return Link.none()
+        }
+    }
+    promise_of(mut vm, v)?.link()
+}
+
+pub fn await_on(mut vm: Vm, target: Link<Promise>, v: Value, cell: Gc<Cell>)
+    fails Thrown
+{
+    match target.get() {
+        Some(p) => promise_react(mut vm, p, cell)?
+        None => job_push(mut vm, Fulfilled, cell, v)?
+    }
+}
+
+pub fn promise_resolve_with(mut vm: Vm, ctor: Value, v: Value) -> Value
+    fails Thrown
+{
+    if ctor.bits == vm.ctors.promise.bits { return promise_of(mut vm, v)?.value() }
+    if v.of_kind<Promise>(PROMISE) is Some(_) {
+        let key = vm.names.constructor
+        if vm.get(v, key)? == ctor { return v }
+    }
+    let c = capability_new(mut vm, ctor)?
+    capability_settle(mut vm, c.link(), v, false)?
+    capability_promise(c)
+}
+
+pub fn species_constructor(mut vm: Vm, o: Value, usual: Value) -> Value
+    fails Thrown
+{
+    let key = vm.names.constructor
+    let c = vm.get(o, key)?
+    if c == UNDEFINED { return usual }
+    if !c.is_object() { fail type_error(mut vm, "The .constructor property is not an object") }
+    let key = vm.names.Symbol_species
+    let s = vm.get(c, key)?
+    if s.is_nullish() { return usual }
+    if !is_constructor(s) { fail type_error(mut vm, "% is not a constructor", s) }
+    s
+}
+
+fn callable_or_empty(f: Value) -> Value { if f.is_callable() { f } else { EMPTY } }
+
+pub fn promise_then(mut vm: Vm, p: Gc<Promise>, first: Value, second: Value) -> Value
+    fails Thrown
+{
+    let target = if derives_ours(mut vm, p.to())? {
+        promise_new(mut vm)?.cell()
+    } else {
+        let usual = Value { bits: vm.ctors.promise.bits }
+        let ctor = species_constructor(mut vm, p.value(), usual)?
+        capability_new(mut vm, ctor)?
+    }
+    let (first, second) = (callable_or_empty(first), callable_or_empty(second))
+    let r = reaction_new(mut vm, answer, target.link(), first, second)?
+    promise_react(mut vm, p, r.cell())?
+    capability_promise(target)
+}
+
+pub fn then_invoke(mut vm: Vm, v: Value, first: Value, second: Value, count: usize = 2) -> Value
+    fails Thrown
+{
+    if v.object() is Some(o) && has_our_then(mut vm, o)? {
+        return promise_then(mut vm, o.to(), first, second)?
+    }
+    let key = vm.names.then
+    let then = vm.get(v, key)?
+    let both = [first, second]
+    call(mut vm, then, v, both[..min(count, 2)])?
+}

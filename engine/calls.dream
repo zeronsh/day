@@ -1,8 +1,9 @@
 use bytecode.{Ins, Op}
 use elements.nothing
-use exotic.{call_proxy, construct_proxy, unwind_async}
+use exotic.{call_proxy, construct_proxy}
 use frame.{Pc, Regs, Slot, table_of}
 use function.{closure_new, handlers_of, receiver_for, upvalues_of}
+use generator.unwind_async
 use here.here
 use instance.{instance_alloc, instance_find, instance_is_current}
 use loops.iterate_give_up
@@ -31,12 +32,31 @@ pub const CODE_ENTRY_CLASS: u64 = 2
 pub const CODE_PARAMETERS: u32 = 49
 pub const PARAMETERS_MOST: u16 = 0x7fff
 
-const EXIT_CODE: [u64; 6] = [
-    Op.Nop as u64, Op.Nop as u64, Op.Exit as u64, Op.New as u64, Op.Nop as u64, Op.Exit as u64
+pub const NEXT_JOB: u8 = 254
+pub const FAIL: u8 = 255
+
+const EXIT_CODE: [u64; 12] = [
+    Op.Nop as u64, Op.Nop as u64, Op.Exit as u64, Op.New as u64, Op.Nop as u64, Op.Exit as u64,
+    Op.Nop as u64, NEXT_JOB as u64, FAIL as u64, 0, 0, 0
 ]
 
+pub const EXITS: u64 = 16
+pub const JOB: u64 = 56
+pub const ENTRIES_END: u64 = 64
+pub const FAILS: u64 = 64
+pub const INLINE: u64 = 72
+pub const DELEGATE: u64 = 80
+pub const STEPPED: u64 = 88
+pub const RESUMED_END: u64 = 96
+
 @inline
-pub fn is_entry(r: Regs) -> bool { r.link(3).bits -% table_of(EXIT_CODE).at < 48 }
+pub fn exit_code(at: u64) -> Pc { Pc { at: table_of(EXIT_CODE).at + at } }
+
+@inline
+pub fn place_of(r: Regs) -> u64 { r.link(3).bits -% table_of(EXIT_CODE).at }
+
+@inline
+pub fn is_entry(r: Regs) -> bool { place_of(r) < ENTRIES_END }
 
 @inline
 pub fn stack_low(vm: Vm, top: Regs) -> bool { unlikely(top.at > vm.stack_limit) }
@@ -428,7 +448,13 @@ fn unwind(mut vm: Vm) -> bool {
             }
         }
         if unwind_async(mut vm, r) { return true }
-        if is_entry(r) { return false }
+        let place = place_of(r)
+        if place < ENTRIES_END { return false }
+        if place < RESUMED_END {
+            pc = Pc { at: r.link(6).bits }
+            r = Regs { at: r.link(7).bits }
+            continue
+        }
         let back = Pc { at: r.link(3).bits }
         pc = resolve_return(vm, back)
         r = Regs { at: r.link(2).bits }
@@ -442,7 +468,7 @@ pub fn resolve_return(vm: Vm, pc: Pc) -> Pc {
 }
 
 pub fn caller_of(vm: Vm, r: Regs) -> (Regs, Pc) {
-    if is_entry(r) { return (Regs { at: r.link(7).bits }, Pc { at: r.link(6).bits }) }
+    if place_of(r) < RESUMED_END { return (Regs { at: r.link(7).bits }, Pc { at: r.link(6).bits }) }
     (Regs { at: r.link(2).bits }, resolve_return(vm, Pc { at: r.link(3).bits }))
 }
 

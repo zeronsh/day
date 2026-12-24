@@ -1,5 +1,7 @@
+use async_generator.op_async_gen_call
 use calls.op_call_native
 use layout.{MAP, SET, WEAK_MAP, WEAK_SET}
+use generator.op_gen_call
 use quick_date.{op_date_get, op_date_value}
 use quick_map.{GET, HAS, op_drop, op_find, op_store}
 use quick_math.{CEIL, FLOOR, TRUNC, op_abs, op_extremum, op_imul, op_round, op_sqrt}
@@ -62,6 +64,9 @@ pub const HAS_INSTANCE: u8 = 52
 pub const SET_SIZE: u8 = 53
 pub const WEAK_MAP_SET: u8 = 54
 pub const WEAK_SET_ADD: u8 = 55
+pub const ASYNC_GENERATOR_NEXT: u8 = 56
+pub const PROMISE_THEN: u8 = 57
+pub const PROMISE_RESOLVE: u8 = 58
 pub const DATE_VALUE: u8 = 72
 pub const DATE_PRIMITIVE: u8 = 73
 pub const DATE_GET: u8 = 80
@@ -71,6 +76,8 @@ const COUNT: usize = 256
 
 comptime fn quick_table() -> [Handler; COUNT] {
     var table = [Handler { run: op_call_native }; COUNT]
+    table[GENERATOR_NEXT as usize] = Handler { run: op_gen_call }
+    table[ASYNC_GENERATOR_NEXT as usize] = Handler { run: op_async_gen_call }
     table[MATH_FLOOR as usize] = Handler { run: op_round<FLOOR> }
     table[MATH_CEIL as usize] = Handler { run: op_round<CEIL> }
     table[MATH_TRUNC as usize] = Handler { run: op_round<TRUNC> }

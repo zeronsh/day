@@ -422,6 +422,50 @@ pub struct Generator {
 }
 
 @ordered
+pub struct Promise {
+    pub object: Object
+    pub value: Value
+    pub state: u8
+    pub handled: bool
+}
+
+@ordered
+pub struct Capability {
+    pub cell: Cell
+    pub promise: Value
+    pub resolve: Value
+    pub reject: Value
+}
+
+pub type Settled = static fn(mut Vm, Gc<Reaction>, Value, bool) -> () fails Thrown
+
+@ordered
+pub struct Reaction {
+    pub cell: Cell
+    pub run: Settled
+    pub target: Link<Cell>
+    pub first: Value
+    pub second: Value
+    pub next: Link<Cell>
+}
+
+@ordered
+pub struct Request {
+    pub cell: Cell
+    pub next: Link<Request>
+    pub value: Value
+    pub promise: Link<Promise>
+}
+
+@ordered
+pub struct Disposables {
+    pub object: Object
+    pub resources: Link<Object>
+    pub disposed: bool
+    pub waits: bool
+}
+
+@ordered
 pub struct Cursor {
     pub object: Object
     pub sub: u8
@@ -597,6 +641,11 @@ pub const SIZES_HOLD: bool = hold(
         size_of<Collection>() == 40 &&
         size_of<FinalCell>() == 40 &&
         size_of<Generator>() == 56 &&
+        size_of<Promise>() == 32 &&
+        size_of<Capability>() == 32 &&
+        size_of<Reaction>() == 48 &&
+        size_of<Request>() == 32 &&
+        size_of<Disposables>() == 32 &&
         size_of<Cursor>() == 56 &&
         size_of<Outcome>() == 32 &&
         size_of<ArrayBuffer>() == 64 &&
