@@ -1,7 +1,7 @@
 use builtin_function.restricted
 use bytecode.Ins
 use calls.{arguments_pad, frame_argc, is_entry, op_unwind, stack_low}
-use create.{ROW, copy_values, fill_array, fill_slots, units_after}
+use create.{FEW, ROW, copy_few, copy_values, fill_array, fill_slots, units_after}
 use elements.Extent
 use frame.{Regs, Slot}
 use gc.{alloc, barrier_cell}
@@ -91,7 +91,7 @@ fn arguments_write(vm: Vm, a: Gc<Arguments>, callee: Value, kind: u8, n: u64, ma
 @op
 pub fn op_create_args() {
     let kind = i.x()
-    if kind == PASS { jump! { op_pass_arguments } }
+    if kind == PASS { jump! { op_pass_arguments<false> } }
     let n = frame_argc(vm, r)
     if kind >= COUNT {
         if kind == KEEP && n > callee_of(r).code.nparams as u64 + KEPT_ROOM {
@@ -190,26 +190,28 @@ fn op_keep_above() {
 
 @op
 @noinline
-fn op_pass_arguments() {
+fn op_pass_arguments<const FAR: bool>() {
     let kept = r.get(i.b())
-    let site = r.above(i.a() as u64 - LINKS - 2)
+    let site = r.above(i.a() as u64 -% (LINKS + 2))
     let (apply, target) = (site.get(0), site.get(4))
-    if kept.bits < t || !(apply.of_kind<NativeFunction>(NATIVE_FUNCTION) is Some(f) && f.quick == quick.FN_APPLY as u16) {
+    if unlikely(kept.bits < t || (apply.bits | target.bits) & m != 0) { jump! { op_pass_object } }
+    let native: Gc<NativeFunction> = Gc.at(apply.bits)
+    if unlikely(native.object.cell.kind != NATIVE_FUNCTION || native.quick != quick.FN_APPLY as u16) {
         jump! { op_pass_object }
     }
-    if target.bits & m != 0 { jump! { op_pass_object } }
     let function: Gc<Function> = Gc.at(target.bits)
     let cell = function.object.cell
     let n = kept.bits as u32 as u64
-    let f = Regs { at: r.at + k.link(1).bits }.above(LINKS)
-    if cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 || stack_low(vm, f.above(n)) {
+    let f = Regs { at: r.at +% k.link(1).bits }.above(LINKS)
+    if unlikely(cell.kind != FUNCTION || cell.flags & CLASS_CTOR != 0 || stack_low(vm, f.above(n))) {
         jump! { op_pass_object }
     }
-    let from = kept_arguments(callee_of(r).code, r, n)
     let (code, this) = (function.code, site.get(5))
+    if !FAR && unlikely(n > FEW || n < code.nparams as u64) { jump! { op_pass_arguments<true> } }
+    let from = kept_arguments(callee_of(r).code, r, n)
     f.set(0, this)
-    copy_values(from, f.above(1), n)
-    if unlikely(n < code.nparams as u64) { arguments_pad(f, n, code.nparams as u64) }
+    if FAR { copy_values(from, f.above(1), n) } else { copy_few(from, f.above(1), n) }
+    if FAR && n < code.nparams as u64 { arguments_pad(f, n, code.nparams as u64) }
     f.set_link(4, target)
     f.set_link(3, Value { bits: pc.on(1).at })
     f.set_link(2, Value { bits: r.at })

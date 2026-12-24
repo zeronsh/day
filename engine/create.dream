@@ -20,25 +20,32 @@ const DIRECT: usize = 14
 
 @inline
 pub fn copy_pairs(from: Regs, to: Regs, pairs: u64) {
-    var j = 0u64
-    while unlikely(j < pairs)
-        decreases pairs - j
+    var (source, target, left) = (from, to, pairs)
+    while unlikely(left > 0)
+        decreases left
     {
-        let (a, b) = (from.pick(j *% 2), from.pick(j *% 2 +% 1))
-        to.put(j *% 2, a)
-        to.put(j *% 2 +% 1, b)
-        j += 1
+        let (a, b) = (source.pick(0), source.pick(1))
+        target.put(0, a)
+        target.put(1, b)
+        source = source.above(2)
+        target = target.above(2)
+        left -= 1
     }
 }
 
-const FEW: u64 = 8
+pub const FEW: u64 = 8
 pub const ROW: u64 = 24
+
+@inline
+pub fn copy_few(from: Regs, to: Regs, n: u64) {
+    copy_pairs(from, to, n / 2)
+    if n % 2 == 1 { to.put(n - 1, from.pick(n - 1)) }
+}
 
 @inline
 pub fn copy_values(from: Regs, to: Regs, n: u64) {
     if unlikely(n > FEW) { return memory_copy(to.at as usize, from.at as usize, n as usize * 8) }
-    copy_pairs(from, to, n / 2)
-    if n % 2 == 1 { to.put(n - 1, from.pick(n - 1)) }
+    copy_few(from, to, n)
 }
 
 @inline
