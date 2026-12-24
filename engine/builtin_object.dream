@@ -1,6 +1,7 @@
 use assign.assign_from
 use calls.call
 use describe.{own_object, own_read, to_desc}
+use dictionary.is_dictionary
 use enumerate.{Part, names_of, parts_of}
 use function.proto_for
 use integrity
@@ -14,7 +15,7 @@ use layout.{
 use native.{Member, arg, method, pair}
 use object.Desc
 use own.{Held, walk_of}
-use property.{get_index, get_known}
+use property.{get_index, get_known, kept_own, known_slot, locate, mega_fill}
 use protos
 use quick.{HAS_OWN, HAS_OWN_PROPERTY}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE}
@@ -403,8 +404,19 @@ fn proto_changed(mut vm: Vm, o: Gc<Object>, above: Link<Object>)
 fn is_own(mut vm: Vm, o: Gc<Object>, key: Key) -> Value
     fails Thrown
 {
-    if o.kind() == ORDINARY && !key.is_index() {
+    if key.is_index() {
+        if o.held(key.index()) != EMPTY { return TRUE }
+        if o.is_in_row() { return FALSE }
+    } else if o.kind() == ORDINARY && is_dictionary(vm, o) {
         return Value.bool(!vm.shape_lookup(vm.shape_of(o), key)?.is_none())
+    } else if kept_own(vm, o, key) is Some(own) {
+        return Value.bool(own)
+    } else {
+        let found = locate(mut vm, o.value(), key)?
+        if found.how == Own || found.how == Above {
+            mega_fill(mut vm, o.value(), key, found)
+            return Value.bool(found.how == Own)
+        }
     }
     Value.bool(vm.get_own(o, key)? is Some(_))
 }
@@ -466,6 +478,20 @@ fn value_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     vm.to_object(this)?.value()
 }
 
+fn told_of(v: Value, is_array: bool) -> str {
+    if is_array { return "[object Array]" }
+    if v.object() is Some(o) { return usual_tag(o) }
+    if v.is_string() {
+        "[object String]"
+    } else if v.is_number() {
+        "[object Number]"
+    } else if v.is_bool() {
+        "[object Boolean]"
+    } else {
+        "[object Object]"
+    }
+}
+
 fn usual_tag(o: Gc<Object>) -> str {
     if o.has(CALLABLE) { return "[object Function]" }
     match o.kind() {
@@ -488,9 +514,14 @@ pub fn object_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     if this == NULL {
         told = "[object Null]"
     } else if this != UNDEFINED {
-        let o = vm.to_object(this)?
-        told = if vm.is_array(o.value())? { "[object Array]" } else { usual_tag(o) }
-        let tag = get_known(mut vm, o.value(), vm.names.Symbol_toStringTag)?
+        told = told_of(this, vm.is_array(this)?)
+        let named = vm.names.Symbol_toStringTag
+        let tag = if known_slot(mut vm, this, named)? is Some(slot) {
+            slot.get()
+        } else {
+            let o = vm.to_object(this)?
+            vm.get(o.value(), named)?
+        }
         if tag.string() is Some(s) {
             let start = text_of_bytes(mut vm, b"[object ")?
             let open = concat_any(mut vm, start, s)?
@@ -498,7 +529,7 @@ pub fn object_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
             return concat_any(mut vm, open, end)?.value()
         }
     }
-    text_of_bytes(mut vm, told.bytes())?.value()
+    vm.key_of_bytes(told.bytes())?.value()
 }
 
 fn get_proto(mut vm: Vm, this: Value, args: [Value]) -> Value

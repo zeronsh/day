@@ -314,6 +314,14 @@ pub fn known_slot(mut vm: Vm, v: Value, key: Key) -> Slot?
     Some(found.slot)
 }
 
+pub fn kept_own(vm: Vm, o: Gc<Object>, key: Key) -> bool? {
+    let tag = tag_of(o.cell.shape, key)
+    let e = entry(vm.gets, tag)
+    if e.tag != tag && !recall(vm.gets, tag) { return None }
+    if e.epoch == OWN { return Some(true) }
+    if e.epoch == vm.proto_epoch { Some(false) } else { None }
+}
+
 pub fn get_known(mut vm: Vm, v: Value, key: Key) -> Value
     fails Thrown
 {
