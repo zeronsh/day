@@ -189,27 +189,36 @@ fn bytes_from(head: u64, v: Value) -> u64 {
 pub fn op_search() {
     let c = r.above(pc.second(i) as u64)
     let (v, p) = (c.get(4), c.get(5))
-    if (v.bits | p.bits) & m != 0 || pc.third(i) != 1 { jump! { op_call_instead } }
+    let count = pc.third(i)
+    if (v.bits | p.bits) & m != 0 || count -% 1 > 1 { jump! { op_call_instead } }
     let (head, other) = (word_at(v.bits), word_at(p.bits))
     let (n, w) = (Gc<Text>.at(v.bits).len as u64, Gc<Text>.at(p.bits).len as u64)
     if head & NARROW_HEADS != NARROW_HEAD ||
         other & NARROW_HEADS != NARROW_HEAD ||
-        n > SEARCHED ||
         w == 0
     {
         jump! { op_call_instead }
     }
     let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
+    var start = 0u64
+    if count == 2 {
+        let place = c.get(6)
+        if place.bits < t || place.bits as i32 < 0 || how == ENDS || how == LAST {
+            jump! { op_call_instead }
+        }
+        start = min(place.bits as u32 as u64, n)
+    }
+    if how > ENDS && n -% start > SEARCHED { jump! { op_call_instead } }
     let (text, wanted) = (bytes_from(head, v), bytes_from(other, p))
-    let at = if w > n {
+    let at = if w > n -% start {
         NOWHERE
     } else if how <= ENDS {
-        let from = if how == ENDS { n -% w } else { 0 }
+        let from = if how == ENDS { n -% w } else { start }
         if same_near(text +% from, wanted, w) { from } else { NOWHERE }
     } else if how == LAST {
         last_near(text, n, wanted, w)
     } else {
-        first_near(text, n, wanted, w, 0)
+        first_near(text, n, wanted, w, start)
     }
     r.set(i.target(), if how >= FIRST {
         Value { bits: t | at }
