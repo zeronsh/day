@@ -124,13 +124,24 @@ pub fn skip<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if from == text.len || text[from].code() > 32 { return from }
-    if text[from].code() == 32 && at(text, from + 1) > 32 { return from + 1 }
-    skip_run(text, from)
+    if at(text, from) > 32 { from } else { skip_run(text, from) }
 }
 
 @noinline
-fn skip_run<T: Letter>(text: [T], from: usize) -> usize
+pub fn skip_run<T: Letter>(text: [T], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    if at(text, from) == 32 && at(text, from + 1) > 32 { return from + 1 }
+    if from < text.len && text.len - from >= LANES {
+        let found = Solid.stops<T>(Simd.load(text[from..]))
+        if likely(found != 0) { return from + found.trailing_zeros() as usize }
+    }
+    spaces_end(text, from)
+}
+
+@noinline
+fn spaces_end<T: Letter>(text: [T], from: usize) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
@@ -295,18 +306,9 @@ pub fn number<T: Letter>(text: [T], from: usize) -> (Number, usize)
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
-    if text[from].code() == 45 { return below_zero(text, from)? }
-    number_at(text, from, from, false)?
-}
-
-@noinline
-fn below_zero<T: Letter>(text: [T], from: usize) -> (Number, usize)
-    requires from < text.len
-    ensures from < result.1 && result.1 <= text.len
-    fails JsonError
-{
-    if from + 1 == text.len { fail End }
-    number_at(text, from, from + 1, true)?
+    let minus = text[from].code() == 45
+    if minus && from + 1 == text.len { fail End }
+    number_at(text, from, from + minus as usize, minus)?
 }
 
 @inline

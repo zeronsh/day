@@ -6,7 +6,7 @@ use frame.Regs
 use gc.alloc_headed
 use json_node.{LOOSE, Node, ROOT}
 use json_text.{
-    JsonError, Letter, Number, number, plain_end, skip, special, string_scan, unescape, word
+    JsonError, Letter, Number, number, plain_end, skip, skip_run, special, string_scan, unescape, word
 }
 use key.Key
 use layout.{Gc, Object, Text, Thrown}
@@ -19,6 +19,9 @@ use vm.Vm
 
 const ROW: u32 = 0x10000
 const TOP: u32 = 0x20000
+const NO_KEY: u32 = 0
+const FIRST_KEY: u32 = 1
+const NEXT_KEY: u32 = 2
 const FLUSH: u64 = 4096
 const TRIES: usize = 8
 const QUOTE: u32 = 34
@@ -117,14 +120,22 @@ pub fn refused<T: Source>(mut vm: Vm, text: [T], why: JsonError) -> Thrown {
     }
 }
 
-@inline
-fn hits<T: Source>(text: [T], at: usize, n: Gc<Node>) -> bool {
-    if at > text.len { return false }
-    let Some(units) = T.start(text, at) else { return false }
-    let same = units.lanes_eq(Simd.load(n.text)).mask()
-    if ~same & n.want as u32 != 0 { return false }
-    if unlikely(n.step > 16) { return hits_long(text, at, n) }
-    likely(n.step as usize <= text.len - at)
+macro same_name(n: Tokens) -> Code {
+    let (text, t, at) = (Code.ident("text"), Code.ident("T"), Code.ident("i"))
+    quote {
+        if $at <= $text.len &&
+            $t.start($text, $at) is Some(units) &&
+            ~units.lanes_eq(Simd.load($n.text)).mask() & $n.want as u32 == 0
+        {
+            if unlikely($n.step > 16) {
+                hits_long($text, $at, $n)
+            } else {
+                $n.step as usize <= $text.len - $at
+            }
+        } else {
+            false
+        }
+    }
 }
 
 @noinline
@@ -138,30 +149,30 @@ fn hits_long<T: Source>(text: [T], at: usize, n: Gc<Node>) -> bool {
 }
 
 @noinline
-fn key_find<T: Source>(mut vm: Vm, text: [T], at: usize, parent: u32) -> Found
-    requires at <= text.len
+fn key_find<T: Source>(mut vm: Vm, text: [T], i: usize, parent: u32) -> Found
+    requires i <= text.len
     ensures result.at <= text.len
     fails Thrown
 {
-    if at == text.len { fail refused(mut vm, text, JsonError.End) }
-    if text[at].code() != QUOTE { fail refused(mut vm, text, JsonError.Token(at)) }
+    if i == text.len { fail refused(mut vm, text, JsonError.End) }
+    if text[i].code() != QUOTE { fail refused(mut vm, text, JsonError.Token(i)) }
     if parent != LOOSE {
         var n = vm.node(parent).child as u32
         for _ in 0..TRIES {
             if n == 0 { break }
             let node = vm.node(n)
-            if hits(text, at, node) {
-                return Found { node: n, key: node.key, at: min(at + node.step as usize, text.len) }
+            if same_name! { node } {
+                return Found { node: n, key: node.key, at: min(i + node.step as usize, text.len) }
             }
             n = vm.node_sibling(n)
         }
     }
-    let end = plain_end(text, at + 1)
+    let end = plain_end(text, i + 1)
     var next = end + 1
     let key = if end < text.len && text[end].code() == QUOTE {
-        vm.key_of_chars(T.chars(text[at + 1..end]))?
+        vm.key_of_chars(T.chars(text[i + 1..end]))?
     } else {
-        let (s, after) = string_long(mut vm, text, at + 1)?
+        let (s, after) = string_long(mut vm, text, i + 1)?
         next = after
         vm.key_of(s)?
     }
@@ -267,16 +278,7 @@ fn solid<T: Source>(text: [T], i: usize) -> (usize, u32)
 {
     let c = unit(text, i)
     if likely(c > 32) { return (i, c) }
-    if c == 32 && unit(text, i +% 1) > 32 { return (i +% 1, unit(text, i +% 1)) }
-    solid_far(text, i)
-}
-
-@noinline
-fn solid_far<T: Source>(text: [T], i: usize) -> (usize, u32)
-    ensures result.1 != 0 implies result.0 < text.len
-{
-    if i >= text.len { return (i, 0) }
-    let next = skip(text, i)
+    let next = skip_run(text, min(i, text.len))
     (next, unit(text, next))
 }
 
@@ -348,71 +350,94 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
     let base = Regs { at: vm.top }
     var (fp, sp) = (base, base)
     var node = TOP
+    var awaited = NO_KEY
     var i = 0usize
     loop {
         var c = 0u32
-        (i, c) = solid(text, i)
         var v = EMPTY
-        if c == QUOTE {
-            top_at(mut vm, sp)
-            if T.short(mut vm, text, i + 1)? is Some((s, next)) {
-                v = s
-                i = next
+        if awaited != NO_KEY {
+            let first = awaited == FIRST_KEY
+            awaited = NO_KEY
+            (i, c) = solid(text, i)
+            let next = if first { vm.node(node).first } else { vm.node(node).next }
+            let guess = vm.node(next as u32)
+            if likely(c == QUOTE && same_name! { guess }) {
+                node = next as u32
+                i +%= guess.step as usize
             } else {
-                let (s, next) = string_long(mut vm, text, i + 1)?
-                v = s.value()
+                top_at(mut vm, sp)
+                if first && c == 125 {
+                    v = blank(mut vm, false)?
+                } else if first {
+                    (node, i) = opened(mut vm, text, i, node, sp)?
+                    if node == LOOSE { sp = sp.above(1) }
+                } else {
+                    (node, i) = followed(mut vm, text, i, node, fp, sp)?
+                    if node == LOOSE { sp = fp.above(1) }
+                }
+            }
+        }
+        if likely(v.is_empty()) {
+            (i, c) = solid(text, i)
+            if c == QUOTE {
+                top_at(mut vm, sp)
+                if T.short(mut vm, text, i + 1)? is Some((s, next)) {
+                    v = s
+                    i = next
+                } else {
+                    let (s, next) = string_long(mut vm, text, i + 1)?
+                    v = s.value()
+                    i = next
+                }
+            } else if c -% 48 <= 9 || c == 45 {
+                let (x, next) = number(text, i) catch { why => fail refused(mut vm, text, why) }
+                v = match x {
+                    Whole(whole) => Value.int(whole)
+                    Real(real) => Value.double(real)
+                }
                 i = next
-            }
-        } else if c -% 48 <= 9 || c == 45 {
-            let (x, next) = number(text, i) catch { why => fail refused(mut vm, text, why) }
-            v = match x {
-                Whole(whole) => Value.int(whole)
-                Real(real) => Value.double(real)
-            }
-            i = next
-        } else if c == 123 || c == 91 {
-            top_at(mut vm, sp)
-            var shut = 0u32
-            (i, shut) = solid(text, i +% 1)
-            if shut == c + 2 {
-                i += 1
-                v = blank(mut vm, c == 91)?
-            } else {
+            } else if c == 123 || c == 91 {
                 if stack_low(vm, sp) { fail too_deep(mut vm) }
                 sp.put(0, Value { bits: fp.at })
                 sp.put(1, Value { bits: node as u64 })
                 sp.put(2, EMPTY)
                 sp = sp.above(3)
                 fp = sp
+                i += 1
                 if c == 91 {
                     node = node % ROW | ROW
-                    continue
+                } else {
+                    node = node % ROW
+                    awaited = FIRST_KEY
                 }
-                let home = node % ROW
-                let guess = vm.node(vm.node(home).first as u32)
-                if shut == QUOTE && hits(text, i, guess) {
-                    node = vm.node(home).first as u32
-                    i +%= guess.step as usize
-                    continue
-                }
-                top_at(mut vm, sp)
-                (node, i) = opened(mut vm, text, i, home, sp)?
-                if node == LOOSE { sp = sp.above(1) }
                 continue
+            } else if c == 93 && node / ROW == 1 && sp.at == fp.at && fp.link(1).is_empty() {
+                top_at(mut vm, sp)
+                v = blank(mut vm, true)?
+            } else {
+                let (wanted, named) = if c == b't' as u32 {
+                    (TRUE_TEXT, TRUE)
+                } else if c == b'f' as u32 {
+                    (FALSE_TEXT, FALSE)
+                } else if c == b'n' as u32 {
+                    (NULL_TEXT, NULL)
+                } else {
+                    fail refused(mut vm, text, JsonError.Token(i))
+                }
+                i = word(text, i, wanted) catch { why => fail refused(mut vm, text, why) }
+                v = named
+                c = 0
             }
-        } else if c == b't' as u32 {
-            i = word(text, i, TRUE_TEXT) catch { why => fail refused(mut vm, text, why) }
-            v = TRUE
-        } else if c == b'f' as u32 {
-            i = word(text, i, FALSE_TEXT) catch { why => fail refused(mut vm, text, why) }
-            v = FALSE
-        } else if c == b'n' as u32 {
-            i = word(text, i, NULL_TEXT) catch { why => fail refused(mut vm, text, why) }
-            v = NULL
-        } else {
-            fail refused(mut vm, text, JsonError.Token(i))
         }
+        var shut = c == 93 || c == 125
         loop {
+            if unlikely(shut) {
+                i +%= 1
+                sp = fp.below(3)
+                fp = Regs { at: sp.get(0).bits }
+                node = sp.pick(1).bits as u32
+            }
+            shut = true
             var t = 0u32
             (i, t) = solid(text, i)
             sp.put(0, v)
@@ -446,16 +471,8 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     sp = fp
                 }
                 if likely(t == 44) {
-                    var q = 0u32
-                    (i, q) = solid(text, i +% 1)
-                    let guess = vm.node(vm.node(node).next as u32)
-                    if q == QUOTE && hits(text, i, guess) {
-                        node = vm.node(node).next as u32
-                        i +%= guess.step as usize
-                        break
-                    }
-                    (node, i) = followed(mut vm, text, i, node, fp, sp)?
-                    if node == LOOSE { sp = fp.above(1) }
+                    i +%= 1
+                    awaited = NEXT_KEY
                     break
                 }
                 if t != 125 { fail refused(mut vm, text, JsonError.Token(i)) }
@@ -466,10 +483,6 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     v = fp.link(1)
                 }
             }
-            i +%= 1
-            sp = fp.below(3)
-            fp = Regs { at: sp.get(0).bits }
-            node = sp.pick(1).bits as u32
         }
     }
 }

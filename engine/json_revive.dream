@@ -2,7 +2,7 @@ use builtin_json.text_parsed
 use callback.{Callback, callback_open}
 use calls.{native_low, too_deep}
 use json_parse.{Source, string_long}
-use json_text.{number, skip, string_scan}
+use json_text.{skip, string_scan}
 use key.{Key, NONE}
 use keys.{STRINGS, own_keys}
 use layout.{Gc, Link, OBJECT, Object, SLOW_ELEMENTS, Text, Thrown}
@@ -37,6 +37,8 @@ fn unit<T: Source>(text: [T], i: usize) -> u32
 
 fn word_len(c: u32) -> usize { if c == b'f' as u32 { 5 } else { 4 } }
 
+fn is_digital(c: u32) -> bool { c -% 48 <= 9 || c == 43 || c == 45 || c == 46 || c | 32 == 101 }
+
 fn value_end<T: Source>(text: [T], i: usize) -> usize {
     let c = unit(text, i)
     if c == 0 { return text.len }
@@ -45,7 +47,8 @@ fn value_end<T: Source>(text: [T], i: usize) -> usize {
         return body.end + 1
     }
     if c < b'a' as u32 {
-        let (_, end) = number(text, i) catch { _ => return text.len }
+        var end = i + 1
+        while end < text.len && is_digital(text[end].code()) { end += 1 }
         return end
     }
     i +% word_len(c)
