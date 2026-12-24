@@ -5,7 +5,9 @@ use heap.{
 }
 use layout.{BYTES, Cell, GC_BLACK, Gc, OBJECT, Object, SHAPE, STRING, Thrown}
 use mark.{cards_drain, cards_forget, drain, mark_ids, mark_range}
-use platform.{Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save}
+use platform.{
+    Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
+}
 use roots.{ran_out, roots_drop_dead, roots_mark, roots_trim}
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
@@ -209,6 +211,7 @@ fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
     }
     vm.heap.cycle.precise = request == FULL
     cycle_run(mut vm)
+    stack_wipe()
     let nanos = clock_nanos() -| started
     vm.heap.stats.nanos += nanos
     vm.heap.stats.longest = max(vm.heap.stats.longest, nanos)
@@ -476,6 +479,16 @@ pub fn alloc(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
 }
 
 @inline
+pub fn alloc_headed(mut vm: Vm, size: usize, head: u64) -> Gc<Cell>
+    fails Thrown
+{
+    if vm.heap.alloc_headed(size, head) is Some(cell) { return cell }
+    let cell = alloc_slow(mut vm, size, 0)?
+    put_word(cell.bits, head)
+    cell
+}
+
+@inline
 pub fn alloc_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool = false) -> Gc<Cell>
     fails Thrown
 {
@@ -511,8 +524,8 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
         }
         let from = vm.heap.borrowed_class(class)
         if from != 0 && from < CLASSES {
-            let lent = vm.heap.bump_run(from, class_units(from))
-            return if lent != 0 { lent } else { cell_in(mut vm, from)? }
+            if vm.heap.bump_run(from, class_units(from), 0) is Some(lent) { return lent.bits }
+            return cell_in(mut vm, from)?
         }
         if vm.heap.open_block(class) { continue }
         if tried || vm.heap.disabled != 0 { fail ran_out(mut vm) }
@@ -556,8 +569,11 @@ pub fn limit_set(mut vm: Vm, bytes: i64) {
 pub fn shape_cell(mut vm: Vm) -> Gc<Cell>
     fails Thrown
 {
-    var at = vm.heap.bump_run(CLASS_SHAPE, 4)
-    if at == 0 { at = cell_in(mut vm, CLASS_SHAPE)? }
+    let at = if vm.heap.bump_run(CLASS_SHAPE, 4, 0) is Some(cell) {
+        cell.bits
+    } else {
+        cell_in(mut vm, CLASS_SHAPE)?
+    }
     put_word(at, SHAPE as u64 << 32)
     tenure(mut vm, Gc.at(at))
     Gc.at(at)

@@ -1,0 +1,97 @@
+use gc.{alloc, alloc_headed, barrier, barrier_at, collect, shape_cell}
+use heap.{BUSY_BYTES, LIMIT_USUAL}
+use layout.{Cell, Gc, INTERNAL, OBJECT, Thrown}
+use platform.{pages_map, wall_millis}
+use space.{put_word, word_at}
+use value.{TAG_INT, Value}
+use vm.{Vm, vm_new}
+
+const ROOTS: u64 = 100000
+
+struct Work {
+    head: u64
+    roots: u64
+}
+
+@inline
+fn node(mut vm: Vm, w: Work) -> u64
+    fails Thrown
+{
+    alloc_headed(mut vm, 48, w.head)?.bits
+}
+
+@inline
+fn link(mut vm: Vm, cell: u64, i: u64, to: u64) {
+    put_word(cell +% 16 +% i * 8, to)
+    barrier(mut vm, Gc.at(cell), Value { bits: to })
+}
+
+fn tree(mut vm: Vm, w: Work, depth: u64) -> u64
+    fails Thrown
+{
+    let cell = node(mut vm, w)?
+    put_word(cell +% 32, TAG_INT + depth)
+    if depth > 0 {
+        let left = tree(mut vm, w, depth - 1)?
+        link(mut vm, cell, 0, left)
+        let right = tree(mut vm, w, depth - 1)?
+        link(mut vm, cell, 1, right)
+    }
+    cell
+}
+
+fn root(mut vm: Vm, w: Work, i: u64, to: u64) {
+    put_word(w.roots + 16 + i * 8, to)
+    barrier_at(mut vm, Gc.at(w.roots), w.roots + 16 + i * 8, Value { bits: to })
+}
+
+fn work(mut vm: Vm, mode: str, n: u64)
+    fails Thrown
+{
+    vm.stack = pages_map(0x10000) as u64
+    vm.top = vm.stack + 64
+    let shape = shape_cell(mut vm)?
+    put_word(vm.stack, shape.bits)
+    let roots = alloc(mut vm, 16 + ROOTS as usize * 8, INTERNAL)?.bits
+    put_word(vm.stack + 8, roots)
+    let w = Work {
+        head: vm.heap.offset(shape.bits) / 16 + (OBJECT as u64 << 32) + (4u64 << 56),
+        roots
+    }
+    if mode == "garbage" {
+        for i in 0..n {
+            let cell = node(mut vm, w)?
+            put_word(cell +% 16, TAG_INT + i % 0x10000)
+            put_word(cell +% 24, 7)
+        }
+    } else if mode == "tree" {
+        let t = tree(mut vm, w, 19)?
+        root(mut vm, w, 0, t)
+        for _ in 0..n { collect(mut vm) }
+    } else if mode == "trees" {
+        for _ in 0..n {
+            let t = tree(mut vm, w, 14)?
+            root(mut vm, w, 0, t)
+        }
+    } else if mode == "web" {
+        var rng = 12345u64
+        for _ in 0..n {
+            rng = rng *% 6364136223846793005 +% 1442695040888963407
+            let a = (rng >> 40) % ROOTS
+            let b = (rng >> 20 & 0xfffff) % ROOTS
+            let cell = node(mut vm, w)?
+            put_word(cell +% 16, TAG_INT + a)
+            if rng >> 60 != 0 { put_word(cell +% 24, word_at(roots + 16 + a * 8)) }
+            root(mut vm, w, b, cell)
+        }
+    }
+}
+
+fn main(args: [str])
+    needs Out
+{
+    var vm = vm_new() else { return }
+    if try work(mut vm, args[1], args[2].to_u64() else { 0 }) is Err(_) { Out.println("no memory") }
+    let s = vm.heap.stats
+    Out.println("{s.minor} {s.major} {vm.heap.live} {s.nanos / 1000} {s.longest / 1000}")
+}

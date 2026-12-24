@@ -211,29 +211,28 @@ impl Heap {
     }
     @inline
     pub fn alloc_fast(mut self, size: usize, kind: u8) -> Gc<Cell>? {
+        self.alloc_headed(size, kind as u64 << 32)
+    }
+    @inline
+    pub fn alloc_headed(mut self, size: usize, head: u64) -> Gc<Cell>? {
         if size > DIRECT_MOST { return None }
-        let at = self.bump_run(units_for(size), units_for(size))
-        if unlikely(at == 0) { return None }
-        put_word(at, kind as u64 << 32)
-        Some(Gc.at(at))
+        self.bump_run(units_for(size), units_for(size), head)
     }
     @inline
     pub fn alloc_fast_leaf(mut self, size: usize, kind: u8) -> Gc<Cell>? {
         if size > DIRECT_MOST || size == 0 { return None }
-        let at = self.bump_run(CLASS_LEAF - 1 + units_for(size), units_for(size))
-        if unlikely(at == 0) { return None }
-        put_word(at, kind as u64 << 32)
-        Some(Gc.at(at))
+        self.bump_run(CLASS_LEAF - 1 + units_for(size), units_for(size), kind as u64 << 32)
     }
     @inline
-    pub fn bump_run(mut self, class: usize, units: usize) -> u64
+    pub fn bump_run(mut self, class: usize, units: usize, head: u64) -> Gc<Cell>?
         requires class < CLASSES
     {
         let at = self.bump[class].cur
         let next = at +% units as u64 *% GRANULE
-        if unlikely(next > self.bump[class].end) { return 0 }
+        if unlikely(next > self.bump[class].end) { return None }
         self.bump[class].cur = next
-        at
+        put_word(at, head)
+        Some(Gc.at(at))
     }
     @inline
     pub fn offset(self, at: u64) -> u64 { at -% self.base }
@@ -256,9 +255,13 @@ impl Heap {
         self.young = self.young_used()
         for class in 0..CLASSES {
             let run = self.bump[class]
-            if run.cur != run.end && self.edges >> class as u32 & 1 != 0 {
+            if run.cur != run.end {
                 let at = self.offset(run.cur)
-                self.block((at / BLOCK) as u32).fresh = fresh_to(at % BLOCK)
+                let b = (at / BLOCK) as u32
+                self.block(b).sweep = (at % BLOCK / GRANULE) as u16
+                if self.edges >> class as u32 & 1 != 0 {
+                    self.block(b).fresh = fresh_to(at % BLOCK)
+                }
             }
             self.bump[class] = Run { cur: 0, end: 0 }
         }
@@ -346,6 +349,7 @@ impl Heap {
         self.block(b).fresh = if clean { 0 } else { FRESH_ALL }
         self.block(b).clean = false
         self.block(b).dirty = 0
+        if self.avail[class] == 0 { self.tails[class] = b }
         self.block(b).next = self.avail[class]
         self.avail[class] = b
         true

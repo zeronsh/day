@@ -24,75 +24,67 @@ struct Marker {
     marks: Row<u64>
     blocks: Row<Block>
     stack: Row<u64>
-    n: usize
+    room: usize
+    invariant room == 0 || room + ROOM <= stack.len
     invariant limit <= marks.len as u64 * WORD_BYTES
     invariant limit <= blocks.len as u64 * BLOCK
-    invariant n <= stack.len
 }
 
 impl Marker {
     @inline
-    fn push(mut self, off: u64)
-        requires off < self.limit && self.n < self.stack.len
-        ensures self.n <= old(self.n) + 1 && self.stack.len == old(self.stack).len
-        ensures self.limit == old(self.limit) && self.base == old(self.base)
+    fn push(self, n: usize, off: u64) -> usize
+        requires off < self.limit && n < self.stack.len
+        ensures result <= n + 1
     {
         let word = (off / WORD_BYTES) as usize
         let at = off / GRANULE % 64
-        let old_marks = self.marks.get(word)
-        self.marks.put(word, old_marks | 1 << at)
-        self.stack.put(self.n, self.base +% off)
+        let old = self.marks.get(word)
+        self.marks.put(word, old | 1 << at)
+        self.stack.put(n, self.base +% off)
         let inner = self.blocks.it((off / BLOCK) as usize).class as usize < CLASS_LEAF
-        if old_marks >> at & 1 == 0 && inner { self.n += 1 }
+        if old >> at & 1 == 0 && inner { n + 1 } else { n }
     }
     @inline
-    fn value(mut self, word: u64)
-        requires self.n < self.stack.len
-        ensures self.n <= old(self.n) + 1 && self.stack.len == old(self.stack).len
-        ensures self.limit == old(self.limit) && self.base == old(self.base)
+    fn value(self, n: usize, word: u64) -> usize
+        requires n < self.stack.len
+        ensures result <= n + 1
     {
         let off = word -% self.base
-        if off < self.limit { self.push(off) }
+        if off < self.limit { self.push(n, off) } else { n }
     }
     @inline
-    fn pop(mut self) -> u64
-        requires self.n > 0
-        ensures self.n == old(self.n) - 1 && self.stack.len == old(self.stack).len
-        ensures self.limit == old(self.limit) && self.base == old(self.base)
+    fn values(self, n: usize, from: u64, count: usize) -> usize
+        requires n + count <= self.stack.len
+        ensures result <= n + count
     {
-        self.n -= 1
-        self.stack.get(self.n)
-    }
-    @inline
-    fn values(mut self, from: u64, count: usize)
-        requires self.n + count <= self.stack.len
-        ensures self.n <= old(self.n) + count && self.stack.len == old(self.stack).len
-        ensures self.limit == old(self.limit) && self.base == old(self.base)
-    {
-        for i in 0..count
-            invariant self.n <= old(self.n) + i && self.stack.len == old(self.stack).len
-            invariant self.limit == old(self.limit) && self.base == old(self.base)
+        var to = n
+        var at = from
+        var left = count
+        while left > 0
+            invariant left <= count && to + left <= n + count
+            decreases left
         {
-            self.value(word_at(from +% i as u64 *% 8))
+            left -= 1
+            to = self.value(to, word_at(at))
+            at +%= 8
         }
+        to
     }
     @inline
-    fn sparse_values(mut self, from: u64, count: usize)
-        requires self.n + count <= self.stack.len
-        ensures self.n <= old(self.n) + count && self.stack.len == old(self.stack).len
-        ensures self.limit == old(self.limit) && self.base == old(self.base)
+    fn sparse_values(self, n: usize, from: u64, count: usize) -> usize
+        requires n + count <= self.stack.len
+        ensures result <= n + count
     {
+        var to = n
         var i = 0usize
         while i + 8 <= count
-            invariant i <= count
-            invariant self.n <= old(self.n) + i && self.stack.len == old(self.stack).len
-            invariant self.limit == old(self.limit) && self.base == old(self.base)
+            invariant i <= count && to <= n + i
         {
             let at = from +% i as u64 *% 8
-            if any_inside(at, self.base, self.limit) { self.values(at, 8) }
+            if any_inside(at, self.base, self.limit) { to = self.values(to, at, 8) }
             i += 8
         }
-        self.values(from +% i as u64 *% 8, count - i)
+        self.values(to, from +% i as u64 *% 8, count - i)
     }
     @inline
     fn storage(self, at: u64) {
@@ -117,7 +109,9 @@ fn storage_start(blocks: Row<Block>, limit: u64, off: u64) -> u64
 }
 
 @inline
-fn marker_of(h: Heap) -> Marker {
+fn marker_of(h: Heap) -> Marker
+    ensures result.stack.len == h.stack.row.len
+{
     let tables = h.tables
     let held = tables.held as u64 * BLOCK
     let limit = h.limit_bytes()
@@ -127,113 +121,117 @@ fn marker_of(h: Heap) -> Marker {
         marks: tables.marks,
         blocks: tables.blocks,
         stack: h.stack.row,
-        n: h.stack.len
+        room: if h.stack.row.len >= ROOM { h.stack.row.len - ROOM } else { 0 }
     }
 }
 
+struct Drain {
+    ring: [u64; RING] = [0; RING]
+    i: usize = 0
+    last: u64 = 0
+    plain: bool = false
+    work: i64
+    n: usize
+}
+
+const EMPTIED: u64 = 0
+const TIRED: u64 = 8
+
 fn drain_some(mut h: Heap) -> bool {
-    var ring = [0u64; RING]
-    var i = 0usize
-    var idle = 0usize
-    var last = 0u64
-    var plain = false
-    var work = h.cycle.work
-    var m = marker_of(h)
+    var d = Drain { work: h.cycle.work, n: h.stack.len }
     loop {
-        var cell = 0u64
-        if likely(m.n > 0) {
-            if unlikely(work <= 0) {
-                h.stack.settle(m.n)
-                h.cycle.work = work
-                for held in ring { if held != 0 { h.push(held) } }
-                return false
-            }
-            cell = m.pop()
-            idle = 0
-            if unlikely(cell % 2 != 0) {
-                h.stack.settle(m.n)
-                h.cycle.work = work
-                resume(mut h, cell)
-                m = marker_of(h)
-                work = h.cycle.work
-                continue
-            }
-            fetch_soon(cell)
-            work -= 1
-        } else {
-            idle += 1
-            if idle > RING { break }
+        let cell = drain_plain(marker_of(h), mut d)
+        h.stack.settle(d.n)
+        h.cycle.work = d.work
+        if cell == EMPTIED { return true }
+        if cell == TIRED {
+            for held in d.ring { if held != 0 { h.push(held) } }
+            return false
         }
-        let next = ring[i % RING]
-        ring[i % RING] = cell
-        i = (i + 1) % RING
+        if cell % 2 != 0 {
+            resume(mut h, cell)
+        } else {
+            trace_cell(mut h, cell)
+            let _ = h.stack.reserve(ROOM)
+        }
+        d.n = h.stack.len
+        d.work = h.cycle.work
+    }
+}
+
+@noinline
+fn drain_plain(m: Marker, mut d: Drain) -> u64
+    requires d.n <= m.stack.len
+{
+    var (n, i, work, last, plain) = (d.n, d.i, d.work, d.last, d.plain)
+    var idle = 0usize
+    let found = loop
+        invariant n <= m.stack.len
+    {
+        var cell = 0u64
+        if likely(n > 0) {
+            if unlikely(work <= 0) { break TIRED }
+            n -= 1
+            cell = m.stack.get(n)
+            if unlikely(cell % 2 != 0) { break cell }
+            fetch_soon(cell)
+            idle = 0
+            work -%= 1
+        } else {
+            idle +%= 1
+            if idle > RING { break EMPTIED }
+        }
+        let next = d.ring[i % RING]
+        d.ring[i % RING] = cell
+        i +%= 1
         if next == 0 { continue }
         let head = word_at(next)
         if head & BLACK_HEAD == 0 { put_word(next, head | BLACK_HEAD) }
-        if likely(m.stack.len - m.n >= ROOM) {
-            let kind = (head / 0x1_0000_0000 % 256) as u8
-            let shape = head % 0x1_0000_0000 * GRANULE
-            if kind == OBJECT {
-                if likely(word_at(next +% 8) -% m.base >= m.limit) {
-                    if shape != last && shape < m.limit {
-                        last = shape
-                        plain = half_at(m.base +% shape +% SLOTS_AT) == 0
-                        m.push(shape)
-                    }
-                    m.values(next +% 16, (head / 0x100_0000_0000_0000) as usize)
-                    continue
-                }
-            } else if kind == STRING {
-                if head / 0x100_0000_0000 % 256 & (STR_ROPE | STR_SLICE) as u64 == 0 { continue }
-            } else if kind == ARRAY {
-                if shape != last && shape < m.limit {
-                    last = shape
-                    plain = half_at(m.base +% shape +% SLOTS_AT) == 0
-                    m.push(shape)
-                }
-                let bf = word_at(next +% 8)
+        if unlikely(n >= m.room) { break next }
+        let kind = head / 0x1_0000_0000 % 256
+        let shape = head % 0x1_0000_0000 * GRANULE
+        if likely(kind >= OBJECT as u64 && kind <= FUNCTION as u64) {
+            if unlikely(shape != last) {
+                if shape == 0 || shape >= m.limit { break next }
+                last = shape
+                plain = half_at(m.base +% shape +% SLOTS_AT) == 0
+                n = m.push(n, shape)
+            }
+            let bf = word_at(next +% 8)
+            if kind == OBJECT as u64 {
+                if unlikely(bf -% m.base < m.limit) { break next }
+                n = m.values(n, next +% 16, (head / 0x100_0000_0000_0000) as usize)
+            } else if kind == ARRAY as u64 {
                 if bf -% m.base >= m.limit { continue }
                 let sizes = word_at(bf -% 8)
                 let len = sizes % 0x1_0000_0000
-                if plain &&
-                    shape == last &&
-                    len <= LONG &&
-                    sizes / 0x1_0000_0000 & SPARSE_CAP as u64 == 0
-                {
-                    if bf != next +% OWN_ELEMENTS { m.storage(bf -% 16) }
-                    work -= (len / 8) as i64
-                    m.sparse_values(bf, len as usize)
-                    continue
+                if !plain || len > LONG || sizes / 0x1_0000_0000 & SPARSE_CAP as u64 != 0 {
+                    break next
                 }
-            } else if kind == BOX {
-                m.values(next +% 8, 1)
-                continue
-            } else if kind == FUNCTION {
+                if bf != next +% OWN_ELEMENTS { m.storage(bf -% 16) }
+                work -%= (len / 8) as i64
+                n = m.sparse_values(n, bf, len as usize)
+            } else {
                 let off = next -% m.base
-                if off < m.limit && word_at(next +% 8) -% m.base >= m.limit {
-                    let units = m.blocks.it((off / BLOCK) as usize).units as usize
-                    if units <= 16 {
-                        if shape != last && shape < m.limit {
-                            last = shape
-                            plain = half_at(m.base +% shape +% SLOTS_AT) == 0
-                            m.push(shape)
-                        }
-                        m.values(next +% 16, units * 2 -| 2)
-                        continue
-                    }
-                }
+                if off >= m.limit || bf -% m.base < m.limit { break next }
+                let units = m.blocks.it((off / BLOCK) as usize).units as usize
+                if units > 16 { break next }
+                n = m.values(n, next +% 16, units * 2 -| 2)
             }
+        } else if kind == BOX as u64 {
+            n = m.value(n, word_at(next +% 8))
+        } else if kind != STRING as u64 ||
+            head / 0x100_0000_0000 % 256 & (STR_ROPE | STR_SLICE) as u64 != 0
+        {
+            break next
         }
-        h.stack.settle(m.n)
-        h.cycle.work = work
-        trace_cell(mut h, next)
-        let _ = h.stack.reserve(ROOM)
-        m = marker_of(h)
-        work = h.cycle.work
     }
-    h.stack.settle(m.n)
-    h.cycle.work = work
-    true
+    d.n = n
+    d.i = i % RING
+    d.work = work
+    d.last = last
+    d.plain = plain
+    found
 }
 
 const SLOTS_AT: u64 = 52
@@ -252,10 +250,10 @@ pub fn resume(mut h: Heap, tagged: u64) {
         mark_range(mut h, at, to)
         return
     }
-    var m = marker_of(h)
+    let m = marker_of(h)
+    let n = h.stack.len
     let count = ((to - at) / 8) as usize
-    if count <= m.stack.len - m.n { m.sparse_values(at, count) }
-    h.stack.settle(m.n)
+    if n + count <= m.stack.len { h.stack.settle(m.sparse_values(n, at, count)) }
 }
 
 pub fn mark_later(mut h: Heap, from: u64, to: u64, tag: u64) -> bool {

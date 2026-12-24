@@ -26,6 +26,8 @@ pub fn on_windows() -> bool { !on_mac() && !on_linux() }
 fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
 
 @inline
+const WIPED_WORDS: usize = 256
+
 pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }
 
 pub fn pages_reserve(bytes: usize) -> usize {
@@ -196,6 +198,15 @@ pub fn registers_save(mut registers: Registers) {
 }
 
 @inline
+@noinline
+pub fn stack_wipe() {
+    var area = [0u64; WIPED_WORDS]
+    wiped(mut area)
+}
+
+@noinline
+fn wiped(mut area: [u64; WIPED_WORDS]) { for i in 0..WIPED_WORDS { area[i] = 0 } }
+
 pub fn clock_nanos() -> u64 { sys.nanos(Steady) }
 
 pub fn wall_millis() -> i64 { (sys.nanos(Wall) / 1_000_000) as i64 }
