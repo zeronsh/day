@@ -1,4 +1,5 @@
 use builder.Builder
+use builtin_object.object_to_string
 use builtin_string.repeated
 use calls.{call, native_low, too_deep}
 use callback.{Callback, callback_open, require_callable}
@@ -186,11 +187,8 @@ pub fn array_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = vm.to_object(this)?
-    var f = get_known(mut vm, o.value(), vm.names.join)?
-    if !f.is_callable() {
-        let proto = Value { bits: vm.protos.object.bits }
-        f = get_known(mut vm, proto, vm.names.toString)?
-    }
+    let f = get_known(mut vm, o.value(), vm.names.join)?
+    if !f.is_callable() { return object_to_string(mut vm, o.value(), [])? }
     call(mut vm, f, o.value(), [])?
 }
 
