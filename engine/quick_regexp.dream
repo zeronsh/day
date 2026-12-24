@@ -108,7 +108,7 @@ pub fn op_regexp_call<const HOW: u8>() {
     }
     if !found.is_hit() { jump! { op_regexp_any<HOW> } }
     hit_told(mut vm, p, s, found)
-    r.set(i.a(), TRUE)
+    r.set(i.target(), TRUE)
     let pc = pc.on(1)
     go! {}
 }
@@ -147,7 +147,7 @@ fn op_regexp_any<const HOW: u8>() {
     match try run(mut vm, o, s, HOW, tested) {
         Ok(v) => {
             let v = if v == FALSE { miss } else { v }
-            r.set(i.a(), v)
+            r.set(i.target(), v)
             let pc = pc.on(1)
             go! {}
         }
@@ -199,7 +199,7 @@ pub fn op_string_replace() {
         }
     }
     if p.has(GLOBAL) { o.now().last_index = Value.int(0) }
-    r.set(i.a(), s.value())
+    r.set(i.target(), s.value())
     let pc = pc.on(1)
     go! {}
 }

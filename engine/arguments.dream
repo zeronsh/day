@@ -93,7 +93,7 @@ fn arguments_write(vm: Vm, a: Gc<Arguments>, callee: Value, kind: u8, n: u64, ma
 @op
 @noinline
 pub fn op_create_args<const OTHER: bool>() {
-    let kind = i.x()
+    let kind = pc.extra(i)
     if kind == PASS { jump! { op_pass_arguments<false> } }
     let n = if OTHER {
         frame_argc(vm, r)
@@ -116,14 +116,14 @@ pub fn op_create_args<const OTHER: bool>() {
         vm.argc = n
         jump! { op_keep_above }
     }
-    r.set(i.a(), Value.int(n as i32))
+    r.set(i.target(), Value.int(n as i32))
     go! {}
 }
 
 @op
 @noinline
 fn op_arguments_object() {
-    let kind = i.x()
+    let kind = pc.extra(i)
     let n = vm.argc
     let head = vm.arguments.heads[(kind != UNMAPPED) as usize]
     if unlikely(kind == MAPPED) || unlikely(head == 0) || unlikely(n > DIRECT) { jump! { op_create_args_slow } }
@@ -134,14 +134,14 @@ fn op_arguments_object() {
     cell.to<Object>().now().bf = to.at as usize
     to.set_link(1, Value { bits: n | (n | 1) << 32 })
     fill_slots(r.above(1), to, n)
-    r.set(i.a(), cell.value())
+    r.set(i.target(), cell.value())
     go! {}
 }
 
 @op
 @cold
 fn op_create_args_slow() {
-    slow_set! { create_arguments(mut vm, if i.x() == KEEP { i.c() as u8 } else { i.x() }, r) }
+    slow_set! { create_arguments(mut vm, if pc.extra(i) == KEEP { pc.third(i) as u8 } else { pc.extra(i) }, r) }
 }
 
 fn create_arguments(mut vm: Vm, kind: u8, r: Regs) -> Value
@@ -202,15 +202,15 @@ fn op_keep_above() {
         f.below(LINKS).put(j, r.below(LINKS).pick(j))
     }
     let r = f
-    r.set(i.a(), Value.int(n as i32))
+    r.set(i.target(), Value.int(n as i32))
     go! {}
 }
 
 @op
 @noinline
 fn op_pass_arguments<const FAR: bool>() {
-    let kept = r.get(i.b())
-    let site = r.above(i.a() as u64 -% (LINKS + 2))
+    let kept = r.get(pc.second(i))
+    let site = r.above(pc.first(i) as u64 -% (LINKS + 2))
     let (apply, target) = (site.get(0), site.get(4))
     if unlikely(kept.bits < t) || unlikely((apply.bits | target.bits) & m != 0) { jump! { op_pass_object } }
     let native: Gc<NativeFunction> = Gc.at(apply.bits)
@@ -267,13 +267,13 @@ fn pass_object(mut vm: Vm, i: Ins, r: Regs)
 @op
 pub fn op_create_rest() {
     let head = vm.array_header
-    if i.x() != 0 || head == 0 { jump! { op_create_rest_slow } }
-    let n = (frame_argc(vm, r) as i64 - i.b() as i64) as u64
+    if pc.extra(i) != 0 || head == 0 { jump! { op_create_rest_slow } }
+    let n = (frame_argc(vm, r) as i64 - pc.second(i) as i64) as u64
     if unlikely(n -% 1 >= ARRAY_DIRECT) { jump! { op_create_rest_slow } }
     let units = units_after(ROW, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_rest_slow } }
-    fill_array(cell.to(), r.above(1 + i.b() as u64), n)
-    r.set(i.a(), cell.value())
+    fill_array(cell.to(), r.above(1 + pc.second(i) as u64), n)
+    r.set(i.target(), cell.value())
     go! {}
 }
 

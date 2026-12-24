@@ -221,7 +221,7 @@ fn link_inline(r: Regs, back: Pc, base: Regs, place: u64) {
 
 @op
 pub fn op_gen_iterate() {
-    let g: Gc<Generator> = Gc.at(r.get(i.b()).bits)
+    let g: Gc<Generator> = Gc.at(r.get(pc.second(i)).bits)
     let f = Regs { at: r.at +% k.link(1).bits }.above(ROOT_SLOTS)
     if unlikely(g.state > SUSPENDED) || stack_low(vm, f) { jump! { op_iter_next_slow } }
     if g.delegates() { jump! { op_gen_delegate } }
@@ -233,7 +233,7 @@ pub fn op_gen_iterate() {
 
 @op
 pub fn op_gen_call() {
-    let c = r.above(i.b() as u64 + 4)
+    let c = r.above(pc.second(i) as u64 + 4)
     let this = c.get(0)
     if this.bits & m != 0 { jump! { op_call_instead } }
     let g: Gc<Generator> = Gc.at(this.bits)
@@ -241,7 +241,7 @@ pub fn op_gen_call() {
     let f = c.above(4)
     if stack_low(vm, f) { jump! { op_call_instead } }
     if g.delegates() { jump! { op_gen_delegate } }
-    let v = if i.c() == 0 { UNDEFINED } else { c.get(1) }
+    let v = if pc.third(i) == 0 { UNDEFINED } else { c.get(1) }
     link_inline(f, pc, r, INLINE)
     f.put(0, v)
     let (r, i) = (f, Ins { bits: g.bits })
@@ -267,10 +267,10 @@ fn calls_at(site: Ins) -> bool { site.op_byte() != Op.IterNext as u8 }
 @noinline
 fn op_gen_delegate() {
     let called = calls_at(i)
-    let c = r.above(i.b() as u64 + 4)
-    let root: Gc<Generator> = Gc.at(if called { c.get(0) } else { r.get(i.b()) }.bits)
+    let c = r.above(pc.second(i) as u64 + 4)
+    let root: Gc<Generator> = Gc.at(if called { c.get(0) } else { r.get(pc.second(i)) }.bits)
     let f = if called { c.above(4) } else { Regs { at: r.at +% k.link(1).bits }.above(ROOT_SLOTS) }
-    let v = if called && i.c() != 0 { c.get(1) } else { UNDEFINED }
+    let v = if called && pc.third(i) != 0 { c.get(1) } else { UNDEFINED }
     if !delegate_enter(mut vm, root, f, pc, r, v) {
         if called { jump! { op_call_instead } }
         jump! { op_iter_next_slow }
@@ -450,7 +450,7 @@ fn op_yield_delegated() {
 
 @op
 fn op_yield_collected() {
-    let (g, v) = (owner_of(r), r.get(i.b()))
+    let (g, v) = (owner_of(r), r.get(pc.second(i)))
     if i.has_x() || g.object.cell.kind != GENERATOR { jump! { op_yield_slow } }
     if g.owner.get() is Some(cell) {
         let list: Gc<Object> = cell.to()
@@ -460,7 +460,7 @@ fn op_yield_collected() {
         }
         list.element_put(n, v)
         list.extent().now().len = n +% 1
-        r.set(i.a(), UNDEFINED)
+        r.set(i.target(), UNDEFINED)
         go! {}
     }
     if g.object.cell.gc & 1 != 0 { jump! { op_yield_slow } }
@@ -476,7 +476,7 @@ fn op_yield_collected() {
 fn op_yield_from<const DELEGATED: bool>() {
     let g = owner_of(r)
     if unlikely(i.has_x()) || unlikely(g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     g.save(r, pc)
     g.now().state = SUSPENDED
     if DELEGATED { root_rests(r) }
@@ -499,16 +499,16 @@ fn op_yield_outcome() {
     let Some(cell) = vm.heap.alloc_headed(32, s.header) else { jump! { op_yield_outcome_slow } }
     let o: Gc<Outcome> = cell.to()
     o.now().object.bf = nothing()
-    o.now().value = r.get(i.a())
+    o.now().value = r.get(pc.first(i))
     o.now().done = FALSE
-    r.set(i.a(), o.value())
+    r.set(i.target(), o.value())
     let pc = pc.on(1)
     go! {}
 }
 
 @op
 @cold
-fn op_yield_outcome_slow() { slow_past! { 1, outcome(mut vm, r.get(i.a()), false) } }
+fn op_yield_outcome_slow() { slow_past! { 1, outcome(mut vm, r.get(pc.first(i)), false) } }
 
 fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
     fails Thrown
@@ -535,16 +535,16 @@ fn op_yield_slow() { slow! { yield_out(mut vm, i, r, pc) } }
 
 @op
 pub fn op_await() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if !is_at(r, JOB) { jump! { op_await_slow } }
     if vm.jobs.count != 0 || vm.heap.kept.len != 0 { jump! { op_await_owned } }
     if v.bits & m != 0 {
-        r.set(i.a(), v)
+        r.set(i.target(), v)
         go! {}
     }
     if ours_already(vm, v) is Some(p) && p.state == FULFILLED {
         p.now().handled = true
-        r.set(i.a(), p.value)
+        r.set(i.target(), p.value)
         go! {}
     }
     jump! { op_await_owned }
@@ -553,7 +553,7 @@ pub fn op_await() {
 @op
 @noinline
 fn op_await_owned() {
-    let (g, v) = (owner_of(r), r.get(i.b()))
+    let (g, v) = (owner_of(r), r.get(pc.second(i)))
     if g.bits == 0 || g.object.cell.gc & 1 != 0 { jump! { op_await_slow } }
     if v.bits & m != 0 {
         if try job_push(mut vm, What.Fulfilled, g.cell(), v) is Err(_) { jump! { op_await_slow } }
@@ -623,7 +623,7 @@ fn finish(mut vm: Vm, r: Regs, v: Value)
 
 @op
 pub fn op_gen_return() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     let head = vm.promises.header
     if likely(v.bits & m != 0 && head != 0 && place_of(r) >= RESUMED_END) {
         let Some(cell) = vm.heap.alloc_headed(32, head) else { jump! { op_gen_return_slow } }
@@ -642,7 +642,7 @@ pub fn op_gen_return() {
 
 @op
 @cold
-fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(i.a())) } }
+fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(pc.first(i))) } }
 
 pub fn unwind_async(mut vm: Vm, r: Regs) -> bool {
     let flags = callee_of(r).code.flags

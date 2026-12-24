@@ -29,7 +29,7 @@ pub fn op_round<const F: usize>() {
         TRUNC => x.trunc()
         _ => round(x)
     }
-    r.set(i.a(), narrowed(y, t))
+    r.set(i.target(), narrowed(y, t))
     let pc = pc.on(1)
     go! {}
 }
@@ -48,7 +48,7 @@ pub fn op_number_is() {
     let x = as_double(v, t)
     let most = if which == NUMBER_IS_SAFE { 9007199254740991.0 } else { f64.MAX }
     let within = x.abs() <= most && (which == NUMBER_IS_FINITE || x.trunc() == x)
-    r.set(i.a(), Value.bool(if which == NUMBER_IS_NAN { x != x } else { within }))
+    r.set(i.target(), Value.bool(if which == NUMBER_IS_NAN { x != x } else { within }))
     let pc = pc.on(1)
     go! {}
 }
@@ -81,7 +81,7 @@ pub fn op_abs() {
         let pc = pc.on(1)
         go! {}
     }
-    r.set(i.a(), from_double(as_double(v, t).abs(), t))
+    r.set(i.target(), from_double(as_double(v, t).abs(), t))
     let pc = pc.on(1)
     go! {}
 }
@@ -109,7 +109,7 @@ pub fn op_extremum<const LARGEST: bool>() {
     }
     let (x, y) = (as_number(a, t), as_number(b, t))
     if !(x > y || x < y) { jump! { op_call_instead } }
-    r.set(i.a(), if (x > y) == LARGEST { a } else { b })
+    r.set(i.target(), if (x > y) == LARGEST { a } else { b })
     let pc = pc.on(1)
     go! {}
 }

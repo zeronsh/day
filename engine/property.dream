@@ -34,6 +34,7 @@ use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const MEGAS: usize = 1024
+const SPREADING: u64 = 0x8787_0000_3349_0000
 pub type Megas = Grid<Mega, MEGAS>
 
 pub const OWN: u32 = 0xffff_ffff
@@ -87,7 +88,7 @@ pub fn tag_of(shape: u32, key: Key) -> u64 { shape as u64 << 32 | (key.bits >> 4
 
 @inline
 fn index_of(tag: u64) -> usize {
-    (tag ^ tag >> 10 ^ tag >> 32) as usize % MEGAS
+    (tag *% SPREADING >> 54) as usize % MEGAS
 }
 
 @inline
@@ -480,7 +481,7 @@ fn op_get_prop_mega_miss() {
         }
     }
     if key == vm.names.length && length_in(v, t, m) is Some(n) {
-        r.set(i.a(), n)
+        r.set(i.target(), n)
         let pc = pc.on(2)
         go! {}
     }
@@ -561,7 +562,7 @@ fn op_call_getter() {
         let pc = pc.on(2)
         go! {}
     }
-    slow_past! { 2, got(mut vm, pc, r.get(i.b())) }
+    slow_past! { 2, got(mut vm, pc, r.get(pc.second(i))) }
 }
 
 fn got(mut vm: Vm, pc: Pc, v: Value) -> Value
@@ -672,7 +673,7 @@ pub fn op_set_prop_poly() {
         let pc = pc.on(2)
         go! {}
     }
-    at_offset(o, e.at as i64).set(r.get(i.b()))
+    at_offset(o, e.at as i64).set(r.get(pc.second(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -1248,6 +1249,7 @@ pub fn op_set_elem<const FIXED: bool>() {
 @op
 @noinline
 fn op_barrier_element() {
+    if r.get(pc.third(i)).bits & m != 0 { go! {} }
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
     let (i, k) = (
         Ins { bits: o.bits },

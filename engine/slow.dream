@@ -121,11 +121,11 @@ pub fn reals(a: usize, f: f64, g: f64) -> f64 {
 @op
 @cold
 pub fn op_mod_slow<const F: usize>() {
-    let f = as_number(r.get(i.b()), t)
+    let f = as_number(r.get(pc.second(i)), t)
     let g = if F == RI {
         i.sc() as f64
     } else {
-        as_number(if F == RK { k.get(i.c()) } else { r.get(i.c()) }, t)
+        as_number(if F == RK { k.get(pc.third(i)) } else { r.get(pc.third(i)) }, t)
     }
     let (x, y) = (f.abs(), g.abs())
     let quotient = x / y
@@ -133,7 +133,7 @@ pub fn op_mod_slow<const F: usize>() {
     let rest = (-(quotient as i64 as f64)).mul_add(y, x)
     let acc = (if rest < 0.0 { rest + y } else { rest }).copysign(f)
     let whole = acc as i32
-    r.set(i.a(), if whole as f64 == acc && (whole != 0 || acc.to_bits() == 0) {
+    r.set(i.target(), if whole as f64 == acc && (whole != 0 || acc.to_bits() == 0) {
         Value { bits: t | (whole as u32) as u64 }
     } else {
         from_double(acc, t)
@@ -152,7 +152,7 @@ pub fn op_unary_slow<const U: usize>() {
 @op
 @cold
 @noinline
-pub fn op_unary_any() { slow_set! { unary_any(mut vm, i.op_byte() as usize, r.get(i.b())) } }
+pub fn op_unary_any() { slow_set! { unary_any(mut vm, i.op_byte() as usize, r.get(pc.second(i))) } }
 
 pub fn unary_any(mut vm: Vm, u: usize, a: Value) -> Value
     fails Thrown
@@ -188,9 +188,9 @@ pub fn op_compare_slow<const C: usize>() {
 @op
 @noinline
 fn op_compare_any() {
-    let (a, b) = (r.get(i.b()), r.get(i.c()))
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if both_big(a, b, m) && are_small(a, b) {
-        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, small_place(a, b))))
+        r.set(i.target(), Value.bool(judged(i.op_byte() as usize, small_place(a, b))))
         go! {}
     }
     jump! { op_compare_other }
@@ -200,7 +200,7 @@ fn op_compare_any() {
 @noinline
 fn op_compare_other() {
     slow_set! {
-        compare_value(mut vm, i.op_byte() as usize, r.get(i.b()), r.get(i.c()))
+        compare_value(mut vm, i.op_byte() as usize, r.get(pc.second(i)), r.get(pc.third(i)))
     }
 }
 
@@ -235,7 +235,7 @@ fn beside(i: Ins, r: Regs, k: Regs) -> Value {
 @noinline
 fn op_compare_jump_any() {
     let acc = 0.0
-    let (a, b) = (r.get(i.a()), beside(i, r, k))
+    let (a, b) = (r.get(pc.first(i)), beside(i, r, k))
     let units = first_units(a, b, m)
     if unlikely(units == 0) { jump! { op_compare_jump_far } }
     if judged(i.op_byte() as usize % 8, place(units)) != (i.op_byte() / 8 % 2 == 1) {
@@ -250,7 +250,7 @@ fn op_compare_jump_any() {
 fn op_compare_jump_far() {
     let acc = 0.0
     let (c, negated) = (i.op_byte() as usize % 8, i.op_byte() as usize / 8 % 2 == 1)
-    let (a, b) = (r.get(i.a()), beside(i, r, k))
+    let (a, b) = (r.get(pc.first(i)), beside(i, r, k))
     if !both_big(a, b, m) || !are_small(a, b) { jump! { op_compare_jump_other } }
     if judged(c, small_place(a, b)) != negated {
         let pc = pc.jump(i.far_c())
@@ -350,7 +350,7 @@ pub fn compare_any(mut vm: Vm, c: usize, a: Value, b: Value) -> bool
 @cold
 @cold
 pub fn op_new_box_slow() {
-    slow_set! { new_box(mut vm, r.get(i.b())) }
+    slow_set! { new_box(mut vm, r.get(pc.second(i))) }
 }
 
 fn new_box(mut vm: Vm, v: Value) -> Value
@@ -382,20 +382,20 @@ fn sloppy_this(mut vm: Vm, r: Regs)
 @noinline
 pub fn op_tdz() {
     let acc = 0.0
-    if i.op() is Some(GetBox | GetUp) && i.x() & MAY_BE_EMPTY != 0 {
-        r.set(i.a(), EMPTY)
+    if i.op() is Some(GetBox | GetUp) && pc.extra(i) & MAY_BE_EMPTY != 0 {
+        r.set(i.target(), EMPTY)
         go! {}
     }
     sync(mut vm, pc, r, k)
-    let known = i.x() & TDZ_NAMED != 0 || i.op() is Some(CheckTDZ)
-    let name = if known && k.get(i.c()).is_string() { k.get(i.c()) } else { vm.names.empty.value() }
+    let known = pc.extra(i) & TDZ_NAMED != 0 || i.op() is Some(CheckTDZ)
+    let name = if known && k.get(pc.third(i)).is_string() { k.get(pc.third(i)) } else { vm.names.empty.value() }
     let _ = reference_error(mut vm, "Cannot access '%' before initialization", name)
     jump! { op_unwind }
 }
 
 @op
 @cold
-pub fn op_to_text_slow() { slow_set! { text_value(mut vm, r.get(i.b()), i.x() != 0) } }
+pub fn op_to_text_slow() { slow_set! { text_value(mut vm, r.get(pc.second(i)), pc.extra(i) != 0) } }
 
 fn text_value(mut vm: Vm, v: Value, primitive: bool) -> Value
     fails Thrown
