@@ -4,7 +4,8 @@ use date.{
     Field, Parts, Style, TEXT_MOST, Time, from_parts, parse, text, utc_from_local, widen_year,
     with_fields
 }
-use function.proto_from
+use function.proto_for
+use protos
 use gc.alloc_leaf
 use layout
 use layout.{BYTES, Gc, NativeFunction, Thrown, Wrapper}
@@ -336,8 +337,7 @@ pub fn date_new(mut vm: Vm, this: Value, args: [Value]) -> Value
         let n = numbers_of(mut vm, args, mut given)?
         utc_from_local(from_parts(given[..n]), mut here(mut vm)?.now())
     }
-    let fallback = vm.protos.date
-    let proto = proto_from(mut vm, this, fallback)?
+    let proto = proto_for(mut vm, this, protos.DATE)?
     let d: Gc<Wrapper> = vm.object_of_kind(layout.DATE, 24, proto)?.to()
     let _ = put_time(d, t)
     d.value()

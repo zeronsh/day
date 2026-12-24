@@ -13,7 +13,7 @@ use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new}
 use element.{
     BIGUINT64, INT8, NAMES, Ready, UINT8, convert, load_element, load_number, shift_of, store_ready
 }
-use function.proto_from
+use function.proto_for
 use gc.barrier
 use iterate.{
     append_directly, get_method, is_plain_array, is_quick, iterate_append, iterate_open_with,
@@ -333,13 +333,12 @@ fn elements_made(mut vm: Vm, this: Value, args: [Value], elem: u8) -> Gc<TypedAr
     fails Thrown
 {
     let first = arg(args, 0)
-    let fallback = vm.protos.at(protos.INT8 +% elem)
     let Some(o) = first.object() else {
         let n = vm.to_index(first)?
-        let proto = proto_from(mut vm, this, fallback)?
+        let proto = proto_for(mut vm, this, protos.INT8 +% elem)?
         return typed_new(mut vm, elem, n, proto)?
     }
-    let proto = proto_from(mut vm, this, fallback)?
+    let proto = proto_for(mut vm, this, protos.INT8 +% elem)?
     if o.kind() != ARRAY_BUFFER && o.kind() != SHARED_ARRAY_BUFFER {
         return from_object(mut vm, elem, o, proto)?
     }

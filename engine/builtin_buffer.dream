@@ -12,7 +12,8 @@ use element.{
     BIGINT64, BIGUINT64, FLOAT16, FLOAT32, FLOAT64, INT16, INT32, INT8, UINT16, UINT32, UINT8,
     convert, load_element, shift_of, store_ready
 }
-use function.proto_from
+use function.proto_for
+use protos
 use gc.admits
 use layout.{ArrayBuffer, DATA_VIEW as VIEW, Gc, TYPED_ARRAY, Thrown, TypedArray}
 use layout
@@ -186,8 +187,7 @@ pub fn array_buffer_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let w = wanted(mut vm, args)?
-    let fallback = vm.protos.array_buffer
-    let proto = proto_from(mut vm, this, fallback)?
+    let proto = proto_for(mut vm, this, protos.ARRAY_BUFFER)?
     buffer_new(mut vm, proto, w.len, w.most)?.value()
 }
 
@@ -195,8 +195,7 @@ pub fn shared_array_buffer_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let w = wanted(mut vm, args)?
-    let fallback = vm.protos.shared_array_buffer
-    let proto = proto_from(mut vm, this, fallback)?
+    let proto = proto_for(mut vm, this, protos.SHARED_ARRAY_BUFFER)?
     shared_buffer_new(mut vm, proto, w.len, w.most)?.value()
 }
 
@@ -389,8 +388,7 @@ pub fn data_view_new(mut vm: Vm, this: Value, args: [Value]) -> Value
             fail range_error(mut vm, "Invalid DataView length %", Value.long(n))
         }
     }
-    let fallback = vm.protos.data_view
-    let proto = proto_from(mut vm, this, fallback)?
+    let proto = proto_for(mut vm, this, protos.DATA_VIEW)?
     require_start(mut vm, b, offset, offset + max(n, 0))?
     if n < 0 && !b.is(RESIZABLE) { n = b.count() - offset }
     data_view(mut vm, b, offset, n, proto)?.value()
