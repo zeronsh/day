@@ -339,6 +339,25 @@ pub fn known_slot(mut vm: Vm, v: Value, key: Key) -> Slot?
     Some(found.slot)
 }
 
+pub fn known_above(mut vm: Vm, o: Gc<Object>, key: Key) -> Slot?
+    fails Thrown
+{
+    if mega_find(vm, o.value(), key) is Some(slot) { return Some(slot) }
+    let found = locate(mut vm, o.value(), key)?
+    if found.how == Computed { getter_kept(mut vm, o.value(), key, found) }
+    if found.how != Own && found.how != Above { return None }
+    mega_fill(mut vm, o.value(), key, found)
+    Some(found.slot)
+}
+
+pub fn getter_above(vm: Vm, o: Gc<Object>, key: Key, r: Regs, k: Regs) -> Gc<Function>? {
+    let tag = tag_of(o.cell.shape, key)
+    let near = entry(vm.gets, tag)
+    let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
+    if e.tag != tag { return None }
+    mega_getter(vm, o.value(), e, r, k)
+}
+
 pub fn kept_own(vm: Vm, o: Gc<Object>, key: Key) -> bool? {
     let tag = tag_of(o.cell.shape, key)
     let e = entry(vm.gets, tag)
@@ -589,7 +608,7 @@ macro is_open(f: Tokens) -> Code {
 }
 
 @inline
-fn enter_getter(
+pub fn enter_getter(
     mut vm: Vm,
     site: Ins,
     pc: Pc,

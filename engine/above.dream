@@ -4,7 +4,10 @@ use frame.Regs
 use key.Key
 use keys.prototype_of
 use layout.{Gc, Link, Object, Thrown}
-use property.{OWN, at_offset, entry, is_ready_key, known_slot, mega_get, shape_in, tag_of}
+use property.{
+    OWN, at_offset, enter_getter, entry, getter_above, is_ready_key, known_above, mega_get,
+    shape_in, tag_of
+}
 use std.cpu.unlikely
 use step
 use step.{callee_of, go, jump, op, slow, sync}
@@ -48,9 +51,21 @@ fn op_get_super_far() {
     let (x, home) = (r.get(pc.second(i)), callee_of(r).home)
     let base = vm.proto_of(Gc.at(home.bits))
     let Some(slot) = mega_get(vm, Value { bits: base.bits }, Key { bits: x.bits }, m) else {
-        jump! { op_get_super_slow }
+        jump! { op_get_super_getter }
     }
     r.set(i.target(), slot.get())
+    go! {}
+}
+
+@op
+@noinline
+fn op_get_super_getter() {
+    let base: Gc<Object> = Gc.at(vm.proto_of(Gc.at(callee_of(r).home.bits)).bits)
+    let key = Key { bits: r.get(pc.second(i)).bits }
+    let Some(f) = getter_above(vm, base, key, r, k) else { jump! { op_get_super_slow } }
+    let (site, this) = (Ins { bits: i.bits & 0xffff_0000 }, r.get(i.c()))
+    let (i, r, k) = (site, enter_getter(mut vm, site, pc, r, k, f, this), f.code.k)
+    let pc = f.code.start
     go! {}
 }
 
@@ -68,7 +83,7 @@ fn get_super(mut vm: Vm, i: Ins, r: Regs)
     let Some(o) = base.get() else { fail type_error(mut vm, "Cannot read properties of null") }
     let key = vm.to_key(key_at.get(0))?
     if how & FIXED_BASE != 0 { key_at.put(0, vm.key_value(key)?) }
-    if !key.is_index() && known_slot(mut vm, o.value(), key)? is Some(slot) {
+    if !key.is_index() && known_above(mut vm, o, key)? is Some(slot) {
         return r.set(i.a(), slot.get())
     }
     r.set(i.a(), vm.get_from(base, key, r.get(i.c()))?)
