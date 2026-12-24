@@ -103,22 +103,29 @@ test "views agree with plain ones" {
             let at = dice.next(b.len)
             b[at] = if dice.next(2) == 0 { 0x161 } else { 98 }
         }
-        let (c, d) = (bytes_of(a), bytes_of(b))
-        let from = dice.next(a.len + 3)
-        agree(Wide(a), Wide(b), from)
-        agree(Narrow(c), Wide(b), from)
-        agree(Wide(a), Narrow(d), from)
-        agree(Narrow(c), Narrow(d), from)
-        agree(Wide(b), Narrow(c), from)
-        agree(Narrow(d), Wide(a), from)
+        agree_padded(a, b, dice.next(a.len + 3))
     }
 }
 
+fn agree_padded(a: [u16], b: [u16], from: usize)
+    needs Alloc
+{
+    var (e, f) = (bytes_of(a), bytes_of(b))
+    for i in 0..32usize {
+        e.push(if i < b.len { b[i] as u8 } else { 97 })
+        f.push(if i < a.len { a[i] as u8 } else { 98 })
+    }
+    let (c, d) = (Narrow(e[..a.len]), Narrow(f[..b.len]))
+    agree(Wide(a), Wide(b), from)
+    agree(c, Wide(b), from)
+    agree(Wide(a), d, from)
+    agree(c, d, from)
+    agree(Wide(b), c, from)
+    agree(d, Wide(a), from)
+}
+
 test "views of any units agree with plain ones"(a: [u16], b: [u16], from: usize) {
-    agree(Wide(a), Wide(b), from % (a.len + 2))
-    agree(Wide(a), Narrow(bytes_of(b)), from % (a.len + 2))
-    agree(Narrow(bytes_of(a)), Wide(b), from % (a.len + 2))
-    agree(Narrow(bytes_of(a)), Narrow(bytes_of(b)), from % (a.len + 2))
+    agree_padded(a, b, from % (a.len + 2))
 }
 
 fn plain_utf8(text: Chars) -> Vec<u8>
