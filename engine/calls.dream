@@ -135,21 +135,18 @@ fn op_call_miss() {
 @op
 @noinline
 fn op_call_other() {
-    let f = r.above(i.b() as u64 + 4)
-    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    if native.object.cell.kind != NATIVE_FUNCTION {
-        if native.object.cell.kind == BOUND_FUNCTION { jump! { op_call_bound } }
-        jump! { op_call_slow }
-    }
-    if native.quick != 0 { jump! { op_call_quick } }
-    jump! { op_call_native }
+    let native: Gc<NativeFunction> = Gc.at(r.above(i.b() as u64).get(0).bits)
+    let kind = native.object.cell.kind
+    if kind == BOUND_FUNCTION { jump! { op_call_bound } }
+    if kind != NATIVE_FUNCTION { jump! { op_call_slow } }
+    let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
+    become handler.run(i, pc, r, d, mut vm, k, t, m, acc)
 }
 
 @op
 @noinline
 pub fn op_call_quick() {
-    let f = r.above(i.b() as u64 + 4)
-    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    let native: Gc<NativeFunction> = Gc.at(r.above(i.b() as u64).get(0).bits)
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc)
 }
