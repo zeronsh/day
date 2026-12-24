@@ -362,11 +362,17 @@ impl Two {
 @inline
 fn two_to(k: i64) -> f64 { f64.from_bits(((k +% 1023) as u64) << 52) }
 
-@inline
-fn sized(x: f64, k: i64) -> f64 {
-    if k > -1022 && k < 1024 { return x * two_to(k) }
+@cold
+@noinline
+fn power_far(hi: f64, low: f64, k: i64) -> f64 {
     let half = k / 2
-    x * two_to(half) * two_to(k - half)
+    let whole = hi + low
+    let found = whole * two_to(half) * two_to(k -% half)
+    if k > 0 { return found }
+    let over = whole - found * two_to(-half) * two_to(half -% k)
+    let tied = over.abs() == two_to(-1075 -% k)
+    if tied && over * ((hi - whole) + low) > 0.0 { return found + 5e-324.copysign(over) }
+    found
 }
 
 struct Step {
@@ -406,8 +412,11 @@ fn power_one(x: f64, low: f64, half: i64) -> f64 {
     )
     let more = s.from.hi * s.left
     let y = settled(s.from.hi, more)
-    let low = s.from.hi.mul_add(s.left, -more) + s.from.hi.mul_add(rest, s.from.lo)
-    sized(y.hi + (y.lo + low), s.twos -% half)
+    let lower = s.from.lo.mul_add(s.left, s.from.lo)
+    let low = y.lo + (s.from.hi.mul_add(s.left, -more) + s.from.hi.mul_add(rest, lower))
+    let k = s.twos -% half
+    if k > -1022 && k < 1024 { return (y.hi + low) * two_to(k) }
+    power_far(y.hi, low, k)
 }
 
 @inline
@@ -786,7 +795,8 @@ fn bent(q: f64, q_low: f64, turns: f64, sign: f64) -> f64 {
     let at = min(near.to_bits() % 32, 16) as usize
     let (known, bend) = (ATANS[at], ATAN_BENDS[at])
     let p = bend[0] * h
-    let low = bend[0].mul_add(h, -p) + bend[0].mul_add(q_low, bend[1] * h)
+    let slope = (2.0 * h).mul_add(bend[2], bend[0])
+    let low = bend[0].mul_add(h, -p) + slope.mul_add(q_low, bend[1] * h)
     let square = h * h
     let fourth = square * square
     let first = square.mul_add(h.mul_add(bend[5], bend[4]), h.mul_add(bend[3], bend[2]))
@@ -897,7 +907,10 @@ pub fn cbrt(x: f64) -> f64 { x.cbrt() }
 fn held(v: Value) -> f64 { if v.is_int() { v.to_int() as f64 } else { v.to_double() } }
 
 pub fn hypot(values: [Value]) -> f64 {
-    if values is [a, b] { return held(a).hypot(held(b)) }
+    if values is [a, b] {
+        let size = held(a).hypot(held(b))
+        if likely(size == size) { return size }
+    }
     var (peak, other) = (0.0, false)
     for v in values {
         let size = held(v).abs()
