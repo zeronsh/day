@@ -1,6 +1,6 @@
 use bounds.Bounds
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
+    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op, PAGED,
     HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
     RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, both, ins
 }
@@ -20,6 +20,7 @@ const MOST_MEMOS: u32 = 4096
 const MOST_KEPT: usize = 64
 const HEADS: usize = 4
 const TOO_COMMON: u32 = 700
+const RARER: u32 = 8
 const TEXT_MOST: usize = 64
 const PAGES: usize = 256
 
@@ -112,6 +113,12 @@ impl Bits {
         if self.edge & WIDE_BIT != 0 { set.add(256, 0xffff) }
         set
     }
+}
+
+struct Mark {
+    set: Bits
+    unit: u32
+    least: u32
 }
 
 struct Facts {
@@ -1647,6 +1654,7 @@ impl Builder {
         self.heads(root, self.facts, mut h)
         for i in 0..h.count { if h.units[i] != NONE { return } }
         let units = self.tree.part(self.tree.node(best.0)).to_vec()
+        if self.mark_behind(root) is Some(m) && units.len == 1 && units[0] == m.unit { return }
         let data = self.text_data(units)
         self.wide_op_to(Op.Require, 0, data)
     }
@@ -1680,10 +1688,49 @@ impl Builder {
         self.scan_with(root, facts)
     }
     @cold
+    fn mark_behind(self, root: u32) -> Mark? {
+        if self.wide { return None }
+        var n = root
+        loop {
+            let node = self.tree.node(n)
+            if node.kind == Group {
+                n = node.from
+                continue
+            }
+            if node.kind != Seq { return None }
+            var (first, next) = (NONE, NONE)
+            for k in self.tree.part(node) {
+                if self.facts[k as usize].most == 0 { continue }
+                if first != NONE {
+                    next = k
+                    break
+                }
+                first = k
+            }
+            if first == NONE { return None }
+            n = first
+            while self.tree.node(first).kind == Group { first = self.tree.node(first).from }
+            let run = self.tree.node(first)
+            if run.kind != Repeat || run.most != ENDLESS { continue }
+            if run.least == 0 || next == NONE || !self.is_plain(run.from) { return None }
+            let (set, f) = (self.facts[first as usize].first, self.facts[next as usize])
+            let mark = f.first
+            if f.least == 0 || mark.count() != 1 || mark.edge & WIDE_BIT != 0 { return None }
+            if !set.is_disjoint(mark) || frequency(mark) * RARER > frequency(set) { return None }
+            return Some(Mark { set, unit: mark.first(), least: run.least })
+        }
+    }
+    @cold
     fn scan_with(mut self, root: u32, facts: [Facts])
         needs Alloc
     {
         let f = facts[root as usize]
+        if self.mark_behind(root) is Some(m) {
+            let set = self.set(m.set)
+            self.op_to(Op.ScanMark, m.unit, set)
+            self.word(both(f.least, m.least))
+            return self.wide_op(Op.Next, 0, 0)
+        }
         var h = Heads {}
         self.heads(root, facts, mut h)
         if h.count == 0 {
@@ -1747,11 +1794,16 @@ impl Builder {
     }
     @cold
     fn fuse(mut self, body: usize) {
-        if body < HEADER + 3 || body >= self.code.len { return }
+        if body < HEADER + 3 || body + 1 >= self.code.len { return }
         let (scan, run) = (self.code[body - 3], self.code[body])
         let runs = run % 256 == Op.SpanSet as u64 && run >> 8 & LEADING as u64 != 0
-        if scan % 256 == Op.ScanSet as u64 && runs && scan >> 32 == run >> 32 {
+        if !runs || scan >> 32 != run >> 32 { return }
+        if scan % 256 == Op.ScanSet as u64 {
             self.code[body - 3] = scan - Op.ScanSet as u64 + Op.ScanRun as u64
+        } else if scan % 256 == Op.ScanMark as u64 &&
+            self.code[body + 1] == both((self.code[body - 2] >> 32) as u32, ANY_COUNT)
+        {
+            self.code[body - 3] = scan | (MARKS_BODY as u64) << 8
         }
     }
     fn finish(move self, body: u32, direct: Direct, operand: u32) -> Vec<u64>?

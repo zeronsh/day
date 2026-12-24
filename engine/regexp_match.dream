@@ -1,6 +1,6 @@
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, MISS, Program,
-    STARTS_SPENT, END_BIT, LEADING, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND,
+    STARTS_SPENT, END_BIT, LEADING, MARKS_BODY, NOT_BOUNDARY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND,
     REFER_FOLDED, REFER_POINTS, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, TEXT_WORDS, UNSET,
     WIDE_BIT, both, field_a, high_half, low_half
 }
@@ -160,7 +160,8 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.ScanLineWide, op_scan<2>),
         (Op.Next, op_next<1>),
         (Op.NextWide, op_next<2>),
-        (Op.ScanRun, op_scan_run)
+        (Op.ScanRun, op_scan_run),
+        (Op.ScanMark, op_scan_mark)
     ]
     for (op, run) in all {
         t[op as usize] = Handler { run }
@@ -871,6 +872,42 @@ fn op_scan_run(
     }
     let plain = i - Op.ScanRun as u64 + Op.ScanSet as u64
     become op_scan_near<SET>(plain, c, pc, h, mut k, top, mut s)
+}
+
+fn op_scan_mark(
+    i: u64,
+    c: [u64],
+    pc: usize,
+    h: Here,
+    mut k: [u64],
+    top: usize,
+    mut s: State
+) -> Found {
+    if top >= k.len || k.len == 0 { become full(i, c, pc, h, mut k, top, mut s) }
+    let text = h.text
+    let (least, run) = (low_half(c[pc]), max(high_half(c[pc]), 1))
+    let (mark, set) = (field_a(i) as u32 & 0xff, high_half(i))
+    var p = h.p
+    loop
+        invariant p <= text.len
+        decreases text.len - p
+    {
+        let q = find_unit<1>(text, p, mark)
+        if q >= text.len { return MISS }
+        let from = find_last_run<1>(text, p, q, c, set)
+        if q - from < run {
+            p = q + 1
+            continue
+        }
+        if text.len - from < least { return MISS }
+        k[0] = from as u64
+        if field_a(i) as u32 & MARKS_BODY != 0 {
+            k[top] = frame(q, pc + 1)
+            go! { c, pc + 4, Here { text, p: q }, mut k, top + 1, mut s }
+        }
+        k[top] = frame(from, pc + 1)
+        go! { c, pc + 2, Here { text, p: from }, mut k, top + 1, mut s }
+    }
 }
 
 fn op_scan_pair(
