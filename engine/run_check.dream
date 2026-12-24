@@ -1,0 +1,86 @@
+use calls.call
+use compile.{bytes_of, compile_code}
+use parser.Options
+use function.closure_new
+use gc.collect
+use image.is_image
+use layout.{Gc, Thrown}
+use load.load_image
+use native.{members, method}
+use platform.{clock_nanos, write_out}
+use realm.realm_open
+use value.{UNDEFINED, Value}
+use vm.{Vm, vm_new}
+
+fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    provide Alloc = Arena.sparse()
+    var line: Vec<u8> = []
+    for (i, v) in args.iter().enumerate() {
+        if i > 0 { line.push(b' ') }
+        let text = vm.to_text(v)?
+        line.extend(bytes_of(mut vm, text)?)
+    }
+    line.push(b'\n')
+    write_out(line)
+    UNDEFINED
+}
+
+fn now(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.number(clock_nanos() as f64 / 1000000.0)
+}
+
+fn start(mut vm: Vm, path: str, source: [u8])
+    fails Thrown
+{
+    realm_open(mut vm)?
+    let Some(global) = vm.global.get() else { return }
+    members(mut vm, global, [method("print", 1, print)])?
+    let clock = vm.object_new(vm.protos.object, 1)?
+    members(mut vm, clock, [method("now", 0, now), method("log", 1, print)])?
+    for name in [b"performance", b"console"] {
+        let key = vm.key_of_bytes(name)?
+        vm.put(global, key, clock.value())?
+    }
+    let code = if is_image(source) {
+        load_image(mut vm, source)?
+    } else {
+        compile_code(mut vm, path.bytes(), source, Options {
+            goal: if path.ends_with(".mjs") { Module } else { Script }
+        })?
+    }
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn told(mut vm: Vm, e: Value)
+    fails Thrown
+{
+    let Some(_) = e.object() else {
+        print(mut vm, UNDEFINED, [e])?
+        return
+    }
+    let (name, message) = (vm.names.name, vm.names.message)
+    let args = [vm.get(e, name)?, vm.get(e, message)?]
+    print(mut vm, UNDEFINED, args)?
+}
+
+fn main(args: [str])
+    needs Alloc, Fs, Out
+    fails IoError
+{
+    let stress = (args.at(2) else { "" }).to_i64() else { 0 }
+    let file = Fs.open(args.at(1) else { return })?
+    defer Fs.close(move file)
+    let bytes = Fs.read_bytes(file)?
+    var vm = vm_new() else { return }
+    vm.heap.stress = stress as u32
+    if try start(mut vm, args.at(1) else { "" }, bytes) is Err(_) {
+        let e = vm.exception
+        Out.print("uncaught ")
+        let _ = try told(mut vm, e)
+    }
+}

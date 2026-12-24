@@ -470,13 +470,23 @@ pub struct Source {
     pub starts: Link<Cell>
     pub lines: u64
     pub module: Value
+    pub image: Link<Cell>
+    pub image_bytes: u64
+    pub referrer: Link<Text>
+    pub trusted: bool
 }
 
 impl Gc<Source> {
     @inline
+    pub fn stored(self) -> [u8] {
+        self.items_at<u8>(self.image.bits, 8, self.image_bytes as usize)
+    }
+    @inline
     pub fn told(self) -> [u8] { self.items_at<u8>(self.text.bits, 8, self.bytes as usize) }
     @inline
-    pub fn line_starts(self) -> [u32] { self.items_at<u32>(self.starts.bits, 8, self.lines as usize) }
+    pub fn line_starts(self) -> [u32] {
+        self.items_at<u32>(self.starts.bits, 8, self.lines as usize)
+    }
 }
 
 @ordered

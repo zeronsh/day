@@ -1,8 +1,24 @@
 use bytecode.Op
-use calls.{op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow, op_new_target, op_resume, op_super_call, op_super_ctor, op_throw}
+use calls.{
+    op_call, op_call_slow, op_closure, op_ctor_return, op_new, op_new_result, op_new_slow,
+    op_new_target, op_resume, op_super_call, op_super_ctor, op_throw
+}
 use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_object_lit}
-use interp.{ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH, IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB, USHR, XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up, get_up_value, op_jmp, op_load_callee, load_int, load_k, op_load_prim, mov, op_new_box, op_nop, op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text, store_box, test_jump, typeof_jump, unary}
-use property.{op_def_field, get_elem, op_get_elem_i, op_get_global, get_global_box, op_get_global_const, op_get_length, op_get_prop_getter, get_prop_inline, op_get_prop_mega, get_prop_ool, op_get_prop_poly, op_get_prop_primitive, get_prop_proto, op_get_prop_slow, op_mov_get_prop, op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, op_set_prop_inline, op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key}
+use interp.{
+    ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH,
+    IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB,
+    USHR, XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up,
+    get_up_value, op_jmp, op_load_callee, load_int, load_k, op_load_prim, mov, op_new_box, op_nop,
+    op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text,
+    store_box, test_jump, typeof_jump, unary
+}
+use property.{
+    op_def_field, get_elem, op_get_elem_i, op_get_global, get_global_box, op_get_global_const,
+    op_get_length, op_get_prop_getter, get_prop_inline, op_get_prop_mega, get_prop_ool,
+    op_get_prop_poly, op_get_prop_primitive, get_prop_proto, op_get_prop_slow, op_mov_get_prop,
+    op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, op_set_prop_inline,
+    op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key
+}
 use calls.op_unwind
 use loops.{
     op_array_spread, op_get_iter, op_iter_close, op_iter_next, op_iter_rest, op_iter_result,
@@ -22,8 +38,12 @@ fn op_missing() {
     jump! { op_unwind }
 }
 
+use compile.{op_call_eval, op_load_body}
+
 comptime fn handlers() -> [Handler; 256] {
     var t = [Handler { run: op_missing }; 256]
+    t[Op.LoadBody as usize] = Handler { run: op_load_body }
+    t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }
     t[Op.Mov as usize] = Handler { run: mov<0> }
     t[Op.LoadK as usize] = Handler { run: load_k<0> }
@@ -89,10 +109,10 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.NewArrayK as usize] = Handler { run: op_new_array_k }
     t[Op.ArrayPush as usize] = Handler { run: op_array_push }
     t[Op.Closure as usize] = Handler { run: op_closure }
-    t[Op.Call as usize] = Handler { run: op_call<false,false> }
-    t[Op.CallThis as usize] = Handler { run: op_call<true,false> }
-    t[Op.MovCall as usize] = Handler { run: op_call<false,true> }
-    t[Op.MovCallThis as usize] = Handler { run: op_call<true,true> }
+    t[Op.Call as usize] = Handler { run: op_call<false, false> }
+    t[Op.CallThis as usize] = Handler { run: op_call<true, false> }
+    t[Op.MovCall as usize] = Handler { run: op_call<false, true> }
+    t[Op.MovCallThis as usize] = Handler { run: op_call<true, true> }
     t[Op.CallSpread as usize] = Handler { run: op_call_slow }
     t[Op.New as usize] = Handler { run: op_new }
     t[Op.NewSpread as usize] = Handler { run: op_new_slow }

@@ -216,7 +216,7 @@ pub struct Image {
     lines: u32
     line_count: u32
     module: u32
-    trusted: bool
+    pub trusted: bool
     invariant bytes.len >= HEADER + TAIL && bytes.len <= 0x7fff_ffff
 }
 
@@ -272,6 +272,9 @@ impl Image {
         Utf16(r.part(n - 1)?)
     }
     pub fn text(self, at: u32) -> Text { self.checked_text(at) else { Latin1(self.bytes[0..0]) } }
+    pub fn source_at(self) -> u32 {
+        if self.source.len == 0 { 0 } else { self.bytes.read(28) }
+    }
     pub fn is_module(self) -> bool { self.flags & IS_MODULE != 0 }
     pub fn line_starts(self) -> Vec<u32>
         needs Alloc

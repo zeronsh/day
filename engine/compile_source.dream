@@ -54,7 +54,7 @@ fn finish(
     close(move c)
 }
 
-pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -> Compiled
+pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -> Compiled from text
     needs Alloc, World
     fails Refused
 {
@@ -79,7 +79,7 @@ pub fn compile_waiting(
     inside: Inside,
     text_of: fn(Constant) -> Vec<u8>,
     stack: usize
-) -> Compiled
+) -> Compiled from text
     needs Alloc
     fails Refused
 {
@@ -87,12 +87,14 @@ pub fn compile_waiting(
         e => fail Refused { pos: e.pos, message: move e.message }
     }
     let func = tree.root
+    var given: Vec<BindingId> = []
     var r = Resolver.new(move tree, stack)
     let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, text_of)
     r.module = inside.form.module
     let f = r.resolve_function(func, out.env, out.parent, out.itself)
     let name = r.tree.names.intern(inside.form.name)
-    finish(move r, f, move out.given, name)?
+    given.extend(out.given)
+    finish(move r, f, move given, name)?
 }
 
 pub fn compile_eval(
@@ -100,7 +102,7 @@ pub fn compile_eval(
     scope: EvalScope,
     text_of: fn(Constant) -> Vec<u8>,
     stack: usize
-) -> Compiled
+) -> Compiled from text
     needs Alloc, World
     fails Refused
 {
