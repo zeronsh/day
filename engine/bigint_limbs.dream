@@ -2628,7 +2628,7 @@ pub fn big_cmp_f64(a: [u64], minus: bool, f: f64) -> Ordering?
     Some(if t.sticky { more } else { Equal })
 }
 
-fn digit_value(c: u8) -> u64 {
+pub fn digit_value(c: u8) -> u64 {
     if c >= 48 && c <= 57 {
         c as u64 - 48
     } else if c >= 97 && c <= 122 {
@@ -2782,6 +2782,7 @@ fn parse_school(mut r: [u64], s: [u8], by: Radix) -> usize
 
 const TOWER: usize = 40
 const TEXT_LEAF: usize = 20
+const TEXT_SMALL: usize = 16
 
 struct Tower {
     by: Radix
@@ -3253,14 +3254,14 @@ fn print_both(
 pub fn limbs_text_powers(n: usize) -> usize
     requires n < 1 << 50
 {
-    if n <= TEXT_LEAF { 0 } else { n + n / 4 + 64 }
+    if n <= TEXT_SMALL { 0 } else { n + n / 4 + 64 }
 }
 
 pub fn limbs_text_scratch(n: usize) -> usize
     requires n < 1 << 50
     ensures result >= n
 {
-    if n <= TEXT_LEAF { n } else { 6 * n + 64 }
+    if n <= TEXT_SMALL { n } else { 6 * n + 64 }
 }
 
 fn first_digit(out: [u8], radix: u64) -> usize
@@ -3350,7 +3351,7 @@ pub struct Digits {
 pub fn big_digits(s: [u8], radix: u64) -> Digits?
     requires radix == 0 || radix >= 2 && radix <= 36
     ensures result is Some(d) implies d.from <= s.len && d.radix >= 2 && d.radix <= 36
-    ensures result is Some(d) implies (forall i in d.from..s.len: digit_value(s[i]) < d.radix)
+    ensures result is Some(d) implies (forall c in s[d.from..]: digit_value(c) < d.radix)
 {
     var by = if radix == 0 { 10u64 } else { radix }
     var (from, negative) = (0usize, false)
