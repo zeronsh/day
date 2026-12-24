@@ -141,7 +141,12 @@ fn expand(mut out: Builder, mut vm: Vm, t: Chars, parts: Parts, found: Search)
     fails Thrown
 {
     for word in parts.words[..min(parts.count, PARTS)] {
-        put_part(mut out, mut vm, t, unpacked(word), found)?
+        let part = unpacked(word)
+        if part is Literal(a, b) {
+            out.chars(mut vm, cut(t, a, b))?
+        } else {
+            put_part(mut out, mut vm, t, part, found)?
+        }
     }
     var i = parts.rest
     let p = found.pattern
@@ -432,7 +437,7 @@ pub fn replace_ours(
         out.chars(mut vm, cut(text, copied, from))?
         copied = end
         expand(mut out, mut vm, template, parts, found)?
-        if !every || !found.find(mut vm, next, how)? { break }
+        if !every || !found.find_here(mut vm, next, how)? { break }
     }
     found.told_at(mut vm, last)
     out.chars(mut vm, cut(text, copied, text.len()))?
