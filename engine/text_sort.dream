@@ -1,4 +1,4 @@
-use chars.Chars
+use chars.{Chars, few_bytes}
 use chars.Chars.{Narrow, Wide}
 use gc.alloc_leaf
 use layout.{BYTES, Gc, Object, Text, Thrown}
@@ -14,12 +14,8 @@ fn eight(xs: [u8], from: usize) -> u64 {
         let at = xs[from..]
         return u64.from_be_bytes([at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7]])
     }
-    var head = 0u64
-    for i in 0..8usize {
-        let unit = if i < xs.len -| from { xs[from + i] } else { 0 }
-        head = head << 8 | unit as u64
-    }
-    head
+    let rest = xs[min(from, xs.len)..]
+    if rest.len < 8 { few_bytes(rest).swap_bytes() } else { 0 }
 }
 
 @noinline
@@ -43,7 +39,7 @@ impl Texts {
     fn chars(self, mut vm: Vm, at: u32) -> Chars
         fails Thrown
     {
-        vm.chars(self.text(at))?
+        vm.chars_near(self.text(at))?
     }
     fn heads(self, mut vm: Vm, mut entries: [Entry], from: usize)
         fails Thrown
@@ -177,7 +173,7 @@ pub fn sort_texts(mut vm: Vm, list: Gc<Object>) -> Row<u32>
     let n = list.count() as usize
     var wide = false
     for i in 0..n as u32 {
-        let text = vm.chars(Gc.at(list.element_get(i).bits))?
+        let text = vm.chars_near(Gc.at(list.element_get(i).bits))?
         if text is Wide(_) { wide = true }
     }
     let texts = Texts { list, wide }
