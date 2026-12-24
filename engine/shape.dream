@@ -12,6 +12,7 @@ use layout.{
 use platform.{memory_copy, pages_unmap}
 use roots.shape_drop_dead
 use space.{Row, row_new}
+use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use value.Value
 use vm.Vm
@@ -204,15 +205,17 @@ impl Gc<PropTable> {
     @inline
     fn entries(self, n: u32) -> [PropEntry] from self { self.items<PropEntry>(16, n as usize) }
     @inline
-    fn entry(self, i: u32) -> Gc<PropEntry> { Gc.at(self.bits +% 16 +% i as u64 *% 16) }
+    pub fn entry(self, i: u32) -> Gc<PropEntry> { Gc.at(self.bits +% 16 +% i as u64 *% 16) }
     @inline
-    fn index(self) -> Row<u32> {
+    pub fn index(self) -> Row<u32> {
         Row.over(
             (self.bits +% 16 +% self.it().cap as u64 *% 16) as usize,
             self.it().cap as usize *% 2
         )
     }
     pub fn find(self, count: u32, key: Key) -> Link<PropEntry> { self.find_here(count, key) }
+    @inline
+    pub fn is_wide(self) -> bool { self.it().cap > LINEAR_MOST }
     @inline
     pub fn find_here(self, count: u32, key: Key) -> Link<PropEntry> {
         if self.it().cap <= LINEAR_MOST {
@@ -223,16 +226,7 @@ impl Gc<PropTable> {
             }
             return Link.none()
         }
-        let index = self.index()
-        let mask = index.len -% 1
-        var i = key.hash() as usize & mask
-        loop {
-            let v = index.read(i)
-            if v == 0 { return Link.none() }
-            let e = self.entry(v -% 1)
-            if e.key == key.bits { return if v <= count { e.link() } else { Link.none() } }
-            i = (i +% 1) & mask
-        }
+        Link { bits: probe! { self, count, key } }
     }
     fn note_all(self, n: u32) {
         if self.it().cap <= LINEAR_MOST { return }
@@ -251,6 +245,30 @@ impl Gc<PropTable> {
         var i = key.hash() as usize & mask
         while index.read(i) != 0 { i = (i +% 1) & mask }
         index.write(i, place)
+    }
+}
+
+pub macro probe(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    let (table, count, key) = (parts[0], parts[1], parts[2])
+    quote {
+        {
+            let index = $table.index()
+            let mask = index.len -% 1
+            var place = $key.hash() as usize & mask
+            var found = 0u64
+            loop {
+                let n = index.read(place)
+                if n == 0 { break }
+                let e = $table.entry(n -% 1)
+                if e.key == $key.bits {
+                    if n <= $count { found = e.bits }
+                    break
+                }
+                place = (place +% 1) & mask
+            }
+            found
+        }
     }
 }
 

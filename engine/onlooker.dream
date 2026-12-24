@@ -7,7 +7,7 @@ use layout.{
     SHAPE, SHAPE_DICTIONARY, SHAPE_UNBUILT, STRING, SYMBOL, Shape
 }
 use property.{
-    MEGAS, OWN, at_offset, entry, offset_of, receiver_id, shape_in, tag_of, undefined_slot
+    FAR, MEGAS, OWN, at_offset, kept, offset_of, receiver_id, shape_in, tag_of, undefined_slot
 }
 use shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
 use step.{HANDLERS, Handler, callee_of, op}
@@ -324,8 +324,7 @@ fn cached(vm: Vm, i: Ins, op: Op, pc: Pc, r: Regs, k: Regs, d: Table<Handler>) -
         }
         _ => {
             let tag = tag_of(shape, key)
-            let e = entry(if writes { vm.sets } else { vm.gets }, tag)
-            if e.tag != tag { return "" }
+            let Some(e) = kept(if writes { vm.sets } else { vm.gets }, tag) else { return "" }
             count(d, FOUND)
             if e.epoch == OWN {
                 return if writes {
@@ -338,7 +337,7 @@ fn cached(vm: Vm, i: Ins, op: Op, pc: Pc, r: Regs, k: Regs, d: Table<Handler>) -
             if writes {
                 added(vm, v, key, e.at as u32 as i32 as i64, (e.at >> 32) as u32)
             } else {
-                far_place(vm, v, key, e.at, false)
+                far_place(vm, v, key, e.at & ~FAR, false)
             }
         }
     }
@@ -465,19 +464,19 @@ fn kept_get(vm: Vm, e: Gc<Mega>) -> str {
         } else {
             vm.protos.bigint
         }
-        return above(vm, proto, key, e.at, computed)
+        return above(vm, proto, key, e.at & ~FAR, computed)
     }
     let s = vm.shape_at(id)
     if s.cell.kind != SHAPE { return "a shape that is none" }
     if s.has(SHAPE_DICTIONARY) && s.count == 0 { return "" }
     match shape_entry(s, key) {
         Unsure => ""
-        Nowhere => if e.epoch == OWN || computed && e.at >> 32 == 0 {
+        Nowhere => if e.epoch == OWN || computed && (e.at & ~FAR) >> 32 == 0 {
             "a place for a key that the shape does not have"
         } else {
-            above(vm, s.proto, key, e.at, computed)
+            above(vm, s.proto, key, e.at & ~FAR, computed)
         }
-        At(x) => if e.epoch != OWN && !(computed && e.at >> 32 == 0) {
+        At(x) => if e.epoch != OWN && !(computed && (e.at & ~FAR) >> 32 == 0) {
             "a place above for an own key"
         } else if (x.attrs & ACCESSOR != 0) != computed {
             "an accessor taken for a value"

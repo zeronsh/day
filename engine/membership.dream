@@ -7,9 +7,8 @@ use iterate.is_quick
 use key.Key
 use layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
 use property.{
-    recall, remember, verdict_tag, OWN, at_offset, cache_epoch, entry, is_ready_key, known_slot,
-    getter_kept, locate, mega_fill, mega_has, neighbor, numbered, pack, shape_in, tag_of,
-    undefined_slot
+    kept, remember, verdict_tag, OWN, at_offset, cache_epoch, is_ready_key, known_slot, getter_kept,
+    locate, mega_fill, mega_has, neighbor, numbered, pack, shape_in, tag_of, undefined_slot
 }
 use quick
 use std.cpu.{likely, unlikely}
@@ -43,8 +42,8 @@ pub fn op_instance_of() {
         above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
         if above != wanted && !above.is_empty() {
             let tag = verdict_tag(shape_in(v), wanted)
-            let e = entry(vm.sets, tag)
-            if e.tag != tag || e.epoch != vm.proto_epoch { jump! { op_instance_of_walk } }
+            let Some(e) = kept(vm.sets, tag) else { jump! { op_instance_of_walk } }
+            if e.epoch != vm.proto_epoch { jump! { op_instance_of_walk } }
             r.set(i.target(), Value { bits: e.at })
             let pc = pc.on(2)
             go! {}
@@ -63,24 +62,12 @@ pub fn op_instance_of() {
 fn op_instance_of_walk() {
     let (v, c) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let wanted = at_offset(Gc.at(c.bits), pc.word(0) as i64 >> 32).get()
-    let (kept, tag) = (vm.sets, verdict_tag(shape_in(v), wanted))
+    let sets = vm.sets
     if !wanted.is_object() { jump! { op_instance_of_slow } }
-    if !recall(kept, tag) || entry(kept, tag).epoch != vm.proto_epoch {
-        let Some(yes) = is_above(vm, Gc.at(v.bits), wanted) else { jump! { op_instance_of_slow } }
-        let epoch = cache_epoch(vm)
-        remember(
-            mut vm,
-            kept,
-            shape_in(v) +% 1,
-            Key { bits: wanted.bits },
-            Value.bool(yes).bits,
-            epoch
-        )
-        r.set(i.target(), Value.bool(yes))
-        let pc = pc.on(2)
-        go! {}
-    }
-    r.set(i.target(), Value { bits: entry(kept, tag).at })
+    let Some(yes) = is_above(vm, Gc.at(v.bits), wanted) else { jump! { op_instance_of_slow } }
+    let epoch = cache_epoch(vm)
+    remember(mut vm, sets, shape_in(v) +% 1, Key { bits: wanted.bits }, Value.bool(yes).bits, epoch)
+    r.set(i.target(), Value.bool(yes))
     let pc = pc.on(2)
     go! {}
 }
@@ -107,9 +94,7 @@ fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
     fails Thrown
 {
     let tag = tag_of(shape_in(v), key)
-    let near = entry(vm.gets, tag)
-    let e = if near.tag == tag { near } else { neighbor(vm.gets, tag) }
-    if e.tag == tag && e.epoch == OWN { return Some(e.at as i64) }
+    if kept(vm.gets, tag) is Some(e) && e.epoch == OWN { return Some(e.at as i64) }
     let found = locate(mut vm, v, key)?
     if found.how != Own { return None }
     mega_fill(mut vm, v, key, found)

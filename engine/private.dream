@@ -9,8 +9,7 @@ use key.{Key, PRIVATE_SYMBOL}
 use layout.{Accessor, Gc, Mega, Object, SHAPE_DICTIONARY, Symbol, Thrown}
 use object.accessor_new
 use property.{
-    BLACK_BIT, Megas, OWN, WATCHED, at_offset, entry, offset_of, pack, recall, remember, shape_in,
-    tag_of
+    BLACK_BIT, Megas, OWN, WATCHED, at_offset, kept, offset_of, pack, remember, shape_in, tag_of
 }
 use shape.{ACCESSOR, WRITABLE, ool_cap_for}
 use std.cpu.{likely, unlikely}
@@ -120,11 +119,8 @@ fn op_get_private_other() {
     let v = r.get(pc.second(i))
     if v.bits & m != 0 { jump! { op_get_private_slow } }
     let tag = private_tag(v, r.get(pc.third(i)))
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
-        if e.tag != tag && recall(vm.gets, tag) { jump! { op_get_private_other } }
-        jump! { op_get_private_slow }
-    }
+    let Some(e) = kept(vm.gets, tag) else { jump! { op_get_private_slow } }
+    if unlikely(e.epoch != OWN) { jump! { op_get_private_slow } }
     r.set(i.target(), at_offset(Gc.at(v.bits), e.at as i64).get())
     let pc = pc.on(2)
     go! {}
@@ -178,11 +174,8 @@ fn op_set_private_other() {
     let v = r.get(pc.first(i))
     if v.bits & m != 0 { jump! { op_set_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let e = entry(vm.sets, tag)
-    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
-        if e.tag != tag && recall(vm.sets, tag) { jump! { op_set_private_other } }
-        jump! { op_set_private_slow }
-    }
+    let Some(e) = kept(vm.sets, tag) else { jump! { op_set_private_slow } }
+    if unlikely(e.epoch != OWN) { jump! { op_set_private_slow } }
     at_offset(Gc.at(v.bits), e.at as i64).set(r.get(pc.third(i)))
     let pc = pc.on(2)
     if unlikely(Gc<u64>.at(v.bits).it() & BLACK_BIT != 0) {
@@ -229,11 +222,8 @@ pub fn op_def_private() {
     let v = r.get(pc.first(i))
     if pc.extra(i) != FIELD * 2 || v.bits & m != 0 { jump! { op_def_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let e = entry(vm.sets, tag)
-    if unlikely(e.tag != tag) || unlikely(e.epoch != PRIVATE_ADD) {
-        if e.tag != tag && recall(vm.sets, tag) { jump! { op_def_private } }
-        jump! { op_def_private_slow }
-    }
+    let Some(e) = kept(vm.sets, tag) else { jump! { op_def_private_slow } }
+    if unlikely(e.epoch != PRIVATE_ADD) { jump! { op_def_private_slow } }
     let head = Gc<u64>.at(v.bits).it()
     if unlikely(head & WATCHED != 0) { jump! { op_def_private_slow } }
     at_offset(Gc.at(v.bits), e.at as u32 as i32 as i64).set(r.get(pc.third(i)))
@@ -309,11 +299,8 @@ pub fn op_in_private() {
     let v = r.get(pc.third(i))
     if v.bits & m != 0 { jump! { op_in_private_slow } }
     let tag = private_tag(v, r.get(pc.second(i)))
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
-        if e.tag != tag && recall(vm.gets, tag) { jump! { op_in_private } }
-        jump! { op_in_private_slow }
-    }
+    let Some(e) = kept(vm.gets, tag) else { jump! { op_in_private_slow } }
+    if unlikely(e.epoch != OWN) { jump! { op_in_private_slow } }
     r.set(i.target(), TRUE)
     go! {}
 }

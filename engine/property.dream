@@ -21,11 +21,11 @@ use layout.{
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
     NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
     SHAPE_UNBUILT, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE,
-    SYMBOL, TYPED_ARRAY, Text, Thrown
+    SYMBOL, TYPED_ARRAY, Text, Thrown, PropEntry, PropTable
 }
 use object.{box_new, box_store}
 use quick_string.{is_narrow_at, narrow_unit, unit_at}
-use shape.{ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
+use shape.{probe, ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
@@ -37,14 +37,18 @@ use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
 pub const MEGAS: usize = 1024
-pub const MEGA_BYTES: usize = MEGAS * 24
+pub const MEGA_BYTES: usize = MEGAS * MEGA_SIZE as usize
 pub const BLANK_BYTES: usize = MEGA_BYTES + 24
 pub const MISSES: u32 = 64
+const MEGA_SIZE: u64 = 24
+const PLACES: usize = 4
+const SWAPS: u32 = 4
 const SPREADING: u64 = 0x9e37_0000_7149_0000
 pub type Megas = Grid<Mega, MEGAS>
 
 pub const OWN: u32 = 0xffff_ffff
 pub const BLACK_BIT: u64 = 1 << 48
+pub const FAR: u64 = 1 << 62
 pub const WATCHED: u64 = 1 << 47 | BLACK_BIT
 const UNDEFINED_SLOT: [u64; 1] = [0x0a]
 
@@ -116,19 +120,75 @@ pub fn verdict_tag(shape: u32, above: Value) -> u64
 pub fn entry(all: Megas, tag: u64) -> Gc<Mega> { all.cell(index_of(tag)) }
 
 @inline
-pub fn neighbor(all: Megas, tag: u64) -> Gc<Mega> { all.cell((index_of(tag) ^ 1) % MEGAS) }
+fn place(all: Megas, tag: u64, n: usize) -> Gc<Mega> { all.cell((index_of(tag) ^ n) % MEGAS) }
 
-pub fn recall(all: Megas, tag: u64) -> bool {
-    let from = neighbor(all, tag)
-    if from.tag != tag { return false }
-    let to = entry(all, tag)
-    let (near, far) = (to.at_rest(), from.at_rest())
-    from.write(near)
-    to.write(far)
-    true
+@inline
+pub fn neighbor(all: Megas, tag: u64) -> Gc<Mega> { place(all, tag, 1) }
+
+@inline
+pub fn kept(all: Megas, tag: u64) -> Gc<Mega>? {
+    let near = entry(all, tag)
+    if likely(near.tag == tag) { Some(near) } else { kept_far(all, tag) }
+}
+
+@noinline
+fn kept_far(all: Megas, tag: u64) -> Gc<Mega>? {
+    let n = index_of(tag)
+    let far = all.cell((n ^ 1) % MEGAS)
+    if far.tag == tag { return Some(far) }
+    let e = all.cell((n ^ 2) % MEGAS)
+    if e.tag == tag { return Some(e) }
+    let e = all.cell((n ^ 3) % MEGAS)
+    if e.tag == tag { Some(e) } else { None }
+}
+
+macro settled(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    let (all, miss) = (parts[0], parts[1])
+    let tag = Code.ident("tag")
+    quote {
+        {
+            let near = entry($all, $tag)
+            if likely(near.tag == $tag) {
+                near
+            } else {
+                let far = neighbor($all, $tag)
+                if unlikely(far.tag != $tag) { jump! { $miss } }
+                far
+            }
+        }
+    }
+}
+
+@inline
+fn ahead(mut vm: Vm, all: Megas, tag: u64) -> Gc<Mega>? {
+    let near = entry(all, tag)
+    if likely(near.tag == tag) { Some(near) } else { settle(mut vm, all, tag) }
+}
+
+@noinline
+fn settle(mut vm: Vm, all: Megas, tag: u64) -> Gc<Mega>? {
+    let n = index_of(tag)
+    let far = all.cell((n ^ 1) % MEGAS)
+    if far.tag == tag { return Some(far) }
+    var from = all.cell((n ^ 2) % MEGAS)
+    if from.tag != tag {
+        from = all.cell((n ^ 3) % MEGAS)
+        if from.tag != tag { return None }
+    }
+    vm.misses +%= 1
+    if vm.misses % SWAPS != 0 { return Some(from) }
+    let near = all.cell(n)
+    let to = if tag > near.tag { near } else { far }
+    let (ahead, behind) = (to.at_rest(), from.at_rest())
+    from.write(ahead)
+    to.write(behind)
+    Some(to)
 }
 
 impl Gc<Mega> {
+    @inline
+    fn far_slot(self) -> Slot { Slot { at: self.at & ~FAR } }
     @inline
     fn at_rest(self) -> Mega {
         Mega { tag: self.tag, at: self.at, epoch: self.epoch, getter: self.getter }
@@ -148,8 +208,21 @@ pub fn remember(
     let all = if all.at == vm.megas || all.at == vm.blank { vm.gets } else { vm.sets }
     let tag = tag_of(shape, key)
     let near = entry(all, tag)
-    let to = if near.tag == 0 || tag <= near.tag { near } else { neighbor(all, tag) }
+    let to = if near.tag == tag || near.tag == 0 { near } else { room_for(mut vm, all, tag) }
     to.write(Mega { tag, at, epoch, getter })
+}
+
+@noinline
+fn room_for(mut vm: Vm, all: Megas, tag: u64) -> Gc<Mega> {
+    let n = index_of(tag)
+    let a = all.cell((n ^ 1) % MEGAS)
+    if a.tag == tag || a.tag == 0 { return a }
+    let b = all.cell((n ^ 2) % MEGAS)
+    if b.tag == tag || b.tag == 0 { return b }
+    let c = all.cell((n ^ 3) % MEGAS)
+    if c.tag == tag || c.tag == 0 { return c }
+    vm.misses +%= 1
+    all.cell((n ^ vm.misses as usize % PLACES) % MEGAS)
 }
 
 @cold
@@ -233,7 +306,7 @@ pub fn mega_fill(mut vm: Vm, v: Value, key: Key, found: Found) {
         remember(mut vm, gets, shape_in(v), key, found.offset as u64, OWN)
     } else {
         let epoch = cache_epoch(vm)
-        remember(mut vm, gets, receiver_id(v), key, found.slot.at, epoch)
+        remember(mut vm, gets, receiver_id(v), key, found.slot.at | FAR, epoch)
     }
 }
 
@@ -308,7 +381,7 @@ fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
             }
             if !first {
                 let gets = vm.gets
-                remember(mut vm, gets, shape, key, word, 0, epoch)
+                remember(mut vm, gets, shape, key, word | FAR, 0, epoch)
             }
             if first || i.op() is Some(GetPropGetter) {
                 pc.put(0, pack(shape, epoch))
@@ -360,8 +433,7 @@ pub fn getter_above(vm: Vm, o: Gc<Object>, key: Key, r: Regs, k: Regs) -> Gc<Fun
 
 pub fn kept_own(vm: Vm, o: Gc<Object>, key: Key) -> bool? {
     let tag = tag_of(o.cell.shape, key)
-    let e = entry(vm.gets, tag)
-    if e.tag != tag && !recall(vm.gets, tag) { return None }
+    let Some(e) = kept(vm.gets, tag) else { return None }
     if e.epoch == OWN { return Some(true) }
     if e.epoch == vm.proto_epoch { Some(false) } else { None }
 }
@@ -374,43 +446,32 @@ pub fn get_known(mut vm: Vm, v: Value, key: Key) -> Value
 
 pub fn mega_find(vm: Vm, v: Value, key: Key) -> Slot? {
     let tag = tag_of(receiver_id(v), key)
-    var e = entry(vm.gets, tag)
-    if e.tag != tag { e = neighbor(vm.gets, tag) }
-    if e.tag != tag { return None }
+    let Some(e) = kept(vm.gets, tag) else { return None }
     if e.epoch == OWN { return Some(at_offset(Gc.at(v.bits), e.at as i64)) }
-    if e.epoch == vm.proto_epoch { Some(Slot { at: e.at }) } else { None }
+    if e.epoch == vm.proto_epoch { Some(e.far_slot()) } else { None }
 }
 
 @inline
 pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
     if unlikely(v.bits & m != 0) { return None }
     let tag = tag_of(shape_in(v), key)
-    let near = entry(vm.gets, tag)
-    let e = if likely(near.tag == tag) {
-        near
-    } else {
-        let far = neighbor(vm.gets, tag)
-        if unlikely(far.tag != tag) { return None }
-        far
-    }
+    let Some(e) = kept(vm.gets, tag) else { return None }
     if e.epoch == OWN { return Some(at_offset(Gc.at(v.bits), e.at as i64)) }
     if unlikely(e.epoch != vm.proto_epoch) { return None }
-    Some(Slot { at: e.at })
+    Some(e.far_slot())
 }
 
 @inline
 pub fn mega_has(vm: Vm, v: Value, key: Key) -> bool? {
     let tag = tag_of(shape_in(v), key)
-    let near = entry(vm.gets, tag)
-    let e = if likely(near.tag == tag) { near } else { neighbor(vm.gets, tag) }
-    if unlikely(e.tag != tag) { return None }
-    if e.epoch == vm.proto_epoch { return Some(e.at != undefined_slot().at) }
+    let Some(e) = kept(vm.gets, tag) else { return None }
+    if e.epoch == vm.proto_epoch { return Some(e.far_slot().at != undefined_slot().at) }
     if e.epoch == OWN || e.getter == vm.proto_epoch { Some(true) } else { None }
 }
 
 pub fn getter_kept(mut vm: Vm, v: Value, key: Key, found: Found) {
     let (gets, epoch) = (vm.gets, cache_epoch(vm))
-    remember(mut vm, gets, shape_in(v), key, accessor_word(found), 0, epoch)
+    remember(mut vm, gets, shape_in(v), key, accessor_word(found) | FAR, 0, epoch)
 }
 
 @op
@@ -500,15 +561,19 @@ pub fn op_get_prop_mega() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
     let tag = tag_of(shape_in(v), Key { bits: k.get(pc.third(i)).bits })
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) { jump! { op_get_prop_mega_miss } }
-    if e.epoch != OWN {
+    let e = settled! { vm.gets, op_get_prop_mega_miss }
+    let at = e.at
+    let from = if (at as i64) < 0 {
+        Gc<Object>.at(v.bits).bf as u64
+    } else if at >> 32 == 0 {
+        v.bits
+    } else {
         if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_prop_mega_miss } }
-        let given = Slot { at: e.at }.get()
+        let given = e.far_slot().get()
         let pc = pc.on(2)
         give! { given }
     }
-    let given = at_offset(Gc.at(v.bits), e.at as i64).get()
+    let given = Slot { at: from +% at }.get()
     let pc = pc.on(2)
     give! { given }
 }
@@ -556,8 +621,7 @@ fn op_get_prop_mega_miss() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: k.get(pc.third(i)).bits })
     let plain = likely(v.bits & m == 0) && Gc<Cell>.at(v.bits).kind >= OBJECT
     let tag = tag_of(if plain { shape_in(v) } else { receiver_id(v) }, key)
-    let e = entry(vm.gets, tag)
-    if likely(e.tag == tag) || recall(vm.gets, tag) {
+    if ahead(mut vm, vm.gets, tag) is Some(e) {
         if e.epoch == 0 {
             if mega_getter(vm, v, e, r, k) is Some(f) {
                 let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
@@ -571,7 +635,7 @@ fn op_get_prop_mega_miss() {
                 let slot = if own {
                     at_offset(Gc.at(v.bits), e.at as i64)
                 } else {
-                    Slot { at: e.at }
+                    e.far_slot()
                 }
                 r.set(i.target(), slot.get())
                 let pc = pc.on(2)
@@ -590,7 +654,7 @@ fn op_get_prop_mega_miss() {
 @inline
 fn mega_getter(vm: Vm, v: Value, e: Gc<Mega>, r: Regs, k: Regs) -> Gc<Function>? {
     if e.epoch != 0 || e.getter != vm.proto_epoch { return None }
-    getter_ready(vm, accessor_at(Gc.at(v.bits), e.at).getter, r, k, 0)
+    getter_ready(vm, accessor_at(Gc.at(v.bits), e.at & ~FAR).getter, r, k, 0)
 }
 
 const PLAINLY: u32 = 0xff | CLASS_CTOR as u32 << 8
@@ -628,12 +692,24 @@ pub fn enter_getter(
 }
 
 @op
+@noinline
+fn op_get_prop_getter_other() {
+    let v = r.get(pc.second(i))
+    let tag = tag_of(shape_in(v), Key { bits: k.get(pc.third(i)).bits })
+    let e = settled! { vm.gets, op_get_prop_mega_miss }
+    if e.epoch != 0 || e.getter != vm.proto_epoch { jump! { op_get_prop_mega_miss } }
+    pc.put(0, pack(shape_in(v), e.getter))
+    pc.put(1, e.at & ~FAR)
+    become op_get_prop_getter(i, pc, r, d, mut vm, k, t, m, acc, last)
+}
+
+@op
 pub fn op_get_prop_getter() {
     let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) || unlikely(vm.proto_epoch != (ic >> 32) as u32) {
-        jump! { op_get_prop_mega_miss }
+        become op_get_prop_getter_other(i, pc, r, d, mut vm, k, t, m, acc, last)
     }
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
     let f: Gc<Function> = Gc.at(getter.bits)
@@ -843,19 +919,16 @@ pub fn op_set_prop_poly() {
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let tag = tag_of(head as u32, Key { bits: k.get(pc.third(i)).bits })
-    let e = entry(vm.sets, tag)
-    if unlikely(e.tag != tag) { jump! { op_set_prop_poly_miss } }
-    let o: Gc<Object> = Gc.at(v.bits)
-    if e.epoch != OWN {
-        if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
-            jump! { op_set_prop_slow }
-        }
-        at_offset(o, e.at as u32 as i32 as i64).set(r.get(pc.second(i)))
-        Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
-        let pc = pc.on(2)
-        go! {}
+    let e = settled! { vm.sets, op_set_prop_poly_miss }
+    let at = e.at
+    let to = if (at as i64) < 0 {
+        Gc<Object>.at(v.bits).bf as u64
+    } else if at >> 32 == 0 {
+        v.bits
+    } else {
+        become op_set_prop_poly_add(i, pc, r, d, mut vm, Regs { at: e.bits }, t, m, acc, v)
     }
-    at_offset(o, e.at as i64).set(r.get(pc.second(i)))
+    Slot { at: to +% at }.set(r.get(pc.second(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -865,24 +938,45 @@ pub fn op_set_prop_poly() {
 }
 
 @op
-@cold
+@noinline
+fn op_set_prop_poly_add() {
+    let (v, e) = (last, Gc<Mega>.at(k.at))
+    let k = Regs { at: r.link(1).bits }
+    let head = Gc<u64>.at(v.bits).it()
+    if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
+        jump! { op_set_prop_slow }
+    }
+    at_offset(Gc.at(v.bits), e.at as u32 as i32 as i64).set(r.get(pc.second(i)))
+    Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
 fn op_set_prop_poly_miss() {
-    if recall(
-        vm.sets,
-        tag_of(shape_in(r.get(pc.first(i))), Key { bits: k.get(pc.third(i)).bits })
-    ) {
-        jump! { op_set_prop_poly }
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let tag = tag_of(o.cell.shape, Key { bits: k.get(pc.third(i)).bits })
+    if settle(mut vm, vm.sets, tag) is Some(e) && stored_at(mut vm, o, e, r.get(pc.second(i))) {
+        let (acc, pc) = (0.0, pc.on(2))
+        go! {}
     }
     jump! { op_set_prop_slow }
 }
 
 @noinline
+@inline
+fn has_room(vm: Vm, o: Gc<Object>) -> bool {
+    let s = vm.shape_of(o)
+    takes_slot(s, s.slots)
+}
+
 fn outgrown_far(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
     fails Thrown
 {
+    if has_room(vm, o) { return false }
     let tag = tag_of(o.cell.shape +% OUTGROWS, key)
-    if entry(vm.sets, tag).tag != tag && !recall(vm.sets, tag) { return false }
-    let e = entry(vm.sets, tag)
+    let Some(e) = kept(vm.sets, tag) else { return false }
     if e.epoch != vm.proto_epoch { return false }
     vm.slot_outgrown(o, vm.shape_at((e.at >> 32) as u32), v)?
     true
@@ -890,12 +984,11 @@ fn outgrown_far(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
 
 @noinline
 fn outgrown(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
+    if o.it().bf != nothing() || has_room(vm, o) { return false }
     let head = o.to<u64>().it()
     let tag = tag_of(head as u32 +% OUTGROWS, key)
-    if entry(vm.sets, tag).tag != tag && !recall(vm.sets, tag) { return false }
-    let e = entry(vm.sets, tag)
+    let Some(e) = kept(vm.sets, tag) else { return false }
     if e.epoch != vm.proto_epoch || head & WATCHED != 0 || o.has(IS_PROTO) { return false }
-    if o.it().bf != nothing() { return false }
     let units = (3 + FIRST_SLOTS) / 2
     let Some(row) = vm.heap.bump_run(units, units, AUX as u64 << 32) else { return false }
     let bf = row.bits +% 16 +% FIRST_SLOTS as u64 *% 8
@@ -1094,11 +1187,12 @@ fn store_added(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, defines: bool, sit
 }
 
 fn mega_store(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool {
+    let Some(e) = kept(vm.sets, tag_of(o.cell.shape, key)) else { return false }
+    stored_at(mut vm, o, e, v)
+}
+
+fn stored_at(mut vm: Vm, o: Gc<Object>, e: Gc<Mega>, v: Value) -> bool {
     let head = o.to<u64>().it()
-    let tag = tag_of(head as u32, key)
-    var e = entry(vm.sets, tag)
-    if e.tag != tag { e = neighbor(vm.sets, tag) }
-    if e.tag != tag { return false }
     if e.epoch == OWN {
         at_offset(o, e.at as i64).set(v)
         barrier(mut vm, o.cell(), v)
@@ -1390,10 +1484,14 @@ fn op_get_elem_named() {
     let kind = o.kind()
     if x.bits & m != 0 || kind < OBJECT { jump! { op_get_elem_slow } }
     if !is_ready_key(x) { jump! { op_get_elem_joined } }
+    if is_dictionary(vm, o) { become op_get_elem_walk(i, pc, r, d, mut vm, k, t, m, acc, v) }
     let tag = tag_of(o.cell.shape, Key { bits: x.bits })
-    let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag) { jump! { op_get_elem_dictionary } }
-    if unlikely(e.epoch != OWN) { jump! { op_get_elem_far } }
+    let e = settled! { vm.gets, op_get_elem_far }
+    if e.epoch != OWN {
+        if unlikely(e.epoch != vm.proto_epoch) { jump! { op_get_elem_far } }
+        r.set(i.target(), e.far_slot().get())
+        go! {}
+    }
     r.set(i.target(), at_offset(o, e.at as i64).get())
     go! {}
 }
@@ -1421,9 +1519,8 @@ fn op_get_elem_joined() {
     }
     let key = key_ready(mut vm, x)
     if key == NONE { jump! { op_get_elem_slow } }
-    let Some(slot) = mega_find(vm, v, key) else { jump! { op_get_elem_slow } }
-    r.set(i.target(), slot.get())
-    go! {}
+    r.set(pc.third(i), key.value())
+    jump! { op_get_elem_named }
 }
 
 @op
@@ -1431,13 +1528,12 @@ fn op_get_elem_joined() {
 fn op_get_elem_far() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: r.get(pc.third(i)).bits })
     let tag = tag_of(shape_in(v), key)
-    let e = entry(vm.gets, tag)
-    if e.tag != tag && !recall(vm.gets, tag) { jump! { op_get_elem_slow } }
+    let Some(e) = ahead(mut vm, vm.gets, tag) else { jump! { op_get_elem_slow } }
     if e.epoch == OWN || e.epoch == vm.proto_epoch {
         let from = if e.epoch == OWN {
             at_offset(Gc.at(v.bits), e.at as i64)
         } else {
-            Slot { at: e.at }
+            e.far_slot()
         }
         r.set(i.target(), from.get())
         go! {}
@@ -1453,21 +1549,49 @@ fn op_get_elem_far() {
 
 @op
 @noinline
-fn op_get_elem_dictionary() {
-    let o: Gc<Object> = Gc.at(r.get(pc.second(i)).bits)
-    let key = Key { bits: r.get(pc.third(i)).bits }
+fn op_get_elem_walk() {
+    let o: Gc<Object> = Gc.at(last.bits)
     let s = vm.shape_of(o)
-    if !s.has(SHAPE_DICTIONARY) { jump! { op_get_elem_far } }
-    if o.kind() == ARRAY || o.has(EXOTIC) || s.has(SHAPE_UNBUILT) { jump! { op_get_elem_slow } }
-    let x = if own_entry(vm, s, key).get() is Some(e) {
-        if e.attrs & ACCESSOR != 0 { jump! { op_get_elem_slow } }
-        o.slot_here(e.slot).get()
-    } else {
-        get_above(vm, s.proto, key)
+    if o.has(EXOTIC) || o.kind() == ARRAY { jump! { op_get_elem_slow } }
+    if s.count != 0 {
+        let table: Gc<PropTable> = Gc.at(s.table.bits)
+        if !table.is_wide() { become op_get_elem_narrow(i, pc, r, d, mut vm, k, t, m, acc, last) }
+        let key = Key { bits: r.get(pc.third(i)).bits }
+        let found = probe! { table, s.count, key }
+        if found != 0 {
+            let e: Gc<PropEntry> = Gc.at(found)
+            if e.attrs & ACCESSOR != 0 { jump! { op_get_elem_slow } }
+            r.set(i.target(), o.slot_here(e.slot).get())
+            go! {}
+        }
+    } else if s.has(SHAPE_UNBUILT) {
+        jump! { op_get_elem_slow }
     }
-    if unlikely(x == EMPTY) { jump! { op_get_elem_slow } }
-    r.set(i.target(), x)
-    go! {}
+    let above = s.proto
+    if above.is_none() {
+        r.set(i.target(), UNDEFINED)
+        go! {}
+    }
+    become op_get_elem_walk(i, pc, r, d, mut vm, k, t, m, acc, Value { bits: above.bits })
+}
+
+@op
+@noinline
+fn op_get_elem_narrow() {
+    let o: Gc<Object> = Gc.at(last.bits)
+    let s = vm.shape_of(o)
+    let key = Key { bits: r.get(pc.third(i)).bits }
+    if Gc<PropTable>.at(s.table.bits).find(s.count, key).get() is Some(e) {
+        if e.attrs & ACCESSOR != 0 { jump! { op_get_elem_slow } }
+        r.set(i.target(), o.slot_here(e.slot).get())
+        go! {}
+    }
+    let above = s.proto
+    if above.is_none() {
+        r.set(i.target(), UNDEFINED)
+        go! {}
+    }
+    become op_get_elem_walk(i, pc, r, d, mut vm, k, t, m, acc, Value { bits: above.bits })
 }
 
 @inline
@@ -1680,10 +1804,11 @@ pub fn grown_by(mut vm: Vm, a: Value, v: Value)
 @noinline
 fn op_set_elem_other() {
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
-    let (x, v) = (fixed_index(i, r), r.get(pc.third(i)))
     if o.kind() == TYPED_ARRAY { jump! { op_set_elem_typed } }
     if o.kind() < OBJECT { jump! { op_set_elem_slow } }
-    if x.bits >= t && !o.has(SLOW_ELEMENTS) {
+    if !i.does(SetElemI) && r.get(pc.second(i)).bits < t { jump! { op_set_elem_named } }
+    let (x, v) = (fixed_index(i, r), r.get(pc.third(i)))
+    if !o.has(SLOW_ELEMENTS) {
         let n = x.to_int() as u32
         if n < o.extent().len && o.element_get(n) != EMPTY {
             o.element_put(n, v)
@@ -1694,17 +1819,94 @@ fn op_set_elem_other() {
             go! {}
         }
         jump! { op_set_elem_open }
-    } else if x.bits & m == 0 {
-        let key = key_ready(mut vm, x)
-        if key != NONE &&
-            !is_dictionary(vm, o) &&
-            (mega_store(mut vm, o, key, v) || outgrown(mut vm, o, key, v))
-        {
-            let acc = 0.0
-            go! {}
-        }
     }
     jump! { op_set_elem_slow }
+}
+
+@op
+@noinline
+fn op_set_elem_named() {
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let x = r.get(pc.second(i))
+    if x.bits & m != 0 { jump! { op_set_elem_slow } }
+    if !is_ready_key(x) { jump! { op_set_elem_joined } }
+    if is_dictionary(vm, o) { jump! { op_set_elem_dictionary } }
+    let tag = tag_of(o.cell.shape, Key { bits: x.bits })
+    let e = settled! { vm.sets, op_set_elem_far }
+    if e.epoch != OWN {
+        become op_set_elem_add(i, pc, r, d, mut vm, Regs { at: e.bits }, t, m, acc, Value {
+            bits: o.bits
+        })
+    }
+    let to = at_offset(o, e.at as i64)
+    to.set(r.get(pc.third(i)))
+    if unlikely(o.cell.gc & GC_BLACK != 0) {
+        let (i, k) = (Ins { bits: o.bits }, Regs { at: to.at })
+        jump! { op_barrier_at }
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_elem_add() {
+    let e: Gc<Mega> = Gc.at(k.at)
+    let k = Regs { at: r.link(1).bits }
+    let head = Gc<u64>.at(last.bits).it()
+    if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
+        jump! { op_set_elem_slow }
+    }
+    at_offset(Gc.at(last.bits), e.at as u32 as i32 as i64).set(r.get(pc.third(i)))
+    Gc<u64>.at(last.bits).write(head & ~0xffff_ffff | e.at >> 32)
+    go! {}
+}
+
+@op
+@noinline
+fn op_set_elem_joined() {
+    let x = r.get(pc.second(i))
+    if Gc<Cell>.at(x.bits).kind != STRING { jump! { op_set_elem_slow } }
+    let key = vm.key_held(Gc.at(x.bits))
+    if key == NONE { jump! { op_set_elem_slow } }
+    r.set(pc.second(i), key.value())
+    jump! { op_set_elem_named }
+}
+
+@op
+@noinline
+fn op_set_elem_far() {
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let (key, v) = (Key { bits: r.get(pc.second(i)).bits }, r.get(pc.third(i)))
+    if mega_store(mut vm, o, key, v) || outgrown(mut vm, o, key, v) {
+        let acc = 0.0
+        go! {}
+    }
+    jump! { op_set_elem_slow }
+}
+
+@op
+@noinline
+fn op_set_elem_dictionary() {
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let key = Key { bits: r.get(pc.second(i)).bits }
+    let s = vm.shape_of(o)
+    if s.count == 0 || o.kind() != OBJECT || o.has(EXOTIC) { jump! { op_set_elem_slow } }
+    let table: Gc<PropTable> = Gc.at(s.table.bits)
+    let found = if table.is_wide() {
+        probe! { table, s.count, key }
+    } else {
+        table.find(s.count, key).bits
+    }
+    if found == 0 { jump! { op_set_elem_slow } }
+    let e: Gc<PropEntry> = Gc.at(found)
+    if e.attrs & (ACCESSOR | WRITABLE) != WRITABLE { jump! { op_set_elem_slow } }
+    let to = o.slot_here(e.slot)
+    to.set(r.get(pc.third(i)))
+    if unlikely(o.cell.gc & GC_BLACK != 0) {
+        let (i, k) = (Ins { bits: o.bits }, Regs { at: to.at })
+        jump! { op_barrier_at }
+    }
+    go! {}
 }
 
 @op
@@ -1772,10 +1974,13 @@ impl Vm {
     }
 }
 
-test "a place and its neighbor are two and each other's" {
+test "places of a name are four and each other's" {
     for i in 0..MEGAS {
-        let near = (i ^ 1) % MEGAS
-        expect near != i && (near ^ 1) % MEGAS == i
+        for n in 0..PLACES {
+            let other = (i ^ n) % MEGAS
+            expect other / PLACES == i / PLACES && (other == i) == (n == 0)
+            expect (other ^ n) % MEGAS == i
+        }
     }
 }
 
@@ -1803,20 +2008,31 @@ test "what is remembered is found under its tag alone"(steps: [u16], spread: u8)
         if step >= 0x8000 {
             remember(mut vm, all, shape, key, tag ^ 5, OWN)
             if !known.contains(tag) { known.push(tag) }
-            expect entry(all, tag).tag == tag || neighbor(all, tag).tag == tag
         } else {
-            let before = entry(all, tag).tag == tag
-            let found = before || recall(all, tag)
-            if found { expect entry(all, tag).at == tag ^ 5 && known.contains(tag) }
+            let held = kept(all, tag) is Some(_)
+            for _ in 0..step % 6 { expect (settle(mut vm, all, tag) is Some(_)) == held }
+            if kept(all, tag) is Some(e) { expect e.at == tag ^ 5 && known.contains(tag) }
         }
     }
     for i in 0..MEGAS {
         let e = all.cell(i)
         if e.tag == 0 { continue }
         expect known.contains(e.tag) && e.at == e.tag ^ 5
-        expect entry(all, e.tag).bits == e.bits || neighbor(all, e.tag).bits == e.bits
+        expect kept(all, e.tag) is Some(found) && found.bits == e.bits
     }
     vm.close()
+}
+
+fn is_inside(at: u64) -> bool { at < 0x1_0000_0000 }
+
+law places_tell_what_they_are {
+    any slot: u32, offset: u32, next: u32, getter: u64
+    let inside = 16 + 8 * slot as i64
+    let outside = -(16 + 8 * slot as i64)
+    is_inside(inside as u64) == (slot < 0x1fff_fffe) &&
+        (outside as u64) >= 0x8000_0000_0000_0000 &&
+        (next != 0 implies !is_inside(pack(offset, next))) &&
+        !is_inside(getter | FAR)
 }
 
 law verdicts_and_outgrown_shapes_are_no_properties {
