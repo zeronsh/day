@@ -3,7 +3,7 @@ use calls.call
 use callback.require_callable
 use collection.{collection_new, find, put, remove}
 use function.proto_for
-use gc.{alloc, barrier, is_dead, keep_alive}
+use gc.{alloc, barrier_cell, is_dead, keep_alive}
 use jobs.registry_ready
 use layout.{
     BYTES, Collection, FINALIZATION_REGISTRY as REGISTRY_KIND, FinalCell, FinalTable, Gc, Registry,
@@ -143,7 +143,7 @@ fn room_for_one(mut vm: Vm, r: Gc<Registry>) -> u32
             memory_copy(cell_at(table, 0).bits as usize, cell_at(old, 0).bits as usize, filled)
         }
         r.now().table = table.link()
-        barrier(mut vm, r.cell(), table.value())
+        barrier_cell(mut vm, r.cell())
     }
     let Some(table) = r.table.get() else { return 0 }
     let i = r.free
@@ -166,7 +166,7 @@ fn registry_register(mut vm: Vm, this: Value, args: [Value]) -> Value
         let above = vm.protos.object
         let tokens = collection_new(mut vm, MAP_KIND, above)?
         r.now().tokens = tokens.link()
-        barrier(mut vm, r.cell(), tokens.value())
+        barrier_cell(mut vm, r.cell())
     }
     let i = room_for_one(mut vm, r)?
     let Some(table) = r.table.get() else { return UNDEFINED }
@@ -178,9 +178,7 @@ fn registry_register(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     cell_at(table, i).write(FinalCell { target, held, token, next: after, prev: 0, ready: 0 })
     if after != 0 { cell_at(table, after).now().prev = i }
-    barrier(mut vm, r.cell(), target)
-    barrier(mut vm, r.cell(), held)
-    barrier(mut vm, r.cell(), token)
+    barrier_cell(mut vm, r.cell())
     UNDEFINED
 }
 

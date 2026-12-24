@@ -7,10 +7,11 @@ use cursor.DONE
 use iterate.{is_quick, iterator_close, step_by}
 use key.Key
 use layout.{Accessor, Collection, Gc, Link, Object, PROTO_CACHED, PROXY, SET, Thrown}
-use native.{arg, wrong_receiver}
+use native.{arg, called, wrong_receiver}
 use property.{cache_epoch, undefined_slot}
 use frame.Slot
 use quick
+use quick.{SET_DIFFERENCE, SET_DISJOINT, SET_INTERSECTION, SET_SUBSET, SET_SUPERSET, SET_UNION}
 use shape.ACCESSOR
 use space.word_at
 use throw.{range_error, type_error}
@@ -216,138 +217,48 @@ fn sift(
     false
 }
 
-pub fn set_union(mut vm: Vm, this: Value, args: [Value]) -> Value
+pub fn set_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    let which = called(vm)
     let (set, other) = operands(mut vm, this, args)?
-    var keys = other.keys(mut vm)?
-    let made = set_like(mut vm, set)?
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return made.value() }
-        put(mut vm, made, key, EMPTY)?
-    }
-}
-
-pub fn set_intersection(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    let small = set.size as f64 <= other.size
-    if other.set.get() is Some(plain) {
-        let made = set_blank(mut vm)?
-        let (from, against) = if small { (set, plain) } else { (plain, set) }
-        sift(mut vm, from, against, true, made.link())?
-        return made.value()
-    }
-    var keys = if small { over(mut vm, set)? } else { other.keys(mut vm)? }
-    let made = set_blank(mut vm)?
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return made.value() }
-        let both = if small { other.holds(mut vm, key)? } else { holds(mut vm, set, key)? }
-        if both { put(mut vm, made, key, EMPTY)? }
-    }
-}
-
-pub fn set_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    let small = set.size as f64 <= other.size
+    let (size, small) = (set.size as f64, set.size as f64 <= other.size)
+    let (less, asks) = (which == SET_DIFFERENCE, which >= SET_SUBSET)
+    if which == SET_SUBSET && !small || which == SET_SUPERSET && size < other.size { return FALSE }
+    let both = which == SET_INTERSECTION || which == SET_DISJOINT
+    let mine = which == SET_SUBSET || (both || less) && small
     var made = set
-    if small && other.set.get() is Some(plain) {
+    if other.set.get() is Some(plain) && (mine || both || asks) {
+        if !asks { made = set_blank(mut vm)? }
+        let (from, against) = if mine { (set, plain) } else { (plain, set) }
+        let into = if asks { Link.none() } else { made.link() }
+        let met = sift(mut vm, from, against, both, into)?
+        return if asks { Value.bool(!met) } else { made.value() }
+    }
+    if less && mine { made = set_like(mut vm, set)? }
+    var keys = if mine { over(mut vm, made)? } else { other.keys(mut vm)? }
+    if both && !asks {
         made = set_blank(mut vm)?
-        sift(mut vm, set, plain, false, made.link())?
-        return made.value()
-    }
-    var keys = if small {
+    } else if !asks && !(less && mine) {
         made = set_like(mut vm, set)?
-        over(mut vm, made)?
-    } else {
-        let keys = other.keys(mut vm)?
-        made = set_like(mut vm, set)?
-        keys
     }
     loop {
         let key = keys.next_key(mut vm)?
-        if key == DONE { return made.value() }
-        if !small || other.holds(mut vm, key)? { remove(mut vm, made, key)? }
-    }
-}
-
-pub fn set_symmetric_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    var keys = other.keys(mut vm)?
-    let made = set_like(mut vm, set)?
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return made.value() }
-        if holds(mut vm, set, key)? {
-            remove(mut vm, made, key)?
+        if key == DONE { return if asks { TRUE } else { made.value() } }
+        let held = if mine {
+            other.holds(mut vm, key)?
         } else {
+            less || which != SET_UNION && holds(mut vm, set, key)?
+        }
+        if asks {
+            if held != both { continue }
+            keys.close(mut vm)?
+            return FALSE
+        }
+        if held && !both {
+            remove(mut vm, made, key)?
+        } else if held == both && !less {
             put(mut vm, made, key, EMPTY)?
-        }
-    }
-}
-
-pub fn set_is_subset(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    if set.size as f64 > other.size { return FALSE }
-    if other.set.get() is Some(plain) {
-        return Value.bool(!sift(mut vm, set, plain, false, Link.none())?)
-    }
-    var keys = over(mut vm, set)?
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return TRUE }
-        if !other.holds(mut vm, key)? {
-            keys.close(mut vm)?
-            return FALSE
-        }
-    }
-}
-
-pub fn set_is_superset(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    if (set.size as f64) < other.size { return FALSE }
-    if other.set.get() is Some(plain) {
-        return Value.bool(!sift(mut vm, plain, set, false, Link.none())?)
-    }
-    var keys = other.keys(mut vm)?
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return TRUE }
-        if !holds(mut vm, set, key)? {
-            keys.close(mut vm)?
-            return FALSE
-        }
-    }
-}
-
-pub fn set_is_disjoint(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let (set, other) = operands(mut vm, this, args)?
-    let small = set.size as f64 <= other.size
-    if other.set.get() is Some(plain) {
-        let (from, against) = if small { (set, plain) } else { (plain, set) }
-        return Value.bool(!sift(mut vm, from, against, true, Link.none())?)
-    }
-    var keys = if small { over(mut vm, set)? } else { other.keys(mut vm)? }
-    loop {
-        let key = keys.next_key(mut vm)?
-        if key == DONE { return TRUE }
-        let both = if small { other.holds(mut vm, key)? } else { holds(mut vm, set, key)? }
-        if both {
-            keys.close(mut vm)?
-            return FALSE
         }
     }
 }
