@@ -1,6 +1,5 @@
 use atom.atom_chars
 use sizes.CLASS_LEAF
-use builder.Builder
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
 }
@@ -175,7 +174,7 @@ fn wide_char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     fails Thrown
 {
     let at = unit as usize % 128
-    if vm.atoms.wide[at].get() is Some(s) && atom_chars(s).equal(Wide([unit])) { return s }
+    if vm.atoms.wide[at].get() is Some(s) && s.wide(0, 1)[0] == unit { return s }
     let s = new_wide(mut vm, 1)?
     s.wide_room(0, 1).fill(unit)
     vm.atoms.wide[at] = s.link()
@@ -188,7 +187,9 @@ pub fn code_point_text(mut vm: Vm, c: u32) -> Gc<Text>
 {
     if c < 0x1_0000 { return char_text(mut vm, c as u16)? }
     let (lead, trail) = surrogates(c)
-    new_text(mut vm, Wide([lead, trail]))?
+    let s = new_wide(mut vm, 2)?
+    s.wide_room(0, 2).copy_from([lead, trail])
+    s
 }
 
 pub fn text_of_int(mut vm: Vm, value: i64) -> Gc<Text>
@@ -549,9 +550,14 @@ fn weave(mut vm: Vm, parts: Regs, count: u64, n: u64, grows: bool, wide: bool) -
         for j in 0..count { all = concat(mut vm, all, Gc.at(parts.pick(j).bits))? }
         return all
     }
-    var out = Builder.with_room(mut vm, n as usize, wide)?
-    for j in 0..count { out.text(mut vm, Gc.at(parts.pick(j).bits))? }
-    out.finish(mut vm)?
+    let made = if wide { new_wide(mut vm, n as usize)? } else { new_narrow(mut vm, n as usize)? }
+    var at = 0usize
+    for j in 0..count {
+        let part = vm.chars(Gc.at(parts.pick(j).bits))?
+        leaf_put(made, at, part)
+        at += part.len()
+    }
+    made
 }
 
 fn plain(mut vm: Vm, s: Gc<Text>) -> Vec<u16>

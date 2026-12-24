@@ -615,7 +615,7 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
     let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) + 1 } else { 0 }
     let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) + 1 } else { 0 }
     let size = if exact && count > 0 { end -% low } else { 0 }
-    let far = from +| BLOCK
+    var far = from +| 2 * LANES
     while text.len - p >= 2
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -635,7 +635,10 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
             }
             if mask == 0 {
                 p += LANES
-                if p == far { p = skip_set_wide(text, p, set, want, low, size, exact) }
+                if p >= far {
+                    p = skip_set_wide(text, p, set, want, low, size, exact)
+                    far = p +| BLOCK
+                }
                 continue
             }
             p = start_of(text, p, mask.trailing_zeros() as usize)
@@ -774,7 +777,7 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, set: Words) -> usize
     let (first, second) = (splat<W>(pair.first), splat<W>(pair.second))
     let (blind, dull) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
     var p = from
-    let far = p +| BLOCK
+    let far = p +| 2 * LANES
     while text.len - p > pair.last
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -893,6 +896,16 @@ fn skip_pairs<const W: usize>(text: [u8], from: usize, set: Words) -> usize
             wide_mask<W>(a[96..], first, first_mask) & wide_mask<W>(b[96..], second, second_mask)
         if ((one | two) | (three | four)).any() { return p }
         p += BLOCK
+    }
+    while end - p >= 32
+        invariant from <= p && p <= end
+        decreases end - p
+    {
+        let (a, b) = (text[p + pair.a..][..32], text[p + pair.b..][..32])
+        if (wide_mask<W>(a, first, first_mask) & wide_mask<W>(b, second, second_mask)).any() {
+            return p
+        }
+        p += 32
     }
     p
 }

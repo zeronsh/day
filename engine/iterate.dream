@@ -26,7 +26,7 @@ use property.{cache_epoch, get_known, known_slot, undefined_slot}
 use quick
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
-use string.code_point_text
+use string.{char_text, code_point_text}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -362,11 +362,12 @@ fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
         barrier_cell(mut vm, list.cell())
         return
     }
+    let _ = list_open(mut vm, list, n -| from)?
     var i = from
-    while i < units.len() {
+    while i < n {
         let (c, wide) = units.code_point(i)
         i += max(wide, 1)
-        let text = code_point_text(mut vm, c)?
+        let text = if wide == 1 { char_text(mut vm, c as u16)? } else { code_point_text(mut vm, c)? }
         vm.array_push(list, text.value())?
     }
 }

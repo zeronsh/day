@@ -13,7 +13,7 @@ use layout.{
     Cursor, Gc, Object, REGEXP, STRING as STRING_KIND, STRING_OBJECT, Symbol, Text, Thrown, Wrapper
 }
 use frame.Regs
-use gc.alloc_leaf
+use gc.{alloc_leaf, barrier, claim}
 use near.{drop_at, lanes_at}
 use raw.move_bytes
 use search.{NOWHERE, first_near}
@@ -22,7 +22,6 @@ use property.get_index
 use quick
 use quick_string.{ENDS, FIRST, HOLDS, LAST, STARTS, narrow_at}
 use shape.HIDDEN
-use gc.claim
 use roots.ran_out
 use std.alloc.Arena
 use std.cpu.likely
@@ -857,6 +856,15 @@ fn split_units(mut vm: Vm, text: Chars, n: usize) -> Gc<Object>
     if text is Narrow(bytes) && n <= SPLIT_AT_ONCE && n <= bytes.len {
         let a = vm.array_new(n as u32)?
         for i in 0..n { a.element_put(i as u32, vm.atoms.char(bytes[i]).value()) }
+        return a
+    }
+    if n <= SPLIT_AT_ONCE {
+        let a = vm.array_new(n as u32)?
+        for i in 0..n {
+            let unit = char_text(mut vm, text.at_or(i))?.value()
+            a.element_put(i as u32, unit)
+            barrier(mut vm, a.cell(), unit)
+        }
         return a
     }
     let a = vm.array_new(0, n as u32)?
