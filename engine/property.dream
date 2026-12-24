@@ -29,7 +29,7 @@ use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
 use step.{callee_of, give, go, jump, op, slow, slow_set, sync, slow_past, slow_by}
-use string.text_of_int
+use string.{NO_INDEX, text_of_int}
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
 use value.{EMPTY, TRUE, UNDEFINED, Value}
@@ -490,17 +490,20 @@ pub macro small_length(v: Tokens) -> Code {
 @cold
 fn op_get_prop_mega_miss() {
     let (v, key) = (r.get(pc.second(i)), Key { bits: k.get(pc.third(i)).bits })
-    let tag = tag_of(receiver_id(v), key)
-    if entry(vm.gets, tag).tag == tag || recall(vm.gets, tag) {
-        if mega_find(vm, v, key) is Some(slot) {
+    let plain = likely(v.bits & m == 0) && Gc<Cell>.at(v.bits).kind >= OBJECT
+    let tag = tag_of(if plain { shape_in(v) } else { receiver_id(v) }, key)
+    let e = entry(vm.gets, tag)
+    if likely(e.tag == tag) || recall(vm.gets, tag) {
+        if e.epoch == 0 {
+            if mega_getter(vm, v, e, r, k) is Some(f) {
+                let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
+                let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
+                let pc = f.code.start
+                go! {}
+            }
+        } else if mega_find(vm, v, key) is Some(slot) {
             r.set(i.target(), slot.get())
             let pc = pc.on(2)
-            go! {}
-        }
-        if mega_getter(vm, v, entry(vm.gets, tag), r, k) is Some(f) {
-            let (i, pc) = (Ins { bits: i.bits & 0xffff_0000 }, pc.on(2))
-            let (r, k) = (enter_getter(mut vm, i, pc, r, k, f, v), f.code.k)
-            let pc = f.code.start
             go! {}
         }
     }
@@ -512,6 +515,7 @@ fn op_get_prop_mega_miss() {
     jump! { op_get_prop_slow }
 }
 
+@inline
 fn mega_getter(vm: Vm, v: Value, e: Gc<Mega>, r: Regs, k: Regs) -> Gc<Function>? {
     if e.epoch != 0 || e.getter != vm.proto_epoch { return None }
     getter_ready(vm, accessor_at(Gc.at(v.bits), e.at).getter, r, k, 0)
@@ -1113,7 +1117,7 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 pub fn get_elem<const HELD: usize>() {
     let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
     let x = if HELD == 2 { last } else { r.get(pc.third(i)) }
-    if v.bits & m != 0 { jump! { op_get_elem_slow } }
+    if v.bits & m != 0 { jump! { op_get_elem_primitive } }
     let o: Gc<Object> = Gc.at(v.bits)
     if !is_quick_array(o) { jump! { op_get_elem_other } }
     let n = x.bits -% t
@@ -1139,8 +1143,30 @@ pub fn op_get_elem_i() {
 @op
 @noinline
 fn op_get_fixed_other() {
-    if Gc<Object>.at(r.get(pc.second(i)).bits).kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
-    jump! { op_get_elem_slow }
+    let (v, n) = (r.get(pc.second(i)), pc.third(i) as u32)
+    let o: Gc<Object> = Gc.at(v.bits)
+    if o.kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
+    let e = if o.kind() == STRING {
+        let unit = unit_at(v, Value.int(n as i32), t, m)
+        if unit >= 256 { jump! { op_get_elem_slow } }
+        Value { bits: vm.atoms.chars[unit as usize].bits }
+    } else {
+        element_held(o, n)
+    }
+    if e == EMPTY { jump! { op_get_elem_slow } }
+    r.set(i.target(), e)
+    go! {}
+}
+
+@inline
+fn element_held(o: Gc<Object>, n: u32) -> Value {
+    let kind = o.kind()
+    if kind < OBJECT || n >= o.extent().len { return EMPTY }
+    if o.has(SLOW_ELEMENTS) {
+        if kind != OBJECT && kind != ARRAY && kind != ARGUMENTS || o.is_sparse() { return EMPTY }
+        if o.box_at(n).get() is Some(b) { return b.value }
+    }
+    o.element_get(n)
 }
 
 @op
@@ -1177,16 +1203,17 @@ fn op_get_elem_other() {
             r.set(i.target(), Value { bits: vm.atoms.chars[unit as usize].bits })
             go! {}
         }
-    } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
-        if n < o.extent().len && o.element_get(n) != EMPTY {
-            r.set(i.target(), o.element_get(n))
+    } else if kind >= OBJECT {
+        let e = element_held(o, n)
+        if e != EMPTY {
+            r.set(i.target(), e)
             go! {}
         }
-        if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
+        if o.has(SLOW_ELEMENTS) {
+            if kind == OBJECT || kind == ARRAY { jump! { op_get_elem_sparse } }
+        } else if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
             jump! { op_get_elem_absent }
         }
-    } else if kind == OBJECT || kind == ARRAY {
-        jump! { op_get_elem_sparse }
     }
     jump! { op_get_elem_slow }
 }
@@ -1219,13 +1246,29 @@ fn op_get_elem_named() {
 
 @op
 @noinline
+fn op_get_elem_primitive() {
+    let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    if x.bits & m != 0 || !is_ready_key(x) { jump! { op_get_elem_slow } }
+    let Some(slot) = mega_find(vm, v, Key { bits: x.bits }) else { jump! { op_get_elem_slow } }
+    r.set(i.target(), slot.get())
+    go! {}
+}
+
+@op
+@noinline
 fn op_get_elem_joined() {
     let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    let (o, s): (Gc<Object>, Gc<Text>) = (Gc.at(v.bits), Gc.at(x.bits))
+    if s.cell.kind == STRING && s.idx != NO_INDEX {
+        let e = if o.kind() != TYPED_ARRAY { element_held(o, s.idx) } else { EMPTY }
+        if e == EMPTY { jump! { op_get_elem_slow } }
+        r.set(i.target(), e)
+        go! {}
+    }
     let key = key_ready(mut vm, x)
-    let tag = tag_of(shape_in(v), key)
-    let e = entry(vm.gets, tag)
-    if key == NONE || e.tag != tag || e.epoch != OWN { jump! { op_get_elem_slow } }
-    r.set(i.target(), at_offset(Gc.at(v.bits), e.at as i64).get())
+    if key == NONE { jump! { op_get_elem_slow } }
+    let Some(slot) = mega_find(vm, v, key) else { jump! { op_get_elem_slow } }
+    r.set(i.target(), slot.get())
     go! {}
 }
 
@@ -1296,9 +1339,15 @@ fn get_elem_value(mut vm: Vm, i: Ins, r: Regs) -> Value
     get_element(mut vm, base, x)?
 }
 
-pub fn get_element(mut vm: Vm, base: Value, x: Value) -> Value
+@inline
+fn numbered(x: Value) -> Value {
+    if x.string() is Some(s) && s.idx <= i32.MAX as u32 { Value.int(s.idx as i32) } else { x }
+}
+
+pub fn get_element(mut vm: Vm, base: Value, at: Value) -> Value
     fails Thrown
 {
+    let x = numbered(at)
     if x.is_int() && x.to_int() >= 0 && base.is_object() {
         return get_index(mut vm, base, x.to_int() as i64)?
     }
@@ -1347,7 +1396,7 @@ pub fn get_index(mut vm: Vm, v: Value, n: i64) -> Value
     vm.get(v, key)?
 }
 
-pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value)
+pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value, strict: bool = true)
     fails Thrown
 {
     if v.object() is Some(o) && !o.has(SLOW_ELEMENTS) && n >= 0 && n < o.extent().len as i64 {
@@ -1361,7 +1410,7 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value)
         }
     }
     let key = vm.key_of_long(n)?
-    vm.set(v, key, x, true)?
+    vm.set(v, key, x, strict)?
 }
 
 @op
@@ -1481,12 +1530,12 @@ fn set_elem_value(mut vm: Vm, i: Ins, r: Regs)
     set_element(mut vm, r.get(i.a()), x, r.get(i.c()), i.x() & STRICT != 0)?
 }
 
-pub fn set_element(mut vm: Vm, base: Value, x: Value, v: Value, strict: bool)
+pub fn set_element(mut vm: Vm, base: Value, at: Value, v: Value, strict: bool)
     fails Thrown
 {
+    let x = numbered(at)
     if x.is_int() && x.to_int() >= 0 && base.is_object() {
-        if strict { return set_index(mut vm, base, x.to_int() as i64, v)? }
-        return vm.set(base, Key.of_index(x.to_int() as u32), v, false)?
+        return set_index(mut vm, base, x.to_int() as i64, v, strict)?
     }
     if base.is_nullish() {
         if x.is_object() { fail type_error(mut vm, "Cannot set properties of %", base) }
