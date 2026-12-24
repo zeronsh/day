@@ -2,7 +2,7 @@ use builtin_weak.registry_clean
 use async_generator.{async_finish, async_job, async_yield}
 use bytecode.{Ins, Op}
 use calls.{
-    DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, INLINE, JOB, RESUMED_END, STEPPED, call, caller_of,
+    DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, HANDLES, arguments_fill, INLINE, JOB, RESUMED_END, STEPPED, call, caller_of,
     exit_code, frame_open, frame_run, native_low, op_call_native, op_unwind, place_of, stack_low,
     too_deep
 }
@@ -14,12 +14,12 @@ use instance.{instance_find, instance_store}
 use iterate.is_quick
 use jobs.{Job, What, job_take, jobs_rest}
 use layout.{
-    ASYNC_GENERATOR, Function, GENERATOR, Gc, Generator, INTERNAL, Instance, Link, Object, Outcome,
+    ASYNC_GENERATOR, CLASS_CTOR, FUNCTION, Function, GENERATOR, Gc, Generator, INTERNAL, Instance, Link, Object, Outcome,
     Promise, Reaction, Thrown
 }
 use loops.{op_iter_next_slow, settle}
 use promise.{
-    FULFILLED, await_on, await_target, exception_take, promise_new, promise_resolve, promise_settle,
+    ANSWERS, FULFILLED, capability_settle, await_on, await_target, exception_take, promise_new, promise_resolve, promise_settle,
     settled_already
 }
 use property.locate
@@ -115,6 +115,7 @@ pub fn resume_at(mut vm: Vm, g: Gc<Generator>, r: Regs, kind: u8, v: Value) -> P
 @op
 @noinline
 pub fn op_fail() {
+    if i.x() != 0 { jump! { op_settle } }
     let pc = owner_of(r).pc
     sync(mut vm, pc, r, k)
     jump! { op_unwind }
@@ -682,6 +683,7 @@ pub fn op_next_job() {
     r.put(0, job.arg)
     if unlikely(cell.kind != GENERATOR || job.what() != Fulfilled) {
         let i = Ins { bits: job.bits() }
+        if cell.kind == INTERNAL && cell.flags == ANSWERS { jump! { op_answer } }
         jump! { op_job }
     }
     let g: Gc<Generator> = cell.to()
@@ -689,6 +691,62 @@ pub fn op_next_job() {
     let pc = g.pc
     r.set(pc.site().a(), job.arg)
     go! {}
+}
+
+@op
+@noinline
+fn op_answer() {
+    let job = Job.from(i.bits, r.get(0))
+    let reaction: Gc<Reaction> = job.cell().to()
+    let handler = if job.what() == Rejected { reaction.second } else { reaction.first }
+    if handler == EMPTY { jump! { op_job } }
+    let called: Gc<Function> = Gc.at(handler.bits)
+    let f = r.above(2 + ROOT_SLOTS)
+    if called.object.cell.kind != FUNCTION || called.object.cell.flags & CLASS_CTOR != 0 {
+        jump! { op_job }
+    }
+    if stack_low(vm, f) { jump! { op_job } }
+    let code = called.code
+    r.put(1, reaction.value())
+    f.put(0, UNDEFINED)
+    f.put(1, job.arg)
+    arguments_fill(f, 1, code.nparams as u64)
+    f.set_link(7, r.link(7))
+    f.set_link(6, r.link(6))
+    f.set_link(5, EMPTY)
+    f.set_link(4, handler)
+    f.set_link(3, Value { bits: exit_code(HANDLES).at })
+    f.set_link(2, Value { bits: r.at })
+    f.set_link(1, Value { bits: code.k.at })
+    vm.argc = 1
+    let (r, k, pc) = (f, code.k, code.start)
+    go! {}
+}
+
+fn handler_done(mut vm: Vm, r: Regs, out: Value, thrown: bool)
+    fails Thrown
+{
+    vm.pc = Pc { at: r.link(6).bits }
+    vm.base = r.link(7).bits
+    vm.top = r.at
+    capability_settle(mut vm, Gc<Reaction>.at(r.get(1).bits).target, out, thrown)?
+}
+
+pub fn handler_threw(mut vm: Vm, f: Regs) -> bool {
+    let r = Regs { at: f.link(2).bits }
+    let reason = exception_take(mut vm)
+    let done = try handler_done(mut vm, r, reason, true)
+    go_on(mut vm, exit_code(JOB), r)
+    done is Ok(_)
+}
+
+@op
+@noinline
+fn op_settle() {
+    let acc = 0.0
+    if try handler_done(mut vm, r, r.get(0), false) is Err(_) { return GONE }
+    let k = r
+    jump! { op_next_job }
 }
 
 @op

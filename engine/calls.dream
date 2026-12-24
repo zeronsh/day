@@ -2,7 +2,7 @@ use bytecode.{Ins, Op}
 use elements.nothing
 use exotic.{call_proxy, construct_proxy}
 use frame.{Pc, Regs, Slot, table_of}
-use generator.unwind_async
+use generator.{handler_threw, unwind_async}
 use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use here.here
 use instance.{instance_alloc, instance_find, instance_is_current}
@@ -36,7 +36,7 @@ pub const PARAMETERS_MOST: u16 = 0x7fff
 pub const NEXT_JOB: u8 = 254
 pub const FAIL: u8 = 255
 
-const EXIT_CODE: [u64; 12] = [
+const EXIT_CODE: [u64; 14] = [
     Op.Nop as u64,
     Op.Nop as u64,
     Op.Exit as u64,
@@ -48,7 +48,9 @@ const EXIT_CODE: [u64; 12] = [
     FAIL as u64,
     0,
     0,
-    0
+    0,
+    0,
+    FAIL as u64 + 0x100
 ]
 
 pub const EXITS: u64 = 16
@@ -58,7 +60,8 @@ pub const FAILS: u64 = 64
 pub const INLINE: u64 = 72
 pub const DELEGATE: u64 = 80
 pub const STEPPED: u64 = 88
-pub const RESUMED_END: u64 = 96
+pub const HANDLES: u64 = 96
+pub const RESUMED_END: u64 = 104
 
 @inline
 pub fn exit_code(at: u64) -> Pc { Pc { at: table_of(EXIT_CODE).at + at } }
@@ -490,6 +493,7 @@ fn unwind(mut vm: Vm) -> bool {
         if unwind_async(mut vm, r) { return true }
         let place = place_of(r)
         if place < ENTRIES_END { return false }
+        if place == HANDLES { return handler_threw(mut vm, r) }
         if place < RESUMED_END {
             pc = Pc { at: r.link(6).bits }
             r = Regs { at: r.link(7).bits }

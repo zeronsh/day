@@ -13,7 +13,7 @@ use iterate.{
     iterator_close, not_iterable, step_by
 }
 use key.Key
-use keys.own_keys
+use keys.{own_keys, prototype_of}
 use layout.{Cursor, Gc, ITERATOR as ITERATOR_KIND, Link, Object, Thrown}
 use native.{Member, arg, method, pair, tag, this_itself}
 use quick
@@ -743,11 +743,15 @@ fn flattened(mut vm: Vm, v: Value, texts: bool) -> Iterate
     iterate_direct(mut vm, iter)?
 }
 
-fn descends(vm: Vm, v: Value) -> bool {
+fn descends(mut vm: Vm, v: Value) -> bool
+    fails Thrown
+{
+    let base = vm.protos.iterator.bits
     var at = v.object()
     while at is Some(o) {
-        at = vm.proto_of(o).get()
-        if at is Some(p) && p.bits == vm.protos.iterator.bits { return true }
+        let above = prototype_of(mut vm, o)?
+        if above.bits == base { return true }
+        at = above.get()
     }
     false
 }
@@ -756,7 +760,7 @@ fn from(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let of = flattened(mut vm, arg(args, 0), true)?
-    if descends(vm, of.iterator) { return of.iterator }
+    if descends(mut vm, of.iterator)? { return of.iterator }
     let above = vm.protos.wrap_for_iterator
     let it = cursor_new(mut vm, above, WRAPPED, of.iterator)?
     it.now().c = of.next

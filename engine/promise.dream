@@ -21,6 +21,7 @@ use vm.Vm
 pub const PENDING: u8 = 0
 pub const FULFILLED: u8 = 1
 pub const REJECTED: u8 = 2
+pub const ANSWERS: u8 = 1
 
 pub struct Promises {
     pub header: u64 = 0
@@ -434,6 +435,7 @@ pub fn promise_then(mut vm: Vm, p: Gc<Promise>, first: Value, second: Value) -> 
     }
     let (first, second) = (callable_or_empty(first), callable_or_empty(second))
     let r = reaction_new(mut vm, answer, target.link(), first, second)?
+    r.now().cell.flags = ANSWERS
     promise_react(mut vm, p, r.cell())?
     capability_promise(target)
 }
