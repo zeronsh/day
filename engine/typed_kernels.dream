@@ -112,6 +112,13 @@ fn bigs_into(to: u64, from: [Value]) -> usize
     from.len
 }
 
+fn numbers_before(from: [Value]) -> usize
+    ensures result <= from.len
+{
+    for i in 0..from.len { if !from[i].is_number() { return i } }
+    from.len
+}
+
 pub fn from_values(to: u64, elem: u8, from: [Value]) -> usize
     ensures result <= from.len
 {
@@ -129,12 +136,9 @@ pub fn from_values(to: u64, elem: u8, from: [Value]) -> usize
     {
         let most = min(CHUNK, from.len - i)
         var m = most
-        for j in 0..most {
-            if !from[i + j].is_number() {
-                m = j
-                break
-            }
-        }
+        var all = TAG_INT
+        for v in from[i..i + most] { all &= if v.bits & TAG_INT != 0 { TAG_INT } else { 0 } }
+        if all == 0 { m = numbers_before(from[i..i + most]) }
         for j in 0..m { chunk[j] = number_in(from[i + j], TAG_INT) }
         from_doubles(to +% ((i as u64) << shift_of(elem)), elem, chunk[..m])
         i += m
@@ -221,6 +225,17 @@ fn find_in<T: Int + Copy, const N: usize>(units: [T], p: Pattern) -> usize?
     let wanted = T.wrap_from(p.bits) & mask
     let (masks, all): (Simd<T, N>, Simd<T, N>) = (Simd.splat(mask), Simd.splat(wanted))
     var i = 0usize
+    while units.len - i >= 4 * N
+        invariant i <= units.len
+        decreases units.len - i
+    {
+        let a = (Simd<T, N>.load(units[i..]) & masks).lanes_eq(all)
+        let b = (Simd<T, N>.load(units[i + N..]) & masks).lanes_eq(all)
+        let c = (Simd<T, N>.load(units[i + 2 * N..]) & masks).lanes_eq(all)
+        let d = (Simd<T, N>.load(units[i + 3 * N..]) & masks).lanes_eq(all)
+        if (a | b | c | d).any() { break }
+        i += 4 * N
+    }
     while units.len - i >= N
         invariant i <= units.len
         decreases units.len - i
@@ -299,13 +314,38 @@ pub fn elems_have_nan(at: u64, elem: u8, n: usize) -> bool {
     false
 }
 
+fn reverse<T: Int + Copy, const N: usize>(mut units: [T])
+    requires 0 < N && N <= 32
+    ensures units.len == old(units.len)
+{
+    var (i, j) = (0usize, units.len)
+    while j - i >= 2 * N
+        invariant i <= j && j <= units.len && units.len == old(units.len)
+        decreases j - i
+    {
+        let (a, b) = (Simd<T, N>.load(units[i..]), Simd<T, N>.load(units[j - N..]))
+        b.reversed().store(mut units[i..])
+        a.reversed().store(mut units[j - N..])
+        i += N
+        j -= N
+    }
+    while j - i >= 2
+        invariant i <= j && j <= units.len && units.len == old(units.len)
+        decreases j - i
+    {
+        units.swap(i, j - 1)
+        i += 1
+        j -= 1
+    }
+}
+
 pub fn elems_reverse(at: u64, shift: u32, n: usize) {
     let to = Spot { at }
     match shift {
-        0 => to.items<u8>(n).reverse()
-        1 => to.items<u16>(n).reverse()
-        2 => to.items<u32>(n).reverse()
-        _ => to.items<u64>(n).reverse()
+        0 => reverse<u8, 16>(mut to.items<u8>(n))
+        1 => reverse<u16, 8>(mut to.items<u16>(n))
+        2 => reverse<u32, 8>(mut to.items<u32>(n))
+        _ => reverse<u64, 4>(mut to.items<u64>(n))
     }
 }
 

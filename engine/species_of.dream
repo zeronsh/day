@@ -1,7 +1,7 @@
 use calls.is_constructor
 use iterate.is_quick
 use layout.{Accessor, Gc, Link, Object, Thrown}
-use property.locate
+use property.{cache_epoch, get_known, locate, pack, receiver_id}
 use quick
 use throw.type_error
 use value.{UNDEFINED, Value}
@@ -10,11 +10,15 @@ use vm.Vm
 fn is_itself(mut vm: Vm, ctor: Value) -> bool
     fails Thrown
 {
+    let known = pack(receiver_id(ctor), vm.proto_epoch)
+    if known == vm.species_seen { return true }
     let key = vm.names.Symbol_species
     let found = locate(mut vm, ctor, key)?
     if found.how != Computed { return false }
     let getter = Gc<Accessor>.at(found.slot.get().bits).getter
-    is_quick(getter, quick.SPECIES)
+    if !is_quick(getter, quick.SPECIES) { return false }
+    if found.offset == 0 && cache_epoch(vm) == vm.proto_epoch { vm.species_seen = known }
+    true
 }
 
 pub fn species_constructor(mut vm: Vm, o: Gc<Object>, standard: Link<Object>) -> Value
@@ -22,7 +26,7 @@ pub fn species_constructor(mut vm: Vm, o: Gc<Object>, standard: Link<Object>) ->
 {
     let usual = Value { bits: standard.bits }
     let name = vm.names.constructor
-    let ctor = vm.get(o.value(), name)?
+    let ctor = get_known(mut vm, o.value(), name)?
     if ctor == UNDEFINED { return usual }
     if !ctor.is_object() { fail type_error(mut vm, "The .constructor property is not an object") }
     if is_itself(mut vm, ctor)? { return ctor }

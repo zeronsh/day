@@ -8,7 +8,9 @@ use builder.Builder
 use callback.{Callback, callback_open, require_callable}
 use calls.{call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new}
-use element.{BIGUINT64, INT8, NAMES, Ready, UINT8, convert, load_element, shift_of, store_ready}
+use element.{
+    BIGUINT64, INT8, NAMES, Ready, UINT8, convert, load_element, load_number, shift_of, store_ready
+}
 use function.proto_from
 use gc.barrier
 use iterate.{
@@ -813,38 +815,57 @@ fn typed_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.bool(elems_find(at, shift_of(view.elem), n as usize, p) is Some(_))
 }
 
-fn joined(mut vm: Vm, view: Gc<TypedArray>, len: i64, between: Gc<Text>, local: bool) -> Value
+const PIECE: usize = 512
+
+fn joined_plainly(mut vm: Vm, view: Gc<TypedArray>, len: i64, comma: u8) -> Value
     fails Thrown
 {
     var out = Builder {}
-    let single = between.len == 1 && between.is_latin1() && between.is_flat()
-    let comma = if single { between.narrow(0, 1)[0] } else { 0 }
+    var room = [0u8; PIECE]
+    var n = 0usize
+    for i in 0..len
+        invariant n <= PIECE
+    {
+        if n > PIECE - F64_ROOM - 1 {
+            out.bytes(mut vm, room[..n])?
+            n = 0
+        }
+        if i > 0 {
+            room[n] = comma
+            n += 1
+        }
+        if i >= view.count() { continue }
+        let v = load_number(view.spot(i), view.elem)
+        n += if v.is_int() {
+            i32_write(mut room[n..], v.to_int())
+        } else {
+            f64_write(mut room[n..], v.to_double())
+        }
+    }
+    out.bytes(mut vm, room[..n])?
+    out.finish(mut vm)?.value()
+}
+
+fn joined(mut vm: Vm, view: Gc<TypedArray>, len: i64, between: Gc<Text>, local: bool) -> Value
+    fails Thrown
+{
+    let is_single = between.len == 1 && between.is_latin1() && between.is_flat()
+    if is_single && !local && !is_big(view.elem) {
+        return joined_plainly(mut vm, view, len, between.narrow(0, 1)[0])?
+    }
+    var out = Builder {}
     for i in 0..len {
-        if i > 0 && !single { out.text(mut vm, between)? }
-        let skip = (i == 0 || !single) as usize
-        var room = [comma; F64_ROOM + 1]
-        var n = 0usize
-        let v = typed_load(mut vm, view, i)?
-        if v.is_cell() || (local && v != EMPTY) {
-            if skip == 0 { out.unit(mut vm, comma as u16)? }
-            let v = if local {
-                let name = vm.names.toLocaleString
-                let f = get_known(mut vm, v, name)?
-                require_callable(mut vm, f)?
-                call(mut vm, f, v, [])?
-            } else {
-                v
-            }
-            let s = vm.to_text(v)?
-            out.text(mut vm, s)?
-            continue
+        if i > 0 { out.text(mut vm, between)? }
+        var v = typed_load(mut vm, view, i)?
+        if v == EMPTY { continue }
+        if local {
+            let name = vm.names.toLocaleString
+            let f = get_known(mut vm, v, name)?
+            require_callable(mut vm, f)?
+            v = call(mut vm, f, v, [])?
         }
-        if v.is_int() {
-            n = i32_write(mut room[1..], v.to_int())
-        } else if v != EMPTY {
-            n = f64_write(mut room[1..], v.to_double())
-        }
-        out.bytes(mut vm, room[skip..min(n, F64_ROOM) + 1])?
+        let s = vm.to_text(v)?
+        out.text(mut vm, s)?
     }
     out.finish(mut vm)?.value()
 }
