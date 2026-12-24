@@ -58,6 +58,7 @@ pub struct Writer {
     level: Regs
     floor: Regs
     careful: bool
+    noted: u64
     plain: bool
     pretty: bool
     blank: bool
@@ -174,9 +175,9 @@ fn real(at: u64, x: f64) -> u64 {
 }
 
 @inline
-fn is_circle(w: Writer, o: Gc<Object>) -> bool {
+fn is_circle(mut w: Writer, o: Gc<Object>) -> bool {
     if unlikely(w.careful || w.level.at -% w.floor.at > SCANNED * LEVEL * 8) {
-        return is_far_circle(w, o)
+        return is_far_circle(mut w, o)
     }
     has_level(w, o)
 }
@@ -192,9 +193,19 @@ fn has_level(w: Writer, o: Gc<Object>) -> bool {
 }
 
 @noinline
-fn is_far_circle(w: Writer, o: Gc<Object>) -> bool {
+fn is_far_circle(mut w: Writer, o: Gc<Object>) -> bool {
     let depth = (w.level.at -% w.floor.at) / (LEVEL * 8)
-    if w.careful || depth <= SCANNED || depth.is_power_of_two() { return has_level(w, o) }
+    w.noted = min(w.noted, depth)
+    if depth <= SCANNED { return has_level(w, o) }
+    if w.careful {
+        while w.noted < depth {
+            let next = w.noted +% 1
+            if !w.is_new(w.floor.pick(next *% LEVEL).bits, next) { return true }
+            w.noted = next
+        }
+        return !w.is_new(o.bits, 0)
+    }
+    if depth.is_power_of_two() { return has_level(w, o) }
     let anchor = 1u64 << 63 - depth.leading_zeros()
     w.floor.pick(anchor *% LEVEL).bits == o.bits
 }
@@ -223,7 +234,7 @@ fn opened(mut vm: Vm, mut w: Writer, c: Gc<Cell>) -> u8
         n = o.extent().len as u64
     }
     let level = w.level.above(LEVEL)
-    if stack_low(vm, level.above(LEVEL)) || is_circle(w, o) { return 0 }
+    if stack_low(vm, level.above(LEVEL)) || is_circle(mut w, o) { return 0 }
     push(mut vm, mut w, o, layout, n, kind)
     if kind == DENSE { 91 } else { 123 }
 }
@@ -240,13 +251,16 @@ fn push(mut vm: Vm, mut w: Writer, o: Gc<Object>, layout: Value, n: u64, kind: u
 }
 
 @inline
+fn kind_of(level: Regs) -> u64 { load_at<u16>(level.at +% 24) as u64 }
+
+@inline
 fn progress(level: Regs, i: u64, n: u64) { level.put(2, Value { bits: i | n << 32 }) }
 
 @noinline
 fn closed(mut vm: Vm, mut w: Writer, from: u64)
     fails Thrown
 {
-    let bracket = if w.level.pick(3).bits & 1 != 0 { 93u8 } else { 125 }
+    let bracket = if kind_of(w.level) & 1 != 0 { 93u8 } else { 125 }
     vm.top = w.level.at
     w.level = w.level.below(LEVEL)
     w.at = from
@@ -372,7 +386,7 @@ fn run(mut vm: Vm, mut w: Writer)
         let span = level.pick(2).bits
         let n = span >> 32
         var i = span & 0xffff_ffff
-        let kind = level.pick(3).bits
+        let kind = kind_of(level)
         if i < n && !is_quick(w, o, kind, Gc.at(level.pick(1).bits), n) {
             w.at = at
             progress(level, i + 1, n)
@@ -475,7 +489,7 @@ fn other_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64, v: Value)
     fails Thrown
 {
     let level = w.level
-    let kind = level.pick(3).bits
+    let kind = kind_of(level)
     if kind == DENSE { return row_member(mut vm, mut w, o, i, v)? }
     if kind == LISTED { return listed_member(mut vm, mut w, o, i)? }
     let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
@@ -495,14 +509,14 @@ fn row_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64, held: Value)
 fn listed_member(mut vm: Vm, mut w: Writer, o: Gc<Object>, i: u64)
     fails Thrown
 {
-    let kind = w.level.pick(3).bits
+    let kind = kind_of(w.level)
     if kind & 1 != 0 {
-        w.level.put(3, Value { bits: ROW })
+        put_at<u16>(w.level.at +% 24, ROW as u16)
         row_member(mut vm, mut w, o, i, EMPTY)?
         return
     }
     if kind == PLANNED { w.level.put(1, plan_names(mut vm, Gc.at(w.level.pick(1).bits))?.value()) }
-    w.level.put(3, Value { bits: LISTED })
+    put_at<u16>(w.level.at +% 24, LISTED as u16)
     let names: Gc<Object> = Gc.at(w.level.pick(1).bits)
     let key = Key { bits: names.element_get(i as u32).bits }
     let v = named(mut vm, o, key, i)?
@@ -603,7 +617,7 @@ fn entered(mut vm: Vm, mut w: Writer, o: Gc<Object>)
     fails Thrown
 {
     if stack_low(vm, w.level.above(LEVEL * 2)) { fail too_deep(mut vm) }
-    if has_level(w, o) { fail circular(mut vm) }
+    if is_circle(mut w, o) { fail circular(mut vm) }
     var layout = EMPTY
     var kind = LISTED
     var n = 0i64
@@ -639,6 +653,23 @@ fn entered(mut vm: Vm, mut w: Writer, o: Gc<Object>)
 fn circular(mut vm: Vm) -> Thrown { type_error(mut vm, "Converting circular structure to JSON") }
 
 impl Writer {
+    fn is_new(self, sought: u64, place: u64) -> bool {
+        var turns = (sought >> 4) *% 0x9e37_79b9_7f4a_7c15
+        var at = if place == 1 { 0 } else { 1 }
+        while at != 0 {
+            let level = self.floor.above(at *% LEVEL)
+            if level.pick(0).bits == sought { return false }
+            let side = level.at +% 26 +% (turns >> 63) *% 3
+            turns = turns.rotate_left(1)
+            let next = load_at<u32>(side) as u64 & 0xff_ffff
+            at = if next > self.noted { 0 } else { next }
+            if at == 0 && place != 0 {
+                put_at<u16>(side, place as u16)
+                put_at<u8>(side +% 2, (place >> 16) as u8)
+            }
+        }
+        true
+    }
     fn indent(self) -> usize {
         ((self.level.at -% self.floor.at) / (LEVEL * 8)) as usize *% self.gap.len as usize
     }
@@ -780,6 +811,7 @@ pub fn written(mut vm: Vm, v: Value, replacer: Value, list: Link<Object>, gap: G
         level: floor,
         floor,
         careful: false,
+        noted: 0,
         plain: replacer == UNDEFINED && list.is_none(),
         pretty: gap.len > 0,
         blank: vm.chars(gap)? is Narrow(units) && all_blank(units),

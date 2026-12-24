@@ -20,7 +20,7 @@ for file in tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modu
   if [ -n "$update" ]; then node "$file" > "$expected" || exit 1; continue; fi
   total=$((total + 1))
   case $name in heap_limit*) limit="--heap-limit 8" ;; *) limit= ;; esac
-  perl -e 'alarm($ENV{SMOKE_SECONDS} || 10); exec @ARGV' "$day" $limit "$file" > "$out/$name.out" 2> "$out/$name.err"
+  TZ=UTC perl -e 'alarm($ENV{SMOKE_SECONDS} || 10); exec @ARGV' "$day" $limit "$file" > "$out/$name.out" 2> "$out/$name.err"
   code=$?
   if [ $code -eq 0 ] && cmp -s "$expected" "$out/$name.out"; then continue; fi
   failed=$((failed + 1))
