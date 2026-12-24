@@ -163,6 +163,7 @@ fn op_call_miss() {
 fn op_call_other() {
     let native: Gc<NativeFunction> = Gc.at(r.get(pc.second(i)).bits)
     if unlikely(native.cell().kind != NATIVE_FUNCTION) { jump! { op_call_unusual } }
+    if native.quick == 0 { become op_call_native(i, pc, r, d, mut vm, k, t, m, acc, last) }
     let handler = table_of<Handler>(QUICK).entry(native.quick as u64)
     become handler.run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
