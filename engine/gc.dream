@@ -891,7 +891,13 @@ pub fn trim(mut vm: Vm) {
     vm.heap.release(0)
     let page = page_size() as u64
     if page <= BLOCK / 2 {
-        for b in 1..vm.heap.count { if vm.heap.block(b).state == SMALL { vm.heap.thin(b, page) } }
+        for b in 1..vm.heap.count {
+            match vm.heap.block(b).state {
+                SMALL => vm.heap.thin(b, page)
+                MIXED => vm.heap.thin_mixed(b, page)
+                _ => {}
+            }
+        }
     }
     roots_trim(mut vm)
     vm.heap.pace.rested = vm.heap.total()

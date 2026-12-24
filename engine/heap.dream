@@ -1000,6 +1000,33 @@ impl Heap {
         }
     }
     @cold
+    pub fn thin_mixed(self, b: u32, page: u64) {
+        let first = b as usize * MARK_WORDS as usize
+        let starts = self.block_at(b)
+        let end = self.block(b).sweep as u64 * GRANULE
+        var (at, free, held, bits) = (0u64, 0u64, 0u64, 0u64)
+        for i in 0..MARK_WORDS {
+            let owned = owned_by(
+                self.tables.marks.read(first + i as usize),
+                word_at(starts +% i *% 8),
+                held
+            )
+            held = owned >> 63
+            bits |= owned
+            let to = (i + 1) * WORD_BYTES
+            if to % page != 0 { continue }
+            if bits == 0 && at != 0 && at < end {
+                free += to - at
+            } else if free != 0 {
+                pages_clear((starts +% (at -% free)) as usize, free as usize)
+                free = 0
+            }
+            at = to
+            bits = 0
+        }
+        if free != 0 { pages_clear((starts +% (at -% free)) as usize, free as usize) }
+    }
+    @cold
     pub fn poison(mut self, b: u32) {
         let units = max(self.block(b).units as u64, 1)
         self.block(b).fresh = FRESH_ALL
