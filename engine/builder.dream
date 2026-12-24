@@ -7,6 +7,7 @@ use vm.Vm
 
 const SMALL: usize = 128
 const SPARE: usize = 15
+const FEW: usize = 0x1000
 
 pub struct Builder {
     small: [u8; SMALL] = [0; SMALL]
@@ -44,9 +45,11 @@ impl Builder {
         let need = self.len + more
         let room =
             min(max(need, if self.wide == wide { self.room * 2 } else { self.room }), TEXT_MOST)
-        if self.held.get() is Some(s) && self.wide == wide && text_grow(mut vm, s, room) {
-            self.room = room
-            return
+        if self.room > FEW && self.held.get() is Some(s) && self.wide == wide {
+            if text_grow(mut vm, s, room) {
+                self.room = room
+                return
+            }
         }
         let s = if wide {
             let s = new_wide(mut vm, room)?
@@ -130,7 +133,9 @@ impl Builder {
     pub fn finish(mut self, mut vm: Vm) -> Gc<Text>
         fails Thrown
     {
-        if self.held.get() is Some(s) && self.len > 1 && text_trim(mut vm, s, self.len) { return s }
+        if self.room > FEW && self.held.get() is Some(s) && self.len > 1 {
+            if text_trim(mut vm, s, self.len) { return s }
+        }
         if self.held.get() is Some(s) &&
             self.len > 1 &&
             self.room - self.len <= max(self.room / 4, SPARE)
