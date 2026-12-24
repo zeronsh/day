@@ -2,6 +2,7 @@ use layout.{Cell, Link, Source}
 use vm.Vm
 
 const SLACK: i64 = 0x20_0000
+const SAME_LENGTH: u64 = 1024
 const AGE_MOST: u32 = 8
 const GROWN_MOST: usize = 0x10_0000
 
@@ -45,6 +46,14 @@ pub fn later_drop(mut vm: Vm) {
     if vm.later.at == 0 || vm.later.busy { return }
     vm.later = Later { highest: vm.later.highest }
     vm.scratch.drop_aside()
+}
+
+pub fn later_leaves(mut vm: Vm, bytes: u64) {
+    if vm.later.at == 0 || vm.later.busy { return }
+    let Some(source) = vm.later.source.get() else { return later_drop(mut vm) }
+    if source.bytes.abs_diff(bytes) > bytes / SAME_LENGTH { return later_drop(mut vm) }
+    vm.later = Later { highest: vm.later.highest }
+    vm.scratch.take_aside()
 }
 
 pub fn later_check(mut vm: Vm) {

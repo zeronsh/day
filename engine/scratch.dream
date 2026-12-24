@@ -154,6 +154,13 @@ impl Scratch {
         self.aside = room
         true
     }
+    pub fn take_aside(mut self) {
+        let i = self.used
+        if i >= PLACES || self.aside.at == 0 { return self.drop_aside() }
+        let room = self.rooms[i]
+        self.rooms[i] = self.aside
+        self.aside = if room.at != 0 && self.is_left(room) { Room {} } else { room }
+    }
     pub fn aside_mark(self) -> Mark { Mark.of(self.aside) }
     pub fn drop_aside(mut self) {
         let room = self.aside
@@ -266,7 +273,14 @@ test "a room kept aside is never handed out again"(steps: [u8]) {
                 }
             }
             2 => rooms.close(step >= 128)
-            _ => rooms.drop_aside()
+            _ => if step < 128 {
+                rooms.drop_aside()
+            } else if rooms.used < PLACES && rooms.rooms[rooms.used].at != kept {
+                let next = rooms.rooms[rooms.used].at
+                rooms.take_aside()
+                expect kept == 0 || rooms.rooms[rooms.used].at == kept
+                if kept != 0 { kept = next }
+            }
         }
         expect rooms.aside_mark().start() == kept
         for i in 0..rooms.used { if i < PLACES { expect rooms.rooms[i].at != kept || kept == 0 } }

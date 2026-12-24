@@ -10,7 +10,7 @@ use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
 use raw.{held_at, here, place}
-use later.{Later, later_check, later_drop, later_keep}
+use later.{Later, later_check, later_drop, later_keep, later_leaves}
 use image_write.{Keep, write}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
@@ -151,7 +151,7 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
     work_claim(mut vm, source, 0, source.bytes)?
-    if source.bytes > SMALL { later_drop(mut vm) }
+    if source.bytes > SMALL { later_leaves(mut vm, source.bytes) }
     let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(source.bytes > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
