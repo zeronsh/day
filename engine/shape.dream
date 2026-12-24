@@ -253,14 +253,15 @@ pub macro probe(input: Tokens) -> Code {
     let (table, count, key) = (parts[0], parts[1], parts[2])
     quote {
         {
-            let index = $table.index()
-            let mask = index.len -% 1
-            var place = $key.hash() as usize & mask
+            let cap = $table.it().cap
+            let places = $table.bits +% 16 +% cap as u64 *% 16
+            let mask = cap *% 2 -% 1
+            var place = $key.hash() & mask
             var found = 0u64
             loop {
-                let n = index.read(place)
+                let n = Gc<u32>.at(places +% place as u64 *% 4).it()
                 if n == 0 { break }
-                let e = $table.entry(n -% 1)
+                let e = Gc<PropEntry>.at($table.bits +% n as u64 *% 16)
                 if e.key == $key.bits {
                     if n <= $count { found = e.bits }
                     break
