@@ -1,7 +1,7 @@
 use add_text.SLICE_HEAD
 use calls.op_call_instead
 use layout.{Cell, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
-use near.{drop_at, load_at}
+use near.{drop_at, lanes_at}
 use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
@@ -143,7 +143,7 @@ pub fn op_cut() {
         while done < n
             decreases n -| done
         {
-            drop_at(cell.bits +% 16 +% done, load_at<Simd<u8, 16>>(at +% done))
+            drop_at(cell.bits +% 16 +% done, lanes_at<u8, 16>(at +% done))
             done += 16
         }
         narrow_head(cell.to(), n as u32)

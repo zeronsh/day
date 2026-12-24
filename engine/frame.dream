@@ -5,7 +5,8 @@ use std.cpu.unlikely
 use bytecode.Ins
 use layout.{Gc, Object}
 use std.intrinsics.{
-    atomic_store, int_to_ptr, ptr_cast, simd_load, simd_store, size_of, slice_from_raw, slice_ptr
+    atomic_store, int_to_ptr, ptr_cast, simd_load, simd_store, size_of, slice_from_raw, slice_ptr,
+    watch_table
 }
 use value.Value
 
@@ -131,14 +132,16 @@ impl Slot {
 }
 
 @inline
-pub fn value_at(base: u64, offset: u64) -> Value {
-    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize)).load()
+fn beside(base: u64, offset: u64) -> ptr<Value> {
+    if watch_table().address() != 0 { return int_to_ptr<Value>((base +% offset) as usize) }
+    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize))
 }
 
 @inline
-pub fn value_put(base: u64, offset: u64, v: Value) {
-    ptr_cast<u8, Value>(int_to_ptr<u8>(base as usize).add(offset as usize)).store(v)
-}
+pub fn value_at(base: u64, offset: u64) -> Value { beside(base, offset).load() }
+
+@inline
+pub fn value_put(base: u64, offset: u64, v: Value) { beside(base, offset).store(v) }
 
 @inline
 pub fn header(cell: u64) -> u64 { int_to_ptr<u64>(cell as usize).load() }

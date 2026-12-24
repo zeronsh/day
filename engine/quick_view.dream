@@ -79,9 +79,9 @@ pub fn op_view_get() {
     let place = view.data +% at
     var raw = match shift {
         0 => load<u8>(place) as u64
-        1 => load<u16>(place) as u64
-        2 => load<u32>(place) as u64
-        _ => load<u64>(place)
+        1 => u16.from_le_bytes(load<[u8; 2]>(place)) as u64
+        2 => u32.from_le_bytes(load<[u8; 4]>(place)) as u64
+        _ => u64.from_le_bytes(load<[u8; 8]>(place))
     }
     if shift > 0 && !is_little(pc.third(i), 2, how) { raw = turned(raw, shift) }
     r.set(i.target(), told(raw, elem, t))
@@ -112,9 +112,9 @@ pub fn op_view_set() {
     let place = view.data +% at
     match shift {
         0 => store(place, raw as u8)
-        1 => store(place, raw as u16)
-        2 => store(place, raw as u32)
-        _ => store(place, raw)
+        1 => store(place, (raw as u16).to_le_bytes())
+        2 => store(place, (raw as u32).to_le_bytes())
+        _ => store(place, raw.to_le_bytes())
     }
     r.set(i.target(), UNDEFINED)
     let pc = pc.on(1)
