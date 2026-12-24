@@ -2,7 +2,8 @@ use names.{Name, SHORT, Text}
 use parser.{Parser, check_regex}
 use std.float.parse_f64
 use std.simd.scan
-use letters.{is_id_continue, is_id_start}
+use chars.utf8_decode
+use unicode.{is_id_continue, is_id_start, is_space}
 
 @derive(Eq, Debug)
 pub enum Tok {
@@ -163,47 +164,6 @@ fn goes_on(c: u8) -> bool { has(c, PART) || c == b'\\' || c >= 0x80 }
 
 @inline
 fn hex_value(c: u8) -> u32 { (c & 15) as u32 + if c > b'9' { 9 } else { 0 } }
-
-pub struct Rune {
-    pub c: u32
-    pub len: usize
-}
-
-pub fn rune_at(text: [u8], i: usize) -> Rune
-    requires i < text.len
-    ensures result.len >= 1 && result.len <= text.len - i
-{
-    let bad = Rune { c: 0xfffd, len: 1 }
-    let a = text[i] as u32
-    if a < 0x80 { return Rune { c: a, len: 1 } }
-    let left = text.len - i
-    if left < 2 { return bad }
-    let b = text[i + 1] as u32
-    if a < 0xc2 || a > 0xf4 || b & 0xc0 != 0x80 { return bad }
-    if a < 0xe0 { return Rune { c: (a & 31) << 6 | b & 63, len: 2 } }
-    if left < 3 { return bad }
-    let c = text[i + 2] as u32
-    if c & 0xc0 != 0x80 { return bad }
-    if a < 0xf0 {
-        let r = (a & 15) << 12 | (b & 63) << 6 | c & 63
-        return if r < 0x800 || r >= 0xd800 && r < 0xe000 { bad } else { Rune { c: r, len: 3 } }
-    }
-    if left < 4 { return bad }
-    let d = text[i + 3] as u32
-    if d & 0xc0 != 0x80 { return bad }
-    let r = (a & 7) << 18 | (b & 63) << 12 | (c & 63) << 6 | d & 63
-    if r < 0x1_0000 || r > 0x10_ffff { bad } else { Rune { c: r, len: 4 } }
-}
-
-fn is_space(c: u32) -> bool {
-    c == 0xa0 ||
-        c == 0xfeff ||
-        c == 0x1680 ||
-        c >= 0x2000 && c <= 0x200a ||
-        c == 0x202f ||
-        c == 0x205f ||
-        c == 0x3000
-}
 
 @inline
 fn is_line_mark(text: [u8], i: usize) -> bool {
@@ -488,9 +448,10 @@ impl Parser {
                 }
                 c => {
                     if c < 0x80 { break }
-                    let r = rune_at(text, i)
-                    if r.c == 0x2028 || r.c == 0x2029 { nl = true } else if !is_space(r.c) { break }
-                    i += r.len
+                    let (r, len) = utf8_decode(text, i)
+                    if !is_space(r) { break }
+                    nl = nl || r | 1 == 0x2029
+                    i += len
                 }
             }
         }
@@ -662,13 +623,13 @@ impl Parser {
                 push_rune(mut self.buf, e.c)
                 i = e.end
             } else {
-                let r = rune_at(text, i)
-                if !is_id(r.c, first) {
+                let (r, len) = utf8_decode(text, i)
+                if !is_id(r, first) {
                     if first { fail self.bad_token(i) }
                     break
                 }
-                push_rune(mut self.buf, r.c)
-                i += r.len
+                push_rune(mut self.buf, r)
+                i += len
             }
         }
         let name = self.tree.names.intern(self.buf)
@@ -905,8 +866,10 @@ impl Parser {
         }
         let both = 1u32 << (b'u' & 31) as u32 | 1u32 << (b'v' & 31) as u32
         if seen & both == both || at(text, i) == b'\\' { fail self.bad_flags(from) }
-        if at(text, i) >= 0x80 && is_id(rune_at(text, i).c, false) { fail self.bad_flags(i) }
-        if !self.checked && check_regex(text[start..from - 1], text[from..i]) is Some(why) {
+        if at(text, i) >= 0x80 && is_id(utf8_decode(text, i).0, false) { fail self.bad_flags(i) }
+        if !self.checked &&
+            check_regex(text[start..from - 1], text[from..i], self.floor) is Some(why)
+        {
             fail self.fault_regex(pattern, why)
         }
         self.tok.end = i as u32
@@ -1090,7 +1053,7 @@ impl Parser {
         }
         if i < text.len {
             let c = text[i]
-            if has(c, PART) || c == b'\\' || c >= 0x80 && is_id(rune_at(text, i).c, true) {
+            if has(c, PART) || c == b'\\' || c >= 0x80 && is_id(utf8_decode(text, i).0, true) {
                 fail self.bad_token(i)
             }
         }
@@ -1101,7 +1064,7 @@ impl Parser {
 
 fn is_id(c: u32, first: bool) -> bool {
     if c < 0x80 { return has(c as u8, if first { START } else { PART }) }
-    if first { is_id_start(c) } else { c == 0x200c || c == 0x200d || is_id_continue(c) }
+    if first { is_id_start(c) } else { is_id_continue(c) }
 }
 
 test "a name ends where its letters end"(bytes: [u8; 16]) {

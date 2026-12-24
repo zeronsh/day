@@ -6,6 +6,8 @@ use here.here
 use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
 use names.{ARGUMENTS, EVAL, LET, Name, Text}
 use parser_expr
+use regexp_parse
+use regexp_parse.parse_flags
 use parser_stmt
 
 @derive(Eq, Debug)
@@ -147,7 +149,14 @@ pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
     table[i] = value
 }
 
-pub fn check_regex(pattern: [u8], flags: [u8]) -> str? { None }
+@noinline
+pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str? {
+    provide Alloc = Arena(1.kib())
+    regexp_parse.parse(pattern, parse_flags(flags) else { 0 }, floor) catch {
+        e => return Some(e.message())
+    }
+    None
+}
 
 impl Parser {
     fn new(text: [u8], stack: usize) -> Parser

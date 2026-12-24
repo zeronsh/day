@@ -1,5 +1,5 @@
 use here.here
-use letters.{is_id_continue, is_id_start}
+use unicode.{is_id_continue, is_id_start}
 use names.hash_bytes
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
 use regexp_unicode.{
@@ -595,6 +595,7 @@ impl Parser {
         needs Alloc
     {
         let node = self.tree.node(n)
+        if node.kind != Text && node.kind != Units && node.kind != Points { return None }
         let part = self.tree.part(node)
         match node.kind {
             Text if part.len == 1 => {
@@ -1011,7 +1012,7 @@ impl Parser {
             } else if first {
                 is_id_start(c)
             } else {
-                is_id_continue(c) || c == 0x200c || c == 0x200d
+                is_id_continue(c)
             }
             if !fits { fail GroupNaming }
             push_point(mut self.tree.letters, c)
