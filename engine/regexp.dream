@@ -1,8 +1,11 @@
 use here.here
+use std.alloc.Arena
 use regexp_code.{Direct, MOST_TEXT, Program, UNSET, both}
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_match.{Here, State, find_text, go}
-use regexp_parse.{GroupName, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags}
+use regexp_parse.{
+    GroupName, Node, RegexpError, STICKY, Tree, UNICODE, UNICODE_SETS, parse, parse_flags
+}
 use regexp_scan.{find, splits_pair}
 
 const FUEL: u64 = 1 << 16
@@ -18,16 +21,20 @@ pub const STACK_MOST: usize = 32 << 20
 pub enum Outcome { Miss, Hit, Stopped, TooComplex }
 
 pub struct Regexp {
-    pub pattern: Vec<u8>
+    pub pattern: Vec<u8> = []
     pub flags: u8
-    pub groups: u32
-    references: bool
+    pub groups: u32 = 1
+    references: bool = false
     spent: bool = false
     unlimited: bool = false
-    names: Vec<GroupName>
-    letters: Vec<u8>
-    tree: Tree? = None
-    programs: [Program?; 8] = [None; 8]
+    names: Vec<GroupName> = []
+    letters: Vec<u8> = []
+    nodes: Vec<Node> = []
+    data: Vec<u32> = []
+    root: u32 = 0
+    code: Vec<u64> = []
+    programs: Vec<Program> = []
+    slots: [u8; 8] = [0; 8]
 }
 
 pub struct Machine {
@@ -41,49 +48,112 @@ pub struct Machine {
     wide: bool = false
 }
 
+fn parsed(pattern: [u8], flags: u8, floor: usize, keep: fn(Tree))
+    fails RegexpError
+{
+    provide Alloc = Arena.sparse()
+    keep(parse(pattern, flags, floor)?)
+}
+
+@cold
+@noinline
+fn compiled(re: Regexp, variant: u8, floor: usize, keep: fn(Program, [u64])) {
+    provide Alloc = Arena.sparse()
+    let tree = if re.nodes.len > 0 {
+        Tree {
+            nodes: re.nodes.clone()
+            data: re.data.clone()
+            root: re.root
+            groups: re.groups
+            references: re.references
+            unicode: re.flags & (UNICODE | UNICODE_SETS) != 0
+        }
+    } else {
+        parse(re.pattern, re.flags, floor) catch { _ => return }
+    }
+    if compile(move tree, variant, floor) is Some((program, code)) { keep(program, code) }
+}
+
+fn lengthened<T: Copy>(mut old: Vec<T>, more: [T])
+    needs Alloc
+{
+    var all: Vec<T> = Vec.with_capacity(old.len + more.len)
+    all.extend(old)
+    all.extend(more)
+    replace(mut old, move all).free()
+}
+
 impl Regexp {
     pub fn new(pattern: [u8], flags: u8, floor: usize) -> Regexp
         fails RegexpError
         needs Alloc
     {
-        var tree = parse(pattern, flags, floor)?
-        Regexp {
-            pattern: pattern.to_vec()
-            flags
-            groups: tree.groups
-            references: tree.references
-            names: replace(mut tree.names, [])
-            letters: replace(mut tree.letters, [])
-            tree: Some(move tree)
-        }
+        var re = Regexp { flags }
+        parsed(pattern, flags, floor, |tree| {
+            re.pattern = pattern.to_vec()
+            re.groups = tree.groups
+            re.references = tree.references
+            re.names = tree.names.to_vec()
+            re.letters = tree.letters.to_vec()
+            re.nodes = tree.nodes.to_vec()
+            re.data = tree.data.to_vec()
+            re.root = tree.root
+        })?
+        re
+    }
+    pub fn free(move self)
+        needs Alloc
+    {
+        let Regexp { pattern, names, letters, nodes, data, code, programs, .. } = move self
+        pattern.free()
+        names.free()
+        letters.free()
+        nodes.free()
+        data.free()
+        code.free()
+        programs.free()
     }
     pub fn names(self) -> Iter<([u8], u32)> {
         for n in self.names {
             yield (self.letters[n.from as usize..n.from as usize + n.len as usize], n.group)
         }
     }
-    pub fn program(self, variant: usize) -> Program?
-        needs Alloc
-    {
-        self.programs[variant % 8].clone()
+    pub fn program(self, variant: usize) -> Program? {
+        let at = self.place(variant)
+        if at < self.programs.len { Some(self.programs[at]) } else { None }
     }
+    @inline
+    pub fn code(self, program: Program) -> [u64] {
+        self.code[program.from as usize..program.from as usize + program.len as usize]
+    }
+    @inline
+    fn place(self, variant: usize) -> usize { self.slots[variant % 8] as usize -% 1 }
     pub fn has_names(self) -> bool { self.names.len > 0 }
     pub fn size(self) -> usize {
-        var sum = self.pattern.len + self.letters.len + self.names.len * 12
-        for slot in self.programs { if slot is Some(p) { sum += p.code.len * 8 } }
-        sum
+        self.pattern.len + self.letters.len + self.names.len * 12 + self.code.len * 8
     }
     @cold
     @noinline
     fn build(mut self, variant: u8, floor: usize)
         needs Alloc
     {
-        var tree = replace(mut self.tree, None)
-        if tree.is_none() {
-            tree = Some(parse(self.pattern, self.flags, floor) catch { _ => return })
+        var made: Vec<u64> = []
+        var program: Program? = None
+        compiled(self, variant, floor, |p, code| {
+            program = Some(p)
+            made = code.to_vec()
+        })
+        replace(mut self.nodes, []).free()
+        replace(mut self.data, []).free()
+        let Some(p) = program else { return }
+        lengthened(mut self.programs, [Program { from: self.code.len as u32, ..p }])
+        if self.code.len == 0 {
+            replace(mut self.code, move made).free()
+        } else {
+            lengthened(mut self.code, made)
+            made.free()
         }
-        let made = tree else { return }
-        self.programs[variant as usize % 8] = compile(move made, variant, floor)
+        self.slots[variant as usize % 8] = self.programs.len as u8
     }
 }
 
@@ -114,7 +184,7 @@ impl Machine {
         let variant = if wide { WIDE } else { 0 } |
             if captures && re.groups > 1 || re.references { CAPTURES } else { 0 }
         self.wide = wide
-        if re.programs[variant as usize].is_none() { re.build(variant, self.floor) }
+        if re.slots[variant as usize % 8] == 0 { re.build(variant, self.floor) }
         match self.first(re, variant as usize, text, at, sticky, stop) {
             Hit => Hit
             Miss => Miss
@@ -125,8 +195,10 @@ impl Machine {
     }
     @cold
     @noinline
-    fn refuse(mut self) -> Outcome {
-        self.stack = []
+    fn refuse(mut self) -> Outcome
+        needs Alloc
+    {
+        replace(mut self.stack, []).free()
         TooComplex
     }
     @inline
@@ -141,11 +213,14 @@ impl Machine {
     ) -> Ended
         needs Alloc
     {
-        if re.programs[variant % 8] is Some(program) {
-            if program.direct != None && !sticky { return self.direct(program, text, at) }
+        let place = re.place(variant)
+        if place < re.programs.len {
+            let program = re.programs[place]
+            let code = re.code(program)
+            if program.direct != None && !sticky { return self.direct(program, code, text, at) }
             let fuel = if re.spent && !re.unlimited { FUEL_AGAIN } else { FUEL }
             if self.arrange(program, at, sticky, fuel) {
-                return self.run(program, text, re.unlimited, stop)
+                return self.run(code, text, re.unlimited, stop)
             }
         }
         TooComplex
@@ -160,8 +235,8 @@ impl Machine {
         if from == UNSET as usize || end == UNSET as usize { return None }
         Some(if self.wide { (from / 2, end / 2) } else { (from, end) })
     }
-    fn direct(mut self, program: Program, text: [u8], at: usize) -> Ended {
-        let (code, x) = (program.code.as_slice(), program.operand as usize)
+    fn direct(mut self, program: Program, code: [u64], text: [u8], at: usize) -> Ended {
+        let x = program.operand as usize
         self.groups = 1
         if at > text.len || x > 0xffff_ffff { return Miss }
         if program.direct == Text {
@@ -205,13 +280,13 @@ impl Machine {
         self.stack.resize(size, 0)
         true
     }
-    fn run(mut self, program: Program, text: [u8], refill: bool, stop: fn() -> bool) -> Ended
+    fn run(mut self, code: [u64], text: [u8], refill: bool, stop: fn() -> bool) -> Ended
         needs Alloc
     {
         loop {
             let (pc, p, top) = (self.state.pc, self.state.p, self.state.top)
             if p > text.len { return TooComplex }
-            match go(program.code, pc, Here { text, p }, mut self.stack, top, mut self.state) {
+            match go(code, pc, Here { text, p }, mut self.stack, top, mut self.state) {
                 Found(e) => {
                     self.from = self.stack[0] as usize
                     self.end = e
@@ -251,12 +326,14 @@ impl Machine {
         re.spent = true
         let at = self.stack[0] as usize
         let guarded = (variant | GUARDED) as usize % 8
-        if re.programs[guarded].is_none() { re.build(variant | GUARDED, self.floor) }
+        if re.slots[guarded] == 0 { re.build(variant | GUARDED, self.floor) }
         var chosen = guarded
-        if re.programs[guarded] is Some(p) {
-            let bits = p.memos as usize * (text.len / (if self.wide { 2 } else { 1 }) + 1)
+        let place = re.place(guarded)
+        if place < re.programs.len {
+            let bits =
+                re.programs[place].memos as usize * (text.len / (if self.wide { 2 } else { 1 }) + 1)
             if bits / 64 < self.most {
-                self.state.memo = [0; bits / 64 + 1]
+                replace(mut self.state.memo, [0; bits / 64 + 1]).free()
             } else {
                 chosen = variant as usize % 8
             }
@@ -265,12 +342,15 @@ impl Machine {
             chosen = variant as usize % 8
         }
         var ended = Ended.TooComplex
-        if re.programs[chosen] is Some(program) {
+        let place = re.place(chosen)
+        if place < re.programs.len {
+            let program = re.programs[place]
+            let code = re.code(program)
             if self.arrange(program, at, sticky, PORTION) {
-                ended = self.run(program, text, true, stop)
+                ended = self.run(code, text, true, stop)
             }
         }
-        self.state.memo = []
+        replace(mut self.state.memo, []).free()
         match ended {
             Hit => Hit
             Miss => Miss
@@ -289,8 +369,8 @@ impl Machine {
     fn shrink(mut self)
         needs Alloc
     {
-        self.stack.truncate(STACK_KEPT)
-        self.stack.shrink_to_fit()
+        let kept = self.stack[..STACK_KEPT].to_vec()
+        replace(mut self.stack, move kept).free()
     }
 }
 

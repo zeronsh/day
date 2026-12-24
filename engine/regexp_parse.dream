@@ -1,7 +1,7 @@
 use here.here
 use unicode.{is_id_continue, is_id_start}
 use names.hash_bytes
-use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
+use regexp_set.{LIMIT, Set, ascending, count_up_to, has, is_ascending, joined}
 use regexp_unicode.{
     Strings, canonicalize, close_case, folded, inverted_folded, property, string_property
 }
@@ -148,7 +148,8 @@ struct Pending {
 struct Known {
     from: usize
     to: usize
-    set: Set
+    start: usize
+    end: usize
 }
 
 struct Class {
@@ -193,6 +194,7 @@ struct Parser {
     known_names: Vec<Named> = []
     pending: Vec<Pending> = []
     known: Vec<Known> = []
+    edges: Vec<u32> = []
 }
 
 @cold
@@ -1235,7 +1237,10 @@ impl Parser {
         let text = self.src[from..to]
         self.i += 1
         for known in self.known {
-            if self.src[known.from..known.to] == text { return (Set.from(known.set.view()), false) }
+            if self.src[known.from..known.to] == text {
+                let edges = self.edges[known.start..known.end]
+                if is_ascending(edges) { return (Set.from(edges), false) }
+            }
         }
         let (name, value) = if equals < to {
             (self.src[from..equals], Some(self.src[equals + 1..to]))
@@ -1243,7 +1248,9 @@ impl Parser {
             (text, None)
         }
         if property(name, value) is Some(set) {
-            self.known.push(Known { from, to, set: Set.from(set.view()) })
+            let start = self.edges.len
+            self.edges.extend(set.view())
+            self.known.push(Known { from, to, start, end: self.edges.len })
             return (move set, false)
         }
         var singles = Set.new()

@@ -7,7 +7,7 @@ use regexp_code.{
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
 }
-use regexp_set.{LIMIT, Set, ascending, joined}
+use regexp_set.{LIMIT, Set, is_ascending, joined}
 
 pub const WIDE: u8 = 1
 pub const CAPTURES: u8 = 2
@@ -186,7 +186,7 @@ struct Builder {
     run_label: u32 = 0
 }
 
-pub fn compile(move tree: Tree, variant: u8, floor: usize) -> Program?
+pub fn compile(move tree: Tree, variant: u8, floor: usize) -> (Program, Vec<u64>)?
     needs Alloc
 {
     let captures = variant & CAPTURES != 0
@@ -248,17 +248,6 @@ fn frequency(bits: Bits) -> u32 {
         bits.low[2].count_ones() +
         bits.low[3].count_ones() +
         if bits.edge & WIDE_BIT != 0 { 40 } else { 0 }
-}
-
-fn is_ascending(xs: [u32]) -> bool
-    ensures result == ascending(xs)
-{
-    for i in 1..xs.len
-        invariant forall a, b in 0..i: a < b && b < xs.len implies xs[a] < xs[b]
-    {
-        if xs[i - 1] >= xs[i] { return false }
-    }
-    true
 }
 
 fn lone_gap(edges: [u32]) -> u32 {
@@ -1733,7 +1722,7 @@ impl Builder {
         self.wide_op(Op.Next, 0, 0)
     }
     @cold
-    fn finish(move self, body: u32, direct: Direct, operand: u32) -> Program?
+    fn finish(move self, body: u32, direct: Direct, operand: u32) -> (Program, Vec<u64>)?
         needs Alloc
     {
         var self = move self
@@ -1755,9 +1744,9 @@ impl Builder {
             let shift = if f.field == A { 8u32 } else if f.field == LOW { 0 } else { 32 }
             self.code[f.word as usize] |= (target as u64) << shift
         }
-        self.code.shrink_to_fit()
-        Some(Program {
-            code: move self.code
+        let program = Program {
+            from: 0
+            len: self.code.len as u32
             body
             regs: self.regs
             groups: if self.captures { self.tree.groups } else { 1 }
@@ -1765,7 +1754,8 @@ impl Builder {
             direct
             operand: if direct == None { 0 } else { data + (operand & ~DATA) }
             last: self.labels[self.failing as usize] - 1
-        })
+        }
+        Some((program, move self.code))
     }
 }
 
