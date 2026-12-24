@@ -554,10 +554,9 @@ pub fn text_to_bigint(mut vm: Vm, s: Gc<Text>) -> Value?
 fn text_read(mut vm: Vm, t: Mark, s: Gc<Text>) -> Value?
     fails Thrown
 {
-    let text = match vm.chars(s)? {
-        Narrow(bytes) => trim(bytes)
-        Wide(units) => {
-            let rest = trim(units)
+    let text = match trim(vm.chars(s)?) {
+        Narrow(bytes) => bytes
+        Wide(rest) => {
             let copy = new_narrow(mut vm, rest.len)?
             for i in 0..rest.len {
                 if rest[i] >= 0x80 { return None }

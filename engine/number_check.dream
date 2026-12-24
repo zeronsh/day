@@ -1,3 +1,4 @@
+use chars.Chars.{Narrow, Wide}
 use number.{
     F64_ROOM, GROUPED_ROOM, whole_grouped, INT_ROOM, LONG_ROOM, TEXT_ROOM, WHOLE_ROOM,
     f64_exponential, f64_fixed, f64_grouped, f64_precision, f64_radix, whole_radix, f64_write,
@@ -254,8 +255,8 @@ fn read_back(x: f64) -> bool
 {
     var out = [0u8; F64_ROOM]
     let n = f64_write(mut out, x)
-    let (y, end) = parse_f64(out[..n])
-    let (z, stop) = parse_f64(widened(out[..n]))
+    let (y, end) = parse_f64(Narrow(out[..n]))
+    let (z, stop) = parse_f64(Wide(widened(out[..n])))
     if x != x { return out[..n] == b"NaN" }
     let expected = if x == 0.0 { 0.0 } else { x }
     end == n && stop == n && same(y, expected) && same(z, expected)
@@ -303,7 +304,7 @@ test "a read decimal is the nearest double"(digits: u64, power: i32) {
     let ten = power % 340
     if ten < 285 {
         let text: String = "{digits}e{ten}"
-        let (x, end) = parse_f64(text.bytes())
+        let (x, end) = parse_f64(Narrow(text.bytes()))
         expect end == text.len
         expect nearest(digits, ten, x)
         if x > 0.0 {
@@ -345,10 +346,10 @@ test "integers read back in every radix"(bits: u64) {
     let x = (bits >> 11) as f64
     for radix in 2..37u32 {
         let n = f64_radix(mut out, x, radix)
-        expect parse_int(out[..n], radix as i32) == x
-        expect parse_int(widened(out[..n]), radix as i32) == x
+        expect parse_int(Narrow(out[..n]), radix as i32) == x
+        expect parse_int(Wide(widened(out[..n])), radix as i32) == x
         let m = f64_radix(mut out, -x, radix)
-        expect parse_int(out[..m], radix as i32) == -x
+        expect parse_int(Narrow(out[..m]), radix as i32) == -x
         var whole = [0u8; WHOLE_ROOM]
         let from = whole_radix(mut whole, -(x as i64), radix)
         expect whole[from..] == out[..m]
@@ -361,12 +362,12 @@ test "seventeen digits are enough"(bits: u64) {
         var out = [0u8; TEXT_ROOM]
         for count in [17usize, 18, 19, 20, 40] {
             let n = f64_precision(mut out, x, count)
-            expect same(str_to_num(out[..n]), x)
+            expect same(str_to_num(Narrow(out[..n])), x)
             let m = f64_exponential(mut out, x, Some(count - 1))
-            expect same(str_to_num(out[..m]), x)
+            expect same(str_to_num(Narrow(out[..m])), x)
         }
         let n = f64_exponential(mut out, x, None)
-        expect same(str_to_num(out[..n]), x)
+        expect same(str_to_num(Narrow(out[..n])), x)
     }
 }
 
@@ -377,31 +378,33 @@ test "any bytes read without a fault"(bytes: [u8; 24], cut: u8) {
     for shown in [bytes, text] {
         let piece = shown[..cut as usize % 25]
         let wide = widened(piece)
-        let (x, end) = parse_f64(piece)
-        let (y, stop) = parse_f64(wide)
+        let (x, end) = parse_f64(Narrow(piece))
+        let (y, stop) = parse_f64(Wide(wide))
         expect end == stop && same(x, y)
-        expect same(str_to_num(piece), str_to_num(wide))
-        expect same(parse_float(piece), parse_float(wide))
-        for radix in 0..37 { expect same(parse_int(piece, radix), parse_int(wide, radix)) }
-        if end > 0 && end < piece.len { expect same(parse_f64(piece[..end]).0, x) }
+        expect same(str_to_num(Narrow(piece)), str_to_num(Wide(wide)))
+        expect same(parse_float(Narrow(piece)), parse_float(Wide(wide)))
+        for radix in 0..37 {
+            expect same(parse_int(Narrow(piece), radix), parse_int(Wide(wide), radix))
+        }
+        if end > 0 && end < piece.len { expect same(parse_f64(Narrow(piece[..end])).0, x) }
     }
 }
 
 test "texts become the numbers of JavaScript" {
     for (text, bits) in NUMBERS {
-        expect same(str_to_num(text), f64.from_bits(bits))
-        expect same(str_to_num(widened(text)), f64.from_bits(bits))
+        expect same(str_to_num(Narrow(text)), f64.from_bits(bits))
+        expect same(str_to_num(Wide(widened(text))), f64.from_bits(bits))
     }
     for (text, bits) in PREFIXES {
-        expect same(parse_float(text), f64.from_bits(bits))
-        expect same(parse_float(widened(text)), f64.from_bits(bits))
+        expect same(parse_float(Narrow(text)), f64.from_bits(bits))
+        expect same(parse_float(Wide(widened(text))), f64.from_bits(bits))
     }
     for (text, radix, bits) in WHOLES {
-        expect same(parse_int(text, radix), f64.from_bits(bits))
-        expect same(parse_int(widened(text), radix), f64.from_bits(bits))
+        expect same(parse_int(Narrow(text), radix), f64.from_bits(bits))
+        expect same(parse_int(Wide(widened(text)), radix), f64.from_bits(bits))
     }
-    expect str_to_num([0x2003u16, 0x37, 0xfeff, 0x2029]) == 7.0
-    expect str_to_num([0x180eu16, 0x37]) != 7.0
+    expect str_to_num(Wide([0x2003, 0x37, 0xfeff, 0x2029])) == 7.0
+    expect str_to_num(Wide([0x180e, 0x37])) != 7.0
 }
 
 test "numbers become the texts of JavaScript" {

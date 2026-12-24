@@ -3,8 +3,9 @@ use chars.Chars.{Narrow, Wide}
 use function.proto_for
 use layout
 use layout.{Gc, Link, Object, Thrown, Wrapper}
-use native.{Member, arg, made, method, native_new, real}
+use native.{Member, arg, called, made, method, native_new, real}
 use protos
+use quick
 use number.{
     LONG_ROOM, TEXT_ROOM, WHOLE_ROOM, GROUPED_ROOM, whole_grouped, f64_exponential, f64_fixed,
     f64_grouped, f64_precision, f64_radix, whole_radix
@@ -13,14 +14,14 @@ use number_read
 use numbers.number_text
 use string.{concat, text_of, text_of_bytes}
 use throw.{range_error, type_error}
-use value.{UNDEFINED, Value}
+use value.{FALSE, UNDEFINED, Value}
 use vm.Vm
 
 pub const NUMBER: [Member; 6] = [
-    method("toExponential", 1, to_exponential),
-    method("toFixed", 1, to_fixed),
+    method("toExponential", 1, digits_text, quick.NUMBER_EXPONENTIAL),
+    method("toFixed", 1, digits_text, quick.NUMBER_FIXED),
     method("toLocaleString", 0, to_locale_string),
-    method("toPrecision", 1, to_precision),
+    method("toPrecision", 1, digits_text, quick.NUMBER_PRECISION),
     method("toString", 1, number_to_string),
     method("valueOf", 0, number_value_of)
 ]
@@ -36,10 +37,10 @@ pub const NUMBER_CTOR: [Member; 14] = [
     real("NaN", f64.NAN),
     made("parseFloat", parse_float_function),
     made("parseInt", parse_int_function),
-    method("isFinite", 1, number_is_finite),
-    method("isInteger", 1, number_is_integer),
-    method("isNaN", 1, number_is_nan),
-    method("isSafeInteger", 1, number_is_safe_integer)
+    method("isFinite", 1, number_is, quick.NUMBER_IS_FINITE),
+    method("isInteger", 1, number_is, quick.NUMBER_IS_INTEGER),
+    method("isNaN", 1, number_is, quick.NUMBER_IS_NAN),
+    method("isSafeInteger", 1, number_is, quick.NUMBER_IS_SAFE)
 ]
 
 pub const BOOLEAN: [Member; 2] = [
@@ -79,7 +80,7 @@ pub fn parse_int_function(mut vm: Vm) -> Value
 @inline
 fn wrapped(this: Value, kind: u8) -> Value? { Some(this.of_kind<Wrapper>(kind)?.value) }
 
-@inline
+@noinline
 fn this_number(mut vm: Vm, this: Value) -> f64
     fails Thrown
 {
@@ -112,31 +113,14 @@ pub fn number_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     wrapper_new(mut vm, layout.NUMBER, v, this, protos.NUMBER)?
 }
 
-@inline
-fn is_integral(f: f64) -> bool { f - f == 0.0 && f.trunc() == f }
-
-fn number_is_finite(mut vm: Vm, this: Value, args: [Value]) -> Value
+fn number_is(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    Value.bool(arg(args, 0).as_number() is Some(f) && f - f == 0.0)
-}
-
-fn number_is_nan(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    Value.bool(arg(args, 0).as_number() is Some(f) && f != f)
-}
-
-fn number_is_integer(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    Value.bool(arg(args, 0).as_number() is Some(f) && is_integral(f))
-}
-
-fn number_is_safe_integer(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    Value.bool(arg(args, 0).as_number() is Some(f) && is_integral(f) && f.abs() <= SAFE_MOST)
+    let Some(f) = arg(args, 0).as_number() else { return FALSE }
+    let which = called(vm)
+    if which == quick.NUMBER_IS_NAN { return Value.bool(f != f) }
+    let most = if which == quick.NUMBER_IS_SAFE { SAFE_MOST } else { f64.MAX }
+    Value.bool(f.abs() <= most && (which == quick.NUMBER_IS_FINITE || f.trunc() == f))
 }
 
 pub fn global_is_finite(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -160,10 +144,7 @@ pub fn parse_float(mut vm: Vm, this: Value, args: [Value]) -> Value
     if v.is_int() { return v }
     if v.is_double() { return Value.number(v.to_double() + 0.0) }
     let s = vm.to_text(v)?
-    Value.number(match vm.chars(s)? {
-        Narrow(bytes) => number_read.parse_float(bytes)
-        Wide(units) => number_read.parse_float(units)
-    })
+    Value.number(number_read.parse_float(vm.chars(s)?))
 }
 
 pub fn parse_int(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -177,10 +158,7 @@ pub fn parse_int(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     let s = vm.to_text(v)?
     let radix = if args.len > 1 { vm.to_int32(args[1])? } else { 0 }
-    Value.number(match vm.chars(s)? {
-        Narrow(bytes) => number_read.parse_int(bytes, radix)
-        Wide(units) => number_read.parse_int(units, radix)
-    })
+    Value.number(number_read.parse_int(vm.chars(s)?, radix))
 }
 
 pub fn radix_arg(mut vm: Vm, v: Value) -> u32
@@ -237,43 +215,33 @@ fn digits_within(mut vm: Vm, digits: f64, low: usize, message: str) -> usize
     n
 }
 
-fn to_fixed(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let f = this_number(mut vm, this)?
-    let digits = vm.to_integer(arg(args, 0))?
-    let places =
-        digits_within(mut vm, digits, 0, "toFixed() digits argument must be between 0 and 100")?
-    var out = [0u8; TEXT_ROOM]
-    let n = f64_fixed(mut out, f, places)
-    text_of(mut vm, Narrow(out[..n]))?.value()
-}
+const DIGITS_WRONG: [str; 4] = [
+    "toFixed() digits argument must be between 0 and 100",
+    "toExponential() argument must be between 0 and 100",
+    "toPrecision() argument must be between 1 and 100",
+    ""
+]
 
-fn to_exponential(mut vm: Vm, this: Value, args: [Value]) -> Value
+fn digits_text(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
+    let which = called(vm) -% quick.NUMBER_FIXED
+    let (fixed, precision) = (which == 0, which == 2)
     let f = this_number(mut vm, this)?
-    let digits = vm.to_integer(arg(args, 0))?
-    if f - f != 0.0 { return number_text(mut vm, f)?.value() }
-    let places =
-        digits_within(mut vm, digits, 0, "toExponential() argument must be between 0 and 100")?
+    let given = arg(args, 0)
+    if precision && given.is_undefined() { return number_text(mut vm, f)?.value() }
+    let digits = vm.to_integer(given)?
+    if !fixed && f - f != 0.0 { return number_text(mut vm, f)?.value() }
+    let wrong = DIGITS_WRONG[(which % 4) as usize]
+    let count = digits_within(mut vm, digits, precision as usize, wrong)?
     var out = [0u8; TEXT_ROOM]
-    let n =
-        f64_exponential(mut out, f, if arg(args, 0).is_undefined() { None } else { Some(places) })
-    text_of(mut vm, Narrow(out[..n]))?.value()
-}
-
-fn to_precision(mut vm: Vm, this: Value, args: [Value]) -> Value
-    fails Thrown
-{
-    let f = this_number(mut vm, this)?
-    if arg(args, 0).is_undefined() { return number_text(mut vm, f)?.value() }
-    let digits = vm.to_integer(arg(args, 0))?
-    if f - f != 0.0 { return number_text(mut vm, f)?.value() }
-    let count =
-        digits_within(mut vm, digits, 1, "toPrecision() argument must be between 1 and 100")?
-    var out = [0u8; TEXT_ROOM]
-    let n = f64_precision(mut out, f, count)
+    let n = if fixed {
+        f64_fixed(mut out, f, count)
+    } else if precision {
+        f64_precision(mut out, f, max(count, 1))
+    } else {
+        f64_exponential(mut out, f, if given.is_undefined() { None } else { Some(count) })
+    }
     text_of(mut vm, Narrow(out[..n]))?.value()
 }
 

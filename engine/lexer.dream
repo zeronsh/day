@@ -1,5 +1,6 @@
 use names.{Name, SHORT, Text}
 use parser.{Parser, check_regex}
+use chars.Chars.Narrow
 use number_read.{decimal_to_f64, parse_f64, parse_radix}
 use std.simd.scan
 use chars.utf8_decode
@@ -927,7 +928,7 @@ impl Parser {
                     if c != b'_' && hex_value(c) as u32 >= radix { fail self.bad_token(start) }
                 }
                 self.without_separators(digits)
-                self.tok.num = parse_radix(self.buf, radix).0
+                self.tok.num = parse_radix(Narrow(self.buf), radix).0
                 return self.lex_number_end(text, start, d, true)?
             }
             if has(next, DIGIT) || next == b'_' {
@@ -942,7 +943,7 @@ impl Parser {
                     fail self.fault(i as u32, "Numeric separators are not allowed here")
                 }
                 if octal {
-                    self.tok.num = parse_radix(text[start..i], 8).0
+                    self.tok.num = parse_radix(Narrow(text[start..i]), 8).0
                     return self.lex_number_end(
                         text,
                         start,
@@ -1009,7 +1010,7 @@ impl Parser {
         ensures self.text.len == old(self).text.len
     {
         self.without_separators(digits)
-        parse_f64(self.buf).0
+        parse_f64(Narrow(self.buf)).0
     }
 
     @noinline
