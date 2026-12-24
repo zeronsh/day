@@ -4,6 +4,28 @@ use unit.{Constant, FIRST_INT}
 
 pub const NOBODY: u32 = 0xffff_ffff
 
+pub const IS_MARKED: u8 = 1
+pub const HOLDS_FLOATS: u8 = 2
+
+comptime fn traits_of(op: Op) -> u8 {
+    match op {
+        Mul => IS_MARKED | HOLDS_FLOATS
+        Mov | Inc | Add | Sub | AddL | AddR | SubL | SubR | MulL | MulR | GetElem | AddI | SubI |
+            BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength =>
+                IS_MARKED
+        ScaleK | Div | KSub | KDiv | AddK | SubK | MulK | DivK => HOLDS_FLOATS
+        _ => 0
+    }
+}
+
+comptime fn all_traits() -> [u8; 256] {
+    var out: [u8; 256] = [0; 256]
+    for i in 0..OPS.len { out[i] = traits_of(OPS[i]) }
+    out
+}
+
+pub const TRAITS: [u8; 256] = all_traits()
+
 struct Held {
     left: u32 = NOBODY
     right: u32 = NOBODY
@@ -358,16 +380,22 @@ fn marked(i: Ins, mark: u64) -> Ins
     Ins { bits }
 }
 
-pub fn fuse_pairs(mut code: [Ins])
+pub fn fuse_pairs(mut code: [Ins]) -> u32
     ensures forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
 {
-    var (given, turn) = (NOBODY, 0u32)
+    var (given, turn, own) = (NOBODY, 0u32, 0u32)
     var at = 0usize
     while at < code.len
         invariant forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
         invariant forall j in at..code.len: code[j].bits == old(code)[j].bits
     {
         let was = op_at(code, at)
+        if TRAITS[was as usize] & IS_MARKED == 0 {
+            given = code[at].a() as u32
+            if was == SetProp && given == 0 { own = own +% 1 }
+            at += 1 + SHAPES[was as usize].words as usize
+            continue
+        }
         let op = if was == Mov || was == Mul || was == Inc { fused_op(code, at, was) } else { was }
         let i = code[at]
         let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
@@ -376,4 +404,5 @@ pub fn fuse_pairs(mut code: [Ins])
         if was == GetProp { turn = turn +% 1 }
         at += 1 + SHAPES[op as usize].words as usize
     }
+    own
 }

@@ -15,7 +15,7 @@ use compile_stmt
 use raw.{here, place}
 use compile_module.Scan
 use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
-use peephole.{Arrivals, fuse_pairs, peephole}
+use peephole.{Arrivals, HOLDS_FLOATS, TRAITS, fuse_pairs, peephole}
 use pool.{Index, Pool, Run}
 use resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
 use unit.{
@@ -157,6 +157,7 @@ pub struct Gen {
     pub tested: Id = Id {}
     pub protected: u32 = 0
     last_op: u32 = 0
+    traits: u8 = 0
     pub last_bound: u32 = NONE
 }
 
@@ -251,6 +252,7 @@ impl Compiler {
         let at = self.g.code.len as u32
         if self.g.pos != self.g.line_pos { self.note_line(at) }
         self.g.last_op = at
+        self.g.traits |= TRAITS[op as usize]
         self.g.code.push(i)
         let words = SHAPES[op as usize].words
         if words != 0 {
@@ -805,6 +807,7 @@ impl Compiler {
         self.g.disposal = 0
         self.g.protected = 0
         self.g.last_op = 0
+        self.g.traits = 0
         self.g.last_bound = NONE
         self.g.fresh = NO_REG
         self.g.completion = NO_REG
@@ -866,9 +869,11 @@ impl Compiler {
             if self.refused is Some(_) { break }
             self.thread_jumps()
             if !self.resolve_jumps() { continue }
-            peephole(mut self.g.code, self.g.k, mut self.arrivals)
-            fuse_pairs(mut self.g.code)
-            self.finish(name)
+            if self.g.traits & HOLDS_FLOATS != 0 {
+                peephole(mut self.g.code, self.g.k, mut self.arrivals)
+            }
+            let own = fuse_pairs(mut self.g.code)
+            self.finish(name, own)
             break
         }
         self.leave_function()
@@ -910,7 +915,7 @@ impl Compiler {
         }
     }
 
-    fn finish(mut self, name: Name)
+    fn finish(mut self, name: Name, set: u32)
         needs Alloc
     {
         let f = self.r.fn_at(self.g.fn_id)
@@ -927,8 +932,6 @@ impl Compiler {
             let flags = self.g.upvals[last].flags
             self.g.upvals[last].flags = flags | UPVALUE_LAST
         }
-        var hint = field_count
-        for i in self.g.code { if i.bits % 0x100 == Op.SetProp as u64 && i.a() == 0 { hint += 1 } }
         let flags = self.flags_of(self.g.fn_id)
         let made = self.unit.functions[self.g.out as usize]
         self.unit.functions[self.g.out as usize] = Function {
@@ -936,7 +939,7 @@ impl Compiler {
             flags
             parameters
             length
-            inline_hint: min(hint, 255) as u8
+            inline_hint: min(field_count +% set, 255) as u8
             registers: self.g.high
             start: made.start
             end: made.end
