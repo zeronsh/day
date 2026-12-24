@@ -137,9 +137,7 @@ impl Vm {
         let held = o.extent().it()
         let special = is_index_special(o.kind()) &&
             (o.kind() != STRING_OBJECT || Gc<Text>.at(o.to<Wrapper>().value.bits).len != 0)
-        special ||
-            held.len != 0 ||
-            held.cap & SPARSE_CAP != 0
+        special || held.len != 0 || held.cap & SPARSE_CAP != 0
     }
     @inline
     pub fn adopt_header(self, o: Gc<Object>, s: Gc<Shape>) {
@@ -320,11 +318,17 @@ impl Vm {
         self.storage_grow(o, held, want)?
     }
 
-    pub fn trim_front(mut self, o: Gc<Object>, n: usize) -> bool {
-        if self.shape_of(o).slots != 0 || o.owns_elements() { return false }
-        let trimmed = o.trimmed(0)
-        o.set_front(trimmed, trimmed + n)
-        o.extent().now().len -= n as u32
+    pub fn trim_front(mut self, o: Gc<Object>, n: u32) -> bool {
+        let bf = o.it().bf as u64
+        if self.shape_of(o).slots != 0 || bf -% o.bits == OWN_ELEMENTS { return false }
+        let before = Slot { at: bf -% 16 }.get()
+        let trimmed = before.is_int() && before.to_int() > 0
+        let both = Slot { at: bf -% 8 }.get().bits -% n as u64 *% 0x1_0000_0001
+        let fresh = bf +% n as u64 *% 8
+        Slot { at: fresh -% 8 }.set(Value { bits: both })
+        let front = if trimmed { before.bits } else { Value.int(0).bits }
+        Slot { at: fresh -% 16 }.set(Value { bits: front +% n as u64 })
+        o.now().bf = fresh as usize
         true
     }
     pub fn open_front(mut self, o: Gc<Object>, n: usize) -> bool

@@ -44,13 +44,14 @@ pub fn op_array_pop() {
     if v.bits & m != 0 { jump! { op_call_native } }
     let o: Gc<Object> = Gc.at(v.bits)
     if o.to<u64>().it() & (KINDS | FIXED) != PLAIN { jump! { op_call_native } }
-    let n = o.extent().len
+    let held = o.extent()
+    let n = held.len
     if n == 0 { jump! { op_call_native } }
     let slot = o.element(n - 1)
     let last = slot.get()
     if last == EMPTY { jump! { op_call_native } }
     slot.set(EMPTY)
-    o.extent().now().len = n - 1
+    held.now().len = n - 1
     r.set(i.a(), last)
     let pc = pc.on(1)
     go! {}
@@ -59,7 +60,7 @@ pub fn op_array_pop() {
 @op
 pub fn op_is_array() {
     let v = r.above(i.b() as u64).get(5)
-    if i.c() == 0 { jump! { op_call_native } }
+    if i.bits >> 48 == 0 { jump! { op_call_native } }
     var yes = FALSE
     if v.bits & m == 0 {
         let kind = Gc<Object>.at(v.bits).kind()
