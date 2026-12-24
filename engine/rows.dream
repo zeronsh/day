@@ -41,6 +41,40 @@ pub fn copy_filled(mut to: [u64], from: [u64])
     }
 }
 
+pub fn gathered(mut to: [u64], from: [u64]) -> usize
+    requires to.len == from.len
+    ensures result <= from.len
+{
+    var (i, n) = (0usize, 0usize)
+    while i < from.len
+        invariant n <= i && i <= from.len && to.len == from.len
+        decreases from.len - i
+    {
+        if from.len - i >= STEP {
+            let (a, b): (Four, Four) = (Simd.load(from[i..]), Simd.load(from[i + 4..]))
+            let (c, d): (Four, Four) = (Simd.load(from[i + 8..]), Simd.load(from[i + 12..]))
+            a.store(mut to[n..])
+            b.store(mut to[n + 4..])
+            c.store(mut to[n + 8..])
+            d.store(mut to[n + 12..])
+            if !a.min(b).min(c.min(d)).lanes_eq(Simd.splat(EMPTY.bits)).any() {
+                i += STEP
+                n += STEP
+                continue
+            }
+        }
+        for _ in 0..min(STEP, from.len - i)
+            invariant n <= i && i <= from.len && to.len == from.len
+        {
+            if i >= from.len { break }
+            to[n] = from[i]
+            n += (from[i] != EMPTY.bits) as usize
+            i += 1
+        }
+    }
+    n
+}
+
 pub fn copy_turned(mut to: [u64], from: [u64])
     requires to.len == from.len
 {
@@ -155,6 +189,15 @@ test "rows are copied, turned and filled word by word"(from: [u8]) {
         expect there[i] == shown && back[n - 1 - i] == shown && own[i] == shown
         expect around[n - 1 - i] == words[i]
     }
+    var held = words.clone()
+    let n = gathered(mut held, words)
+    var at = 0usize
+    for x in words {
+        if x == EMPTY.bits { continue }
+        expect at < n && held[at] == x
+        at += 1
+    }
+    expect at == n
     fill(mut own, 5)
     expect own.iter().all(|x| x == 5)
 }

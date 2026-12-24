@@ -115,16 +115,27 @@ pub fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> 
     var at = out.extent().len
     vm.elements_reserve(out, at as usize + entries.len, true)?
     var skipped = false
-    for e in entries {
-        let key = Key { bits: e.key }
-        if key.is_none() { continue }
-        if key.is_symbol() != symbols {
-            skipped = true
-            continue
+    if !symbols && !is_global {
+        let to = Regs { at: out.element(0).at }
+        for e in entries {
+            let key = Key { bits: e.key }
+            to.put(at as u64, key.value())
+            let apart = key.is_symbol()
+            skipped = skipped || apart
+            at +%= (!apart && !key.is_none()) as u32
         }
-        if symbols && key.is_private() || is_global && is_unset(o, e) { continue }
-        out.element_put(at, key.value())
-        at += 1
+    } else {
+        for e in entries {
+            let key = Key { bits: e.key }
+            if key.is_none() { continue }
+            if key.is_symbol() != symbols {
+                skipped = true
+                continue
+            }
+            if symbols && key.is_private() || is_global && is_unset(o, e) { continue }
+            out.element_put(at, key.value())
+            at += 1
+        }
     }
     if at != 0 { out.extent().now().len = at }
     barrier_cell(mut vm, out.cell())
@@ -163,20 +174,30 @@ pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
 fn keys_only(mut vm: Vm, all: Gc<Object>, which: u8) -> Gc<Object>
     fails Thrown
 {
-    let out = vm.array_new(0)?
-    for i in 0..all.extent().len {
-        let key = key_in(all, i)
-        if key.is_symbol() == (which == SYMBOLS) { vm.array_push(out, key.value())? }
+    let n = all.extent().len
+    let out = vm.array_new(0, min(n, DENSE_MOST as u32))?
+    vm.elements_reserve(out, n as usize, true)?
+    let (from, to) = (Regs { at: all.element(0).at }, Regs { at: out.element(0).at })
+    var at = 0u32
+    for i in 0..n {
+        let key = Key { bits: from.pick(i as u64).bits }
+        to.put(at as u64, key.value())
+        at +%= (key.is_symbol() == (which == SYMBOLS)) as u32
     }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
     out
 }
 
-pub fn keys_shown(mut vm: Vm, list: Gc<Object>) -> Gc<Object>
+pub fn keys_shown(mut vm: Vm, list: Gc<Object>, scattered: bool) -> Gc<Object>
     fails Thrown
 {
+    let keys = Regs { at: list.element(0).at }
     for i in 0..list.extent().len {
-        let key = key_in(list, i)
-        if !key.is_index() { continue }
+        let key = Key { bits: keys.pick(i as u64).bits }
+        if !key.is_index() {
+            if scattered { continue } else { break }
+        }
         let text = vm.key_value(key)?
         list.element_put(i, text)
         barrier_cell(mut vm, list.cell())

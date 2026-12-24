@@ -10,6 +10,8 @@ use keys.{STRINGS, names_listed, names_noted, own_keys}
 use layout.{ARRAY, EXOTIC, Gc, Link, OBJECT, Object, PropEntry, SLOW_ELEMENTS, Thrown}
 use object.Desc
 use own.{Held, walk_of}
+use raw.words_of
+use rows.gathered
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN}
 use string.text_of_int
 use value.{EMPTY, Value}
@@ -80,16 +82,23 @@ fn plain_parts(mut vm: Vm, o: Gc<Object>, part: Part) -> Gc<Object>
         plain_pairs(mut vm, o, out)?
         return out
     }
-    for i in 0..n {
-        let v = o.element_get(i)
-        if v == EMPTY { continue }
-        let x = if part == Content { v } else { text_of_int(mut vm, i as i64)?.value() }
-        vm.array_push(out, x)?
+    var at = 0u32
+    if part == Content && n > 0 {
+        let held = words_of(o.values())
+        at = gathered(mut out.room_at<u64>(out.it().bf as u64, held.len), held) as u32
+    } else {
+        for i in 0..n {
+            if o.element_get(i) == EMPTY { continue }
+            vm.array_push(out, text_of_int(mut vm, i as i64)?.value())?
+        }
+        at = out.extent().len
     }
-    var at = out.extent().len
     for e in entries {
         if !is_named(e) { continue }
-        out.element_put(at, if part == Name { Value { bits: e.key } } else { o.slot_here(e.slot).get() })
+        out.element_put(
+            at,
+            if part == Name { Value { bits: e.key } } else { o.slot_here(e.slot).get() }
+        )
         at += 1
     }
     if at > 0 { out.extent().now().len = at }

@@ -1,3 +1,4 @@
+use atom.{Counted, NUMBERS, SMALL}
 use cache.{caches_drop_dead, instances_drop_dead}
 use embed.embed_mark
 use function.FunctionShapes
@@ -21,6 +22,11 @@ const CHUNK: u64 = 4096
 pub fn roots_mark(mut vm: Vm, first: bool) {
     if vm.heap.cycle.full {
         vm.atoms.wide = [Link.none(); 128]
+        if vm.atoms.counted {
+            vm.atoms.small = [Link.none(); SMALL]
+            vm.atoms.numbers = [Counted {}; NUMBERS]
+        }
+        vm.atoms.counted = false
         if first {
             vm.regexps.age()
             vm.writers = Writers {}

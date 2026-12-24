@@ -3,6 +3,7 @@ use builtin_object.{key_at, or_null, proto_given}
 use calls.{call, construct, is_constructor}
 use describe.{own_object, to_desc}
 use keys.{keys_shown, own_keys, prototype_of, put_prototype}
+use layout.PROXY
 use layout.{Gc, Object, Thrown}
 use native.{Member, arg, method, tag}
 use quick.PROTOTYPE_OF
@@ -128,7 +129,7 @@ fn keys(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let o = target_of(mut vm, args)?
     let list = own_keys(mut vm, o)?
-    keys_shown(mut vm, list)?.value()
+    keys_shown(mut vm, list, o.kind() == PROXY)?.value()
 }
 
 fn prevent_extensions(mut vm: Vm, this: Value, args: [Value]) -> Value

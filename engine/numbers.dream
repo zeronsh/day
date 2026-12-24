@@ -1,3 +1,4 @@
+use atom.{Counted, NUMBERS}
 use chars.Chars.Narrow
 use layout.{Gc, Text, Thrown}
 use number.{F64_ROOM, f64_write}
@@ -16,7 +17,14 @@ pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
 pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
     fails Thrown
 {
+    let bits = f.to_bits()
+    let at = (bits ^ bits >> 32 ^ bits >> 48) as usize % NUMBERS
+    let known = vm.atoms.numbers[at]
+    if known.bits == bits && known.text.get() is Some(s) { return s }
     var out = [0u8; F64_ROOM]
     let n = f64_write(mut out, f)
-    text_of(mut vm, Narrow(out[..n]))?
+    let s = text_of(mut vm, Narrow(out[..n]))?
+    vm.atoms.numbers[at] = Counted { bits, text: s.link() }
+    vm.atoms.counted = true
+    s
 }

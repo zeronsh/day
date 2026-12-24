@@ -1,4 +1,4 @@
-use atom.atom_chars
+use atom.{SMALL, atom_chars}
 use sizes.CLASS_LEAF
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
@@ -198,11 +198,17 @@ pub fn text_of_int(mut vm: Vm, value: i64) -> Gc<Text>
     let x = value as i32
     if value >= 0 && value < 10 { return vm.atoms.char(b'0' + value as u8) }
     if x as i64 == value && value != (value % 10) {
+        let small = value as u64 as usize
+        if small < SMALL && vm.atoms.small[small].get() is Some(s) { return s }
         let n = int_len(x)
         let s = new_narrow(mut vm, n as usize)?
         put_int_before(s.bits +% 16 +% n as u64, x)
         narrow_head(s, n)
         if x > 0 { s.now().idx = x as u32 }
+        if small < SMALL {
+            vm.atoms.small[small] = s.link()
+            vm.atoms.counted = true
+        }
         return s
     }
     var digits = [0u8; 20]
