@@ -4,12 +4,14 @@ use collection.{Found, drop_entry, entry_bytes, grow, hash_of, mask_of, slot_pla
 use frame.Regs
 use gc.barrier_at
 use layout.{
-    BIGINT, Cell, Collection, GC_BLACK, Gc, MAP, OBJECT, STRING, STR_HASHED, STR_LATIN1, STR_ROPE,
-    STR_SLICE, Text, WEAK_MAP, WEAK_SET
+    BIGINT, Cell, Collection, GC_BLACK, Gc, MAP, NativeFunction, OBJECT, STRING, STR_HASHED,
+    STR_LATIN1, STR_ROPE, STR_SLICE, Text, WEAK_MAP, WEAK_SET
 }
 use names.hash_halves
+use quick.{MAP_GET, MAP_HAS, MAP_SET, SET_ADD, SET_HAS}
 use space.{half_at, put_half, put_word, word_at}
 use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 use step.{go, jump, op, sync}
 use value.{FALSE, NOT_CELL, TAG_INT, TRUE, UNDEFINED, Value}
 use vm.Vm
@@ -21,9 +23,6 @@ const FRESH_TEXT: u64 = 1
 
 pub const GET: u8 = 0
 pub const HAS: u8 = 1
-const STORE: u8 = 2
-const STORE_PAIR: u8 = 3
-const DROP: u8 = 4
 
 @inline
 fn has_pairs(kind: u8) -> bool { kind == MAP || kind == WEAK_MAP }
@@ -34,11 +33,6 @@ fn is_weak(kind: u8) -> bool { kind == WEAK_MAP || kind == WEAK_SET }
 @inline
 fn is_kind(v: Value, m: u64, kind: u8) -> bool {
     v.bits & m == 0 && Gc<Cell>.at(v.bits).kind == kind
-}
-
-@inline
-fn is_text(key: Value) -> bool {
-    key.bits >> 48 == 0 && key.bits > UNDEFINED.bits && Gc<Cell>.at(key.bits).kind == STRING
 }
 
 @inline
@@ -65,27 +59,24 @@ fn short_hash(s: Gc<Text>) -> u32 {
     }
 }
 
-@inline
-fn short_same(a: Gc<Text>, b: Gc<Text>) -> bool {
-    let low = word_at(a.bits +% 16) ^ word_at(b.bits +% 16)
-    let shift = beyond(a)
-    if a.len <= 8 { return low << shift == 0 }
-    low | (word_at(a.bits +% 24) ^ word_at(b.bits +% 24)) << shift == 0
-}
-
-@inline
-fn word_of(key: Value, t: u64, m: u64) -> u64 {
-    if key.bits & m == 0 {
-        let s: Gc<Text> = Gc.at(key.bits)
-        if s.cell.kind == STRING {
-            if unlikely(s.cell.flags & STR_HASHED == 0) { return FRESH_TEXT }
-            return s.cell.shape as u64
+macro word_of(key: Tokens) -> Code {
+    let (t, m) = (Code.ident("t"), Code.ident("m"))
+    quote {
+        if $key.bits & $m == 0 {
+            let cell = Gc<Cell>.at($key.bits)
+            if cell.kind == STRING {
+                if likely(cell.flags & STR_HASHED != 0) { cell.shape as u64 } else { FRESH_TEXT }
+            } else if cell.kind == BIGINT {
+                NATIVE
+            } else {
+                $key.bits
+            }
+        } else if $key.bits & $t != 0 && $key.bits < $t {
+            NATIVE
+        } else {
+            $key.bits
         }
-        if s.cell.kind == BIGINT { return NATIVE }
-    } else if key.bits & t != 0 && key.bits < t {
-        return NATIVE
     }
-    key.bits
 }
 
 @op
@@ -100,33 +91,45 @@ fn op_text_hash() {
 
 @op
 @noinline
-fn op_text_known<const WHAT: u8>() {
+fn op_text_known() {
     let entry = k
-    let k = Regs { at: r.link(1).bits }
     let f = r.above(i.b() as u64 + 4)
-    let Some(there) = entry.get(0).string() else { jump! { op_call_native } }
-    let s: Gc<Text> = Gc.at(f.get(1).bits)
-    if there.cell.shape != s.cell.shape || there.len != s.len { jump! { op_call_native } }
-    if !is_short(there) || !is_short(s) || !short_same(there, s) { jump! { op_call_native } }
-    if WHAT == DROP {
+    let Some(there) = entry.get(0).string() else { jump! { op_text_other } }
+    let Some(s) = f.get(1).string() else { jump! { op_text_other } }
+    if there.cell.shape != s.cell.shape || there.len != s.len { jump! { op_text_other } }
+    if !is_short(there) || !is_short(s) { jump! { op_text_other } }
+    let shift = beyond(s)
+    let low = word_at(there.bits +% 16) ^ word_at(s.bits +% 16)
+    let same = if s.len <= 8 {
+        low << shift
+    } else {
+        low | (word_at(there.bits +% 24) ^ word_at(s.bits +% 24)) << shift
+    }
+    if same != 0 { jump! { op_text_other } }
+    let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
+    let quick = native.quick as u8
+    if quick == MAP_GET {
+        r.set(i.a(), entry.get(1))
+    } else if quick == MAP_HAS || quick == SET_HAS {
+        r.set(i.a(), TRUE)
+    } else if quick == MAP_SET {
+        jump! { op_entry_kept<true> }
+    } else if quick == SET_ADD {
+        jump! { op_entry_kept<false> }
+    } else {
         f.set(1, there.value())
+        let k = Regs { at: r.link(1).bits }
         jump! { op_call_quick }
     }
-    let pc = pc.on(1)
-    if WHAT == GET {
-        r.set(i.a(), entry.get(1))
-    } else if WHAT == HAS {
-        r.set(i.a(), TRUE)
-    } else {
-        let this = f.get(0)
-        if WHAT == STORE_PAIR { entry.set(1, f.get(2)) }
-        r.set(i.a(), this)
-        if unlikely(Gc<Cell>.at(this.bits).gc & GC_BLACK != 0) {
-            let (i, k) = (Ins { bits: this.bits }, entry)
-            jump! { op_entry_barrier }
-        }
-    }
+    let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
     go! {}
+}
+
+@op
+@noinline
+fn op_text_other() {
+    let k = Regs { at: r.link(1).bits }
+    jump! { op_call_native }
 }
 
 @op
@@ -155,7 +158,7 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
     let (this, key) = (f.get(0), f.get(1))
     if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_native } }
     if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_native } }
-    let word = if is_weak(KIND) { key.bits } else { word_of(key, t, m) }
+    let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
     if word == NATIVE { jump! { op_call_native } }
     let c: Gc<Collection> = Gc.at(this.bits)
@@ -173,9 +176,9 @@ pub fn op_find<const KIND: u8, const WHAT: u8>() {
                 let (pc, k) = (pc.on(1), Regs { at: r.link(1).bits })
                 go! {}
             }
-            if !is_weak(KIND) && is_text(key) {
+            if !is_weak(KIND) {
                 let k = Regs { at: entry }
-                jump! { op_text_known<WHAT> }
+                jump! { op_text_known }
             }
         }
         if slot == 0 {
@@ -236,7 +239,7 @@ pub fn op_store<const KIND: u8>() {
     let argc = if has_pairs(KIND) { 2 } else { 1 }
     if i.c() < argc || !is_kind(this, m, KIND) { jump! { op_call_native } }
     if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_native } }
-    let word = if is_weak(KIND) { key.bits } else { word_of(key, t, m) }
+    let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
     if word == NATIVE { jump! { op_call_native } }
     let c: Gc<Collection> = Gc.at(this.bits)
@@ -254,10 +257,9 @@ pub fn op_store<const KIND: u8>() {
                 if has_pairs(KIND) { jump! { op_entry_kept<true> } }
                 jump! { op_entry_kept<false> }
             }
-            if !is_weak(KIND) && is_text(key) {
+            if !is_weak(KIND) {
                 let k = Regs { at: entry }
-                if has_pairs(KIND) { jump! { op_text_known<STORE_PAIR> } }
-                jump! { op_text_known<STORE> }
+                jump! { op_text_known }
             }
         }
         if slot == 0 {
@@ -288,7 +290,7 @@ pub fn op_drop<const KIND: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
     if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_native } }
-    let word = word_of(key, t, m)
+    let word = word_of! { key }
     if word == FRESH_TEXT { jump! { op_text_hash } }
     if word == NATIVE { jump! { op_call_native } }
     let c: Gc<Collection> = Gc.at(this.bits)
@@ -305,9 +307,9 @@ pub fn op_drop<const KIND: u8>() {
                 let (k, t) = (Regs { at: entry }, at)
                 jump! { op_entry_gone<KIND> }
             }
-            if !is_weak(KIND) && is_text(key) {
+            if !is_weak(KIND) {
                 let k = Regs { at: entry }
-                jump! { op_text_known<DROP> }
+                jump! { op_text_known }
             }
         }
         if slot == 0 {

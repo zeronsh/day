@@ -1,4 +1,5 @@
-use std.cpu.unlikely
+use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 
 struct Two {
     hi: f64
@@ -16,6 +17,7 @@ const LN2_SHORT: f64 = 6.93147180369123816490e-01
 const LN2_REST: f64 = 1.9082149292705877e-10
 const ONE: Two = Two { hi: 1.0 }
 const WHOLE: f64 = 6755399441055744.0
+const NEAR_MOST: f64 = 4294967296.0
 const SMALL: f64 = 3.054936363499605e-151
 const GREAT: f64 = 3.273390607896142e+150
 const SMALL_CUBE: f64 = 1e-90
@@ -657,47 +659,66 @@ struct Turn {
     left: Two
 }
 
-@inline
-fn sine_at(t: Turn, sine: f64, cosine: f64) -> Two {
-    let (s, c) = (SINES[t.from % 64], SINES[(t.from +% 16) % 64])
-    let p = c.hi * t.left.hi
-    let exact = c.hi.mul_add(t.left.hi, -p)
-    let low = c.hi.mul_add(t.left.lo, c.lo.mul_add(t.left.hi, s.lo))
-    let y = settled(s.hi, p)
-    Two { hi: y.hi, lo: y.lo + (exact + c.hi.mul_add(sine, s.hi.mul_add(cosine, low))) }
+macro sine_of(from: Tokens) -> Code {
+    let (left, sine, cosine) = (Code.ident("left"), Code.ident("sine"), Code.ident("cosine"))
+    quote {
+        let (s, c) = (SINES[$from % 64], SINES[($from +% 16) % 64])
+        let p = c.hi * $left.hi
+        let exact = c.hi.mul_add($left.hi, -p)
+        let low = c.hi.mul_add($left.lo, c.lo.mul_add($left.hi, s.lo))
+        let y = s.hi + p
+        let more = exact + c.hi.mul_add($sine, s.hi.mul_add($cosine, low))
+        Two { hi: y, lo: p - (y - s.hi) + more }
+    }
 }
 
-@inline
-fn sine_rest(t: f64, z: f64) -> f64 {
-    let rest = z.mul_add(-0.00019840273746299071, 0.00833333332433189)
-    t * z * z.mul_add(rest, -0.16666666666666546)
+fn sine_at(from: usize, left: Two, sine: f64, cosine: f64) -> Two {
+    let y = sine_of! { from }
+    settled(y.hi, y.lo)
 }
 
-@inline
-fn cosine_rest(z: f64) -> f64 {
-    let rest = z.mul_add(2.4800591202524947e-05, -0.0013888888879887396)
-    z * (z * z).mul_add(rest, z.mul_add(0.041666666666666546, -0.5))
+macro sine_rest(z: Tokens) -> Code {
+    quote {
+        $z * $z.mul_add(
+            $z.mul_add(-0.00019840273746299071, 0.00833333332433189),
+            -0.16666666666666546
+        )
+    }
 }
 
-@inline
-fn turn_near(x: f64) -> Turn {
-    let shifted = x.mul_add(10.185916357881302, WHOLE)
-    let n = shifted - WHOLE
-    let a = (-n).mul_add(HALF_PI.hi / 16.0, x)
-    let p = n * (HALF_PI.lo / 16.0)
-    let e = n.mul_add(HALF_PI.lo / 16.0, -p)
-    let r = sum(a, -p)
-    Turn {
-        from: (shifted.to_bits() % 64) as usize
-        left: Two { hi: r.hi, lo: r.lo - e - n * (HALF_PI_REST / 16.0) }
+macro cosine_rest(z: Tokens) -> Code {
+    quote {
+        $z * ($z * $z).mul_add(
+            $z.mul_add(2.4800591202524947e-05, -0.0013888888879887396),
+            $z.mul_add(0.041666666666666546, -0.5)
+        )
+    }
+}
+
+macro turn_near(x: Tokens) -> Code {
+    quote {
+        let shifted = $x.mul_add(10.185916357881302, WHOLE)
+        let n = shifted - WHOLE
+        let a = (-n).mul_add(HALF_PI.hi / 16.0, $x)
+        let p = n * (HALF_PI.lo / 16.0)
+        let e = n.mul_add(HALF_PI.lo / 16.0, -p)
+        let hi = a - p
+        let back = hi - a
+        let low = (a - (hi - back)) + (-p - back)
+        Turn {
+            from: (shifted.to_bits() % 64) as usize
+            left: Two { hi, lo: low - e - n * (HALF_PI_REST / 16.0) }
+        }
     }
 }
 
 @cold
 @noinline
 fn turn_far(x: f64) -> Turn {
+    if x - x != 0.0 { return Turn { from: 0, left: Two { hi: f64.NAN, lo: f64.NAN } } }
     let (r, q) = quarter_far(x.abs())
-    let t = turn_near(r.hi)
+    let near = r.hi
+    let t = turn_near! { near }
     let from = (q *% 16 +% t.from as u64) % 64
     let left = settled(t.left.hi, t.left.lo + r.lo)
     if x < 0.0 {
@@ -706,9 +727,6 @@ fn turn_far(x: f64) -> Turn {
         Turn { from: from as usize, left }
     }
 }
-
-@inline
-fn turn_of(x: f64) -> Turn { if x.abs() < 4294967296.0 { turn_near(x) } else { turn_far(x) } }
 
 @inline
 fn window(i: usize) -> u64 { if i < 2 || i > 21 { 0 } else { TWO_OVER_PI[i - 2] } }
@@ -743,13 +761,15 @@ fn quarter_far(x: f64) -> (Two, u64)
     (settled(r.hi, r.lo).scaled(unit), (top / 0x4000_0000_0000_0000 + negative as u64) % 4)
 }
 
-@inline
+@noinline
 fn turn(x: f64, more: usize) -> f64 {
-    if unlikely(!(x.abs() < f64.INFINITY)) { return f64.NAN }
-    let t = turn_of(x)
-    let z = t.left.hi * t.left.hi
-    let ahead = Turn { from: t.from +% more, left: t.left }
-    sine_at(ahead, sine_rest(t.left.hi, z), cosine_rest(z)).one()
+    let t = if likely(x.abs() < NEAR_MOST) { turn_near! { x } } else { turn_far(x) }
+    let left = t.left
+    let z = left.hi * left.hi
+    let (sine, cosine) = (left.hi * sine_rest! { z }, cosine_rest! { z })
+    let from = t.from +% more
+    let y = sine_of! { from }
+    y.hi + y.lo
 }
 
 pub fn sin(x: f64) -> f64 { if x.abs() < 1e-8 { x } else { turn(x, 0) } }
@@ -758,13 +778,12 @@ pub fn cos(x: f64) -> f64 { turn(x, 16) }
 
 pub fn tan(x: f64) -> f64 {
     if x.abs() < 1e-9 { return x }
-    if !(x.abs() < f64.INFINITY) { return f64.NAN }
-    let t = turn_of(x)
-    let z = t.left.hi * t.left.hi
-    let (sine, cosine) = (sine_rest(t.left.hi, z), cosine_rest(z))
-    let s = sine_at(t, sine, cosine)
-    let c = sine_at(Turn { from: t.from +% 16, left: t.left }, sine, cosine)
-    settled(s.hi, s.lo).over(settled(c.hi, c.lo)).one()
+    let t = if x.abs() < NEAR_MOST { turn_near! { x } } else { turn_far(x) }
+    let left = t.left
+    let z = left.hi * left.hi
+    let (sine, cosine) = (left.hi * sine_rest! { z }, cosine_rest! { z })
+    let s = sine_at(t.from, left, sine, cosine)
+    s.over(sine_at(t.from +% 16, left, sine, cosine)).one()
 }
 
 fn bent(q: f64, q_low: f64, turns: f64, sign: f64) -> f64 {
