@@ -685,49 +685,25 @@ fn op_span_near<const K: usize>(
     } else {
         holds! { c, operand, first }
     }
-    var few = 0usize
-    if starts {
-        let next = Here { text, p: min(h.p + 1, text.len) }
-        let second = letter! { 1, next }
-        let goes = if K == UNIT {
-            second != operand as u32 && second != PAST
-        } else {
-            holds! { c, operand, second }
+    if !starts && low_half(c[pc]) > 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
+    if h.p < text.len {
+        within(text, h.p)
+        if ahead<u8, 16>(text, h.p) is Some(v) {
+            let hits = hits_of! { K, v, c, operand }
+            let stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            let left = text.len - h.p
+            if stops != 0 || left <= NEAR {
+                let n = min(stops.trailing_zeros() as usize, left)
+                if n <= high_half(c[pc]) {
+                    if n < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
+                    let e = h.p + n
+                    if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+                        k[s.base] = k[s.base] >> 32 << 32 | e as u64
+                    }
+                    go! { c, pc + 1, Here { text, p: e }, mut k, top, mut s }
+                }
+            }
         }
-        few = if goes { 2 } else { 1 }
-    }
-    if few < 2 && few <= high_half(c[pc]) {
-        if few < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
-        let there = Here { text, p: min(h.p + few, text.len) }
-        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-            k[s.base] = k[s.base] >> 32 << 32 | there.p as u64
-        }
-        go! { c, pc + 1, there, mut k, top, mut s }
-    }
-    var p = h.p
-    var stops = 0u32
-    while p < text.len
-        invariant h.p <= p && p <= text.len
-        decreases text.len - p
-    {
-        let v = lanes_at! { text, p }
-        let hits = hits_of! { K, v, c, operand }
-        stops = if K == UNIT { hits } else { hits ^ 0xffff }
-        if stops != 0 { break }
-        if text.len - p <= NEAR {
-            p = text.len
-            break
-        }
-        p += NEAR
-        if p - h.p >= LONG_SPAN { become op_span<1>(i, c, pc, h, mut k, top, mut s) }
-    }
-    let e = p + min(stops.trailing_zeros() as usize, text.len - p)
-    if e - h.p <= min(high_half(c[pc]), LONG_SPAN) {
-        if e - h.p < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
-        if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-            k[s.base] = k[s.base] >> 32 << 32 | e as u64
-        }
-        go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s }
     }
     become op_span<1>(i, c, pc, h, mut k, top, mut s)
 }
@@ -758,40 +734,31 @@ fn op_push_near<const K: usize>(
             if least != 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
             go! { c, pc + 2, h, mut k, top, mut s }
         }
-        var p = h.p
-        var v: Simd<u8, 16> = Simd.splat(0u8)
-        var stops = 0u32
-        loop
-            invariant h.p <= p && p < text.len
-            decreases text.len - p
-        {
-            v = lanes_at! { text, p }
+        within(text, h.p)
+        if ahead<u8, 16>(text, h.p) is Some(v) {
+            let left = min(text.len - h.p, NEAR) as u32
             let hits = hits_of! { K, v, c, operand }
-            stops = if K == UNIT { hits } else { hits ^ 0xffff }
-            if stops != 0 || text.len - p <= NEAR { break }
-            p += NEAR
-            if p - h.p >= LONG_SPAN { become op_push<1>(i, c, pc, h, mut k, top, mut s) }
-        }
-        let left = min(text.len - p, NEAR) as u32
-        stops |= 1 << left
-        let upto = stops ^ (stops -% 1)
-        let past = if p == h.p { least as u32 } else { 0 }
-        let follow = high_half(c[pc + 1])
-        let ends = (c[follow + 4] / END_BIT % 2) as u32
-        let fitting = members_of(v, c, follow) & ((1 << left) - 1) | ends << left
-        let kept = (fitting & upto) >> past << past
-        if p - h.p < LONG_SPAN && (kept != 0 || p == h.p) {
-            if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-                k[s.base] = k[s.base] >> 32 << 32 | (p + stops.trailing_zeros() as usize) as u64
+            let stops = if K == UNIT { hits } else { hits ^ 0xffff }
+            let follow = high_half(c[pc + 1])
+            let ends = (c[follow + 4] / END_BIT % 2) as u32
+            let bound = stops | 1 << left
+            if stops != 0 || h.p + NEAR >= text.len {
+                let upto = bound ^ (bound -% 1)
+                let fitting = members_of(v, c, follow) & ((1 << left) - 1) | ends << left
+                let kept = (fitting & upto) >> least as u32 << least as u32
+                if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
+                    k[s.base] =
+                        k[s.base] >> 32 << 32 | (h.p + bound.trailing_zeros() as usize) as u64
+                }
+                if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
+                let e = h.p + min(31 -% kept.leading_zeros(), 16) as usize
+                let there = Here { text, p: min(e, text.len) }
+                let low = h.p + least
+                if there.p == low { go! { c, pc + 2, there, mut k, top, mut s } }
+                k[top] = low as u64
+                k[top + 1] = frame(there.p, pc + 1)
+                go! { c, pc + 2, there, mut k, top + 2, mut s }
             }
-            if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
-            let e = p + min(31 -% kept.leading_zeros(), 16) as usize
-            let there = Here { text: h.text, p: min(e, h.text.len) }
-            let low = h.p + least
-            if there.p == low { go! { c, pc + 2, there, mut k, top, mut s } }
-            k[top] = low as u64
-            k[top + 1] = frame(there.p, pc + 1)
-            go! { c, pc + 2, there, mut k, top + 2, mut s }
         }
     }
     become op_push<1>(i, c, pc, h, mut k, top, mut s)
