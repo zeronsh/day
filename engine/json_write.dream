@@ -11,6 +11,7 @@ use layout.{
     ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, RAW_JSON,
     SPARSE_CAP, STRING, STRING_OBJECT, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown, Wrapper
 }
+use raw.place as place_in
 use near.{drop_at, load_at, look, peek, put_at, room_at}
 use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
 use property.{get_index, known_slot}
@@ -440,11 +441,6 @@ fn run(mut vm: Vm, mut w: Writer)
         let items = Regs { at: o.it().bf as u64 }
         let (near, held) = (Regs { at: o.bits +% 16 }, o.cell.aux as u64)
         var drift = 0u64
-        let straight = kind == LISTED && w.list.is_none()
-        let row = if straight { vm.shape_of(o).entries() } else { [] }
-        let list = if straight { plan.cell().to<Object>() } else { o }
-        let names = Regs { at: list.it().bf as u64 }
-        let before = if o.is_dense() { o.extent().len as u64 } else { 0 }
         loop {
             if i >= n {
                 at = closed(mut vm, mut w, at, kind)?
@@ -467,22 +463,11 @@ fn run(mut vm: Vm, mut w: Writer)
             } else if kind == DENSE {
                 v = items.pick(i)
             } else {
-                var place = (i -% before +% drift) as usize
-                while place < row.len && row[place].key == 0
-                    decreases row.len - place
-                {
-                    place += 1
-                    drift = drift +% 1
+                if w.list.is_none() && !w.pretty {
+                    (at, i) = entries_run(mut vm, mut w, at, o, plan.cell().to(), i, n)?
+                    if i >= n || at > w.limit { continue }
                 }
-                if place < row.len && row[place].key == names.pick(i).bits {
-                    let e = row[place]
-                    let slot = e.slot as u64
-                    if e.attrs & ACCESSOR == 0 {
-                        v = if slot < held { near.pick(slot) } else { o.slot_here(e.slot).get() }
-                    }
-                } else {
-                    v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
-                }
+                v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
             }
             i += 1
             var to = at
@@ -529,6 +514,60 @@ fn run(mut vm: Vm, mut w: Writer)
         }
     }
     w.at = at
+}
+
+@noinline
+fn entries_run(
+    mut vm: Vm,
+    mut w: Writer,
+    from: u64,
+    o: Gc<Object>,
+    names: Gc<Object>,
+    start: u64,
+    n: u64
+) -> (u64, u64)
+    fails Thrown
+{
+    let s = vm.shape_of(o)
+    let (row, keys) = (s.entries(), Regs { at: names.it().bf as u64 })
+    var (at, i, place) = (from, start, start as usize)
+    while i < n && at <= w.limit {
+        let key = Key { bits: keys.pick(i).bits }
+        while place < row.len && row[place].key == 0
+            decreases row.len - place
+        {
+            place += 1
+        }
+        if place >= row.len || row[place].key != key.bits {
+            if key.is_index() { break }
+            let Some(e) = vm.shape_lookup(s, key)?.get() else { break }
+            place = ((e.bits -% place_in(row)) / 16) as usize
+            if place >= row.len { break }
+        }
+        let e = row[place]
+        if e.attrs & ACCESSOR != 0 { break }
+        let v = o.slot_here(e.slot).get()
+        if v != UNDEFINED {
+            let to = key_name(at, key)
+            if to == 0 || to > w.limit { break }
+            let end = if v.is_int() {
+                let end = to +% i32_write(mut room_at<u8>(to, INT_ROOM), v.to_int()) as u64
+                put_at<u8>(end, 44)
+                end +% 1
+            } else if v.cell() is Some(c) && is_text(c) {
+                let s: Gc<Text> = c.to()
+                let (at, close) = (to, 44u8)
+                short_quote! { s }
+            } else {
+                0
+            }
+            if end == 0 { break }
+            at = end
+        }
+        place += 1
+        i += 1
+    }
+    (at, i)
 }
 
 @inline
