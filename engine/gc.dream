@@ -506,7 +506,9 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
 {
     if size > SMALL_MOST { return large_of(mut vm, size, zeroed)? }
     let units = max(units_for(size), 1)
-    cell_in(mut vm, if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) })?
+    let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
+    if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
+    cell_in(mut vm, class)?
 }
 
 fn cell_in(mut vm: Vm, class: usize) -> u64

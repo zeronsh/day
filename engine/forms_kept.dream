@@ -1,0 +1,49 @@
+@trusted
+
+use chars.Chars
+use layout.Gc
+use platform.{pages_map, pages_unmap}
+use std.alloc.Fixed
+use std.intrinsics.{int_to_ptr}
+use unicode_norm.{Form, Forms}
+
+const ROOM: usize = 0x40000
+const USED: usize = 0x1000
+
+fn forms_at(at: usize) -> Gc<Forms> { Gc.at(at as u64) }
+
+pub struct KeptForms { at: usize = 0 }
+
+impl KeptForms {
+    @noinline
+    fn ready(mut self, compatible: bool) -> bool {
+        if self.at == 0 {
+            let at = pages_map(ROOM * 2)
+            if at == 0 { return false }
+            int_to_ptr<Forms>(at).store(Forms {})
+            self.at = at
+        }
+        let half = self.at + if compatible { ROOM } else { USED }
+        if forms_at(self.at).now().is_ready(compatible) { return true }
+        provide Alloc = Fixed { buffer: mut int_to_ptr<[u8; ROOM - USED]>(half).place() }
+        forms_at(self.at).now().prepare(compatible)
+        true
+    }
+    pub fn normalize(mut self, text: Chars, form: Form) -> Vec<u16>?
+        needs Alloc
+    {
+        if !self.ready(form.is_compatible()) { return None }
+        forms_at(self.at).now().normalize(text, form)
+    }
+    pub fn compare(mut self, a: Chars, b: Chars) -> i32
+        needs Alloc
+    {
+        if !self.ready(false) { return a.compare(b) }
+        forms_at(self.at).now().compare(a, b)
+    }
+    pub fn close(mut self) {
+        if self.at == 0 { return }
+        pages_unmap(self.at, ROOM * 2)
+        self.at = 0
+    }
+}

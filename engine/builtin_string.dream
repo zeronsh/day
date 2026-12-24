@@ -1,7 +1,7 @@
 use builder.Builder
 use callback.{Callback, callback_open}
 use calls.{call, construct}
-use chars.{Chars, widen}
+use chars.{Chars, Spots, widen}
 use chars.Chars.{Narrow, Wide}
 use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
@@ -14,14 +14,15 @@ use shape.HIDDEN
 use std.alloc.Arena
 use std.cpu.likely
 use string.{
-    TEXT_MOST, char_text, code_point_text, concat, new_narrow, new_wide, slice, text_of, too_long
+    TEXT_MOST, char_text, code_point_text, concat, new_narrow, new_wide, piece, slice, text_of,
+    too_long
 }
 use throw.{range_error, type_error}
 use unicode.{
     is_space, is_well_formed, make_well_formed, narrow_case, narrow_same, narrow_upper_wide,
     next_lone, wide_case
 }
-use unicode_norm.{Form, Forms}
+use unicode_norm.{Form, surely_normal}
 use value.{UNDEFINED, Value}
 use vm.Vm
 
@@ -380,15 +381,18 @@ fn string_locale_compare(mut vm: Vm, this: Value, args: [Value]) -> Value
     if s == other { return Value.int(0) }
     let a = vm.chars(s)?
     let b = vm.chars(other)?
-    let order = if a is Narrow(_) && b is Narrow(_) { a.compare(b) } else { canonical_order(a, b) }
+    let order = if a is Narrow(_) && b is Narrow(_) {
+        a.compare(b)
+    } else {
+        canonical_order(mut vm, a, b)
+    }
     Value.int((order > 0) as i32 - (order < 0) as i32)
 }
 
 @noinline
-fn canonical_order(a: Chars, b: Chars) -> i32 {
+fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32 {
     provide Alloc = Arena.sparse()
-    var forms = Forms {}
-    forms.compare(a, b)
+    vm.forms.compare(a, b)
 }
 
 const NAMES: [str; 4] = ["NFC", "NFD", "NFKC", "NFKD"]
@@ -414,10 +418,10 @@ fn string_normalize(mut vm: Vm, this: Value, args: [Value]) -> Value
 fn normalized(mut vm: Vm, s: Gc<Text>, form: Form) -> Gc<Text>
     fails Thrown
 {
-    provide Alloc = Arena.sparse()
-    var forms = Forms {}
     let text = vm.chars(s)?
-    let Some(units) = forms.normalize(text, form) else { return s }
+    if surely_normal(text, form) == text.len() { return s }
+    provide Alloc = Arena.sparse()
+    let Some(units) = vm.forms.normalize(text, form) else { return s }
     text_of(mut vm, Wide(units))?
 }
 
@@ -801,6 +805,9 @@ fn string_split(mut vm: Vm, this: Value, args: [Value]) -> Value
     if wanted.len() == 0 {
         return split_units(mut vm, text, min(text.len(), limit as usize))?.value()
     }
+    if wanted.len() == 1 {
+        return split_spots(mut vm, s, text, wanted.at(0), limit as usize)?.value()
+    }
     let a = vm.array_new(0)?
     var done = 0usize
     for _ in 0..limit
@@ -808,12 +815,28 @@ fn string_split(mut vm: Vm, this: Value, args: [Value]) -> Value
     {
         let next = text.find(wanted, done)
         let end = next else { text.len() }
-        let part = slice(mut vm, s, done, end)?
+        let part = piece(mut vm, s, text, done, end)?
         vm.array_push(a, part.value())?
         if next is None { break }
         done = end + wanted.len()
     }
     a.value()
+}
+
+fn split_spots(mut vm: Vm, s: Gc<Text>, text: Chars, unit: u16, limit: usize) -> Gc<Object>
+    fails Thrown
+{
+    let n = min(Spots.of(text, unit).count() +| 1, limit)
+    let a = vm.array_new(0, n as u32)?
+    var spots = Spots.of(text, unit)
+    var done = 0usize
+    for _ in 0..n {
+        let end = spots.one() else { text.len() }
+        let part = piece(mut vm, s, text, done, end)?
+        vm.array_push(a, part.value())?
+        done = end +| 1
+    }
+    a
 }
 
 fn turned(mut vm: Vm, this: Value, up: bool) -> Value

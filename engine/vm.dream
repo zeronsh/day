@@ -14,6 +14,7 @@ use protos.Protos
 use set_with.Sets
 use shape.Shapes
 use species.Arrays
+use forms_kept.KeptForms
 use frame.Pc
 use heap.{Heap, heap_new}
 use jobs.Jobs
@@ -62,6 +63,7 @@ pub struct Vm {
     pub callee: Link<NativeFunction> = Link.none()
     pub lexicals: Link<Object> = Link.none()
     pub eval_denied: bool = false
+    pub forms: KeptForms = KeptForms {}
     pub numbers: Shared = Shared {}
     pub random: Random = Random { first: 0, second: 0 }
     pub jobs: Jobs = Jobs {}
@@ -99,6 +101,7 @@ pub fn vm_new() -> Vm? {
 impl Vm {
     pub fn close(mut self) {
         finals_release(mut self)
+        self.forms.close()
         self.atoms.free()
         self.shapes.free()
         self.jobs.free()

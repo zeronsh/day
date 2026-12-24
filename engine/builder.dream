@@ -6,6 +6,7 @@ use string.{TEXT_MOST, new_narrow, new_wide, text_of, too_long}
 use vm.Vm
 
 const SMALL: usize = 128
+const SPARE: usize = 15
 
 pub struct Builder {
     small: [u8; SMALL] = [0; SMALL]
@@ -20,8 +21,8 @@ impl Builder {
     pub fn with_room(mut vm: Vm, room: usize, wide: bool = false) -> Builder
         fails Thrown
     {
-        var b = Builder {}
-        if room > SMALL || wide { b.grow(mut vm, room, wide)? }
+        var b = Builder { room: 0 }
+        if room > 0 { b.grow(mut vm, room, wide)? }
         b
     }
     fn said(self) -> Chars from self {
@@ -127,7 +128,7 @@ impl Builder {
     {
         if self.held.get() is Some(s) &&
             self.len > 1 &&
-            self.room - min(self.len, self.room) <= self.room / 4
+            self.room - self.len <= max(self.room / 4, SPARE)
         {
             s.now().len = self.len as u32
             return s

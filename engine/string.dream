@@ -7,8 +7,7 @@ use gc.{alloc, alloc_leaf, barrier, keep_alive}
 use frame.Regs
 use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
-    Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text,
-    Thrown
+    Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown
 }
 use space.put_word
 use std.cpu.{likely, unlikely}
@@ -373,6 +372,26 @@ fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
     s.to<Text>()
 }
 
+pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc<Text>
+    fails Thrown
+{
+    if to <= from || to > text.len() { return vm.empty() }
+    let n = to - from
+    if n < SLICE_LEAST {
+        if n == 1 { return char_text(mut vm, text.at(from))? }
+        let Narrow(bytes) = text else { return new_text(mut vm, text.sub(from, to))? }
+        let made = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
+        narrow_head(made, n as u32)
+        if n <= 16 && bytes.len - from >= 16 {
+            made.narrow_room(0, 16).write(0, bytes.read<Simd<u8, 16>>(from))
+        } else {
+            made.narrow_room(0, n).copy_from(bytes[from..to])
+        }
+        return made
+    }
+    slice(mut vm, s, from, to)?
+}
+
 pub fn slice(mut vm: Vm, s: Gc<Text>, from: usize, to: usize) -> Gc<Text>
     fails Thrown
 {
@@ -381,7 +400,7 @@ pub fn slice(mut vm: Vm, s: Gc<Text>, from: usize, to: usize) -> Gc<Text>
     if n == s.len as usize { return s }
     let text = vm.chars(s)?
     if to > text.len() { return s }
-    if n < SLICE_LEAST { return text_of(mut vm, text.sub(from, to))? }
+    if n < SLICE_LEAST { return piece(mut vm, s, text, from, to)? }
     if s.is_slice() {
         let inner = s.to<Slice>()
         return new_slice(mut vm, inner.parent, inner.start as usize + from, n)?

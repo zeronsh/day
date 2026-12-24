@@ -280,6 +280,71 @@ fn reach(bytes: [u8], from: usize, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> us
     min(i + short_mask(bytes[i..], test).trailing_zeros() as usize, bytes.len)
 }
 
+const EVEN: u32 = 0x5555_5555
+
+pub struct Spots {
+    hay: [u8]
+    all: Simd<u8, 32>
+    wide: bool
+    bits: u32 = 0
+    base: usize = 0
+    next: usize = 0
+    invariant next <= hay.len
+}
+
+impl Spots {
+    pub fn of(text: Chars, unit: u16) -> Spots from text {
+        match text {
+            Narrow(s) => Spots {
+                hay: s,
+                all: Simd.splat(unit as u8),
+                wide: false,
+                next: if unit > 0xff { s.len } else { 0 }
+            }
+            Wide(s) => {
+                let all: Simd<u16, 16> = Simd.splat(unit)
+                Spots { hay: s.as_bytes(), all: all.view_as(), wide: true }
+            }
+        }
+    }
+    @inline
+    pub fn one(mut self) -> usize? {
+        if self.bits == 0 && !self.fill() { return None }
+        let i = self.base +| self.bits.trailing_zeros() as usize
+        self.bits &= self.bits -% 1
+        Some(if self.wide { i / 2 } else { i })
+    }
+    pub fn count(mut self) -> usize {
+        var n = 0usize
+        while self.fill() { n +|= self.bits.count_ones() as usize }
+        n
+    }
+    @noinline
+    fn fill(mut self) -> bool {
+        while self.next < self.hay.len
+            decreases self.hay.len - self.next
+        {
+            let rest = self.hay[self.next..]
+            let bits = if self.wide {
+                bits_of<2>(rest, self.all) & EVEN
+            } else {
+                bits_of<1>(rest, self.all)
+            }
+            self.base = self.next
+            self.next += min(rest.len, 32)
+            self.bits = bits
+            if bits != 0 { return true }
+        }
+        false
+    }
+}
+
+@inline
+fn bits_of<const UNIT: usize>(bytes: [u8], all: Simd<u8, 32>) -> u32 {
+    if bytes.len >= 32 { return lanes_are<UNIT>(Simd.load(bytes), all).mask() }
+    short_mask(bytes, |v| lanes_are<UNIT>(v, all))
+}
+
 @noinline
 fn seek_one<const UNIT: usize>(hay: [u8], all: Simd<u8, 32>, from: usize) -> usize?
     requires UNIT == 1 || UNIT == 2
