@@ -32,12 +32,16 @@ pub fn copy_filled(mut to: [u64], from: [u64])
         filled(Simd.load(from[i + 12..])).store(mut to[i + 12..])
         i += STEP
     }
-    while from.len - i >= 4
+    while from.len - i > 4
         invariant i <= from.len && to.len == from.len
         decreases from.len - i
     {
         filled(Simd.load(from[i..])).store(mut to[i..])
         i += 4
+    }
+    if from.len >= 4 {
+        filled(Simd.load(from[from.len - 4..])).store(mut to[from.len - 4..])
+        return
     }
     while i < from.len
         invariant i <= from.len && to.len == from.len
