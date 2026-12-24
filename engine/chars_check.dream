@@ -1,0 +1,245 @@
+use chars.{
+    Chars, ascii_prefix, is_latin1, narrow, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
+    utf8_wide, widen
+}
+use chars.Chars.{Narrow, Wide}
+use names.hash_bytes
+
+fn plain_equal(a: Chars, b: Chars) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a.at(i) != b.at(i) { return false } }
+    true
+}
+
+fn plain_prefix(a: Chars, b: Chars) -> usize {
+    var i = 0usize
+    while i < a.len() && i < b.len() && a.at(i) == b.at(i) { i += 1 }
+    i
+}
+
+fn stands(hay: Chars, wanted: Chars, at: usize) -> bool {
+    if at > hay.len() || wanted.len() > hay.len() - at { return false }
+    for k in 0..wanted.len() { if hay.at(at + k) != wanted.at(k) { return false } }
+    true
+}
+
+fn plain_find(hay: Chars, wanted: Chars, from: usize) -> usize? {
+    for i in from..=hay.len() { if stands(hay, wanted, i) { return Some(i) } }
+    None
+}
+
+fn plain_find_last(hay: Chars, wanted: Chars, from: usize) -> usize? {
+    var i = min(from, hay.len()) + 1
+    while i > 0 {
+        i -= 1
+        if stands(hay, wanted, i) { return Some(i) }
+    }
+    None
+}
+
+fn sign(x: i32) -> i32 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+
+struct Dice { state: u64 }
+
+impl Dice {
+    fn next(mut self, below: usize) -> usize {
+        self.state = self.state *% 6364136223846793005 +% 1442695040888963407
+        (self.state >> 33) as usize % below
+    }
+}
+
+const LENGTHS: [usize; 24] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 15, 16, 17, 23, 31, 32, 33, 40, 63, 65, 100, 129, 300
+]
+
+fn made(mut dice: Dice, len: usize, letters: [u16]) -> Vec<u16>
+    needs Alloc
+{
+    var units: Vec<u16> = []
+    for _ in 0..len { units.push(letters[dice.next(letters.len)]) }
+    units
+}
+
+fn bytes_of(units: [u16]) -> Vec<u8>
+    needs Alloc
+{
+    units.iter().map(|u| u as u8).collect()
+}
+
+fn agree(a: Chars, b: Chars, from: usize) {
+    expect a.equal(b) == plain_equal(a, b)
+    let i = plain_prefix(a, b)
+    expect a.prefix(b) == i
+    let order = if i < a.len() && i < b.len() {
+        a.at(i) as i32 - b.at(i) as i32
+    } else {
+        a.len() as i32 - b.len() as i32
+    }
+    expect sign(a.compare(b)) == sign(order)
+    expect a.find(b, from) == plain_find(a, b, from)
+    expect a.find_last(b, from) == plain_find_last(a, b, from)
+}
+
+const SETS: [[u16; 4]; 4] = [
+    [97, 98, 97, 97],
+    [97, 97, 97, 97],
+    [0, 255, 128, 127],
+    [48, 0, 57, 48]
+]
+
+test "views agree with plain ones" {
+    var dice = Dice { state: 5 }
+    for round in 0..60000usize {
+        let letters = SETS[dice.next(4)]
+        let a = made(mut dice, LENGTHS[dice.next(24)], letters)
+        var b = if dice.next(3) > 0 && a.len > 0 {
+            let from = dice.next(a.len)
+            let to = from + dice.next(a.len - from + 1)
+            a[from..to].to_vec()
+        } else {
+            made(mut dice, LENGTHS[dice.next(24)], letters)
+        }
+        if dice.next(3) == 0 && b.len > 0 {
+            let at = dice.next(b.len)
+            b[at] = if dice.next(2) == 0 { 0x161 } else { 98 }
+        }
+        let (c, d) = (bytes_of(a), bytes_of(b))
+        let from = dice.next(a.len + 3)
+        agree(Wide(a), Wide(b), from)
+        agree(Narrow(c), Wide(b), from)
+        agree(Wide(a), Narrow(d), from)
+        agree(Narrow(c), Narrow(d), from)
+        agree(Wide(b), Narrow(c), from)
+        agree(Narrow(d), Wide(a), from)
+    }
+}
+
+test "views of any units agree with plain ones"(a: [u16], b: [u16], from: usize) {
+    agree(Wide(a), Wide(b), from % (a.len + 2))
+    agree(Wide(a), Narrow(bytes_of(b)), from % (a.len + 2))
+    agree(Narrow(bytes_of(a)), Wide(b), from % (a.len + 2))
+    agree(Narrow(bytes_of(a)), Narrow(bytes_of(b)), from % (a.len + 2))
+}
+
+fn plain_utf8(text: Chars) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    var i = 0usize
+    while i < text.len() {
+        let (c, units) = text.code_point(i)
+        i += units
+        var four = [0u8; 4]
+        let n = utf8_put(c, mut four)
+        out.extend(four[..n])
+    }
+    out
+}
+
+fn there_and_back(text: Chars)
+    needs Alloc
+{
+    let plain = plain_utf8(text)
+    expect text.utf8_len() == plain.len
+    var bytes: Vec<u8> = [0; plain.len]
+    expect text.utf8_into(mut bytes) == plain.len && bytes == plain
+    let (count, wide) = utf8_measure(bytes)
+    expect count == text.len()
+    var units: Vec<u16> = [0; count]
+    utf8_wide(bytes, mut units)
+    expect plain_equal(Wide(units), text) && wide == !is_latin1(units)
+    if !wide {
+        var narrow: Vec<u8> = [0; count]
+        utf8_narrow(bytes, mut narrow)
+        expect plain_equal(Narrow(narrow), text)
+    }
+}
+
+test "text goes to UTF-8 and comes back" {
+    var dice = Dice { state: 9 }
+    let sets: [[u16; 4]; 5] = [
+        [97, 98, 99, 32],
+        [97, 0xe9, 98, 99],
+        [0xd83d, 0xde00, 97, 0x20ac],
+        [0xd800, 0xdfff, 0xdbff, 0xdc00],
+        [0x7ff, 0x800, 0xffff, 0x7f]
+    ]
+    for round in 0..20000usize {
+        let letters = sets[dice.next(5)]
+        let sparse = [97u16, 97, 97, 97, 97, 97, 97, letters[dice.next(4)]]
+        let len = LENGTHS[dice.next(24)]
+        let units = if dice.next(2) == 0 {
+            made(mut dice, len, letters)
+        } else {
+            made(mut dice, len, sparse)
+        }
+        there_and_back(Wide(units))
+        there_and_back(Narrow(bytes_of(units)))
+    }
+}
+
+test "text of any units comes back"(units: [u16], bytes: [u8]) {
+    there_and_back(Wide(units))
+    there_and_back(Narrow(bytes))
+}
+
+test "any bytes decode"(bytes: [u8]) {
+    let (count, wide) = utf8_measure(bytes)
+    var units: Vec<u16> = [0; count]
+    utf8_wide(bytes, mut units)
+    var (i, k, high) = (0usize, 0usize, false)
+    while i < bytes.len {
+        let (c, size) = utf8_decode(bytes, i)
+        i += size
+        if k >= units.len { panic("short") }
+        let (at, more) = Chars.Wide(units).code_point(k)
+        if c < 0xd800 || c >= 0xe000 { expect at == c }
+        k += if c >= 0x10000 { 2 } else { 1 }
+        high = high || c > 0xff
+    }
+    expect k == count && high == wide
+}
+
+test "widths" {
+    var dice = Dice { state: 11 }
+    for round in 0..20000usize {
+        let len = LENGTHS[dice.next(24)]
+        var units = made(mut dice, len, [1, 200, 0xff, 0x80])
+        var (bytes, back): (Vec<u8>, Vec<u16>) = ([0; len], [0; len])
+        narrow(units, mut bytes[..units.len])
+        expect bytes == bytes_of(units)
+        widen(bytes, mut back)
+        expect back == units && is_latin1(units)
+        expect ascii_prefix(bytes) == (bytes.iter().position(|b| b >= 0x80) else { len })
+        expect Chars.Narrow(bytes).hash() == hash_bytes(bytes)
+        if len > 0 {
+            units[dice.next(len)] = 0x100
+            expect !is_latin1(units)
+        }
+    }
+}
+
+fn index_of(text: str) -> u32?
+    needs Alloc
+{
+    let units: Vec<u16> = text.bytes().iter().map(|b| b as u16).collect()
+    let (a, b) = (Chars.Narrow(text.bytes()).index(), Chars.Wide(units).index())
+    expect a == b
+    a
+}
+
+test "indexes" {
+    for text in [
+        "", "00", "01", "-1", "a", "4294967295", "4294967296", "9999999999", "10000000000", "1.0",
+        "1 "
+    ] {
+        expect index_of(text) is None
+    }
+    expect index_of("0") == Some(0) && index_of("4294967294") == Some(4294967294)
+}
+
+test "every index comes back"(n: u32)
+    requires n < 0xffff_ffff
+{
+    expect index_of("{n}") == Some(n)
+}
