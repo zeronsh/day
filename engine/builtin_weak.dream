@@ -2,7 +2,7 @@ use builtin_map.{collected, value_in}
 use calls.call
 use callback.require_callable
 use collection.{collection_new, find, put, remove}
-use function.proto_from
+use function.proto_for
 use gc.{alloc, barrier, is_dead, keep_alive}
 use jobs.registry_ready
 use layout.{
@@ -12,6 +12,7 @@ use layout.{
 }
 use native.{Member, arg, method, tag, wrong_receiver}
 use platform.memory_copy
+use protos
 use quick
 use throw.type_error
 use value.{EMPTY, FALSE, TRUE, UNDEFINED, Value}
@@ -140,16 +141,14 @@ fn weak_get_or_insert_computed(mut vm: Vm, this: Value, args: [Value]) -> Value
 pub fn weak_map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let above = vm.protos.weak_map
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.WEAK_MAP)?
     collected<true>(mut vm, MAP_KIND, proto, args, quick.WEAK_MAP_SET, is_held_weakly)?
 }
 
 pub fn weak_set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let above = vm.protos.weak_set
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.WEAK_SET)?
     collected<false>(mut vm, SET_KIND, proto, args, quick.WEAK_SET_ADD, is_held_weakly)?
 }
 
@@ -163,8 +162,7 @@ pub fn weak_ref_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let target = weak_key(mut vm, arg(args, 0))?
-    let above = vm.protos.weak_ref
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.WEAK_REF)?
     let r = vm.object_of_kind(REF_KIND, 32, proto)?.to<WeakRef>()
     r.now().target = target
     keep(mut vm, r)
@@ -199,8 +197,7 @@ pub fn finalization_registry_new(mut vm: Vm, this: Value, args: [Value]) -> Valu
 {
     let f = arg(args, 0)
     require_callable(mut vm, f)?
-    let above = vm.protos.finalization_registry
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.FINALIZATION_REGISTRY)?
     let r = vm.object_of_kind(REGISTRY_KIND, 56, proto)?.to<Registry>()
     r.now().callback = f
     r.value()

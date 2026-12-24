@@ -1,6 +1,8 @@
 use calls.call
 use callback.require_callable
-use collection.{Walk, collection_new, copy_into, find, put, remove, walk}
+use collection.{
+    Walk, append, collection_new, copy_into, find, find_hashed, hash_again, put, remove, walk
+}
 use cursor.DONE
 use iterate.{is_quick, iterator_close, step_by}
 use key.Key
@@ -189,6 +191,27 @@ fn set_like(mut vm: Vm, from: Gc<Collection>) -> Gc<Collection>
     set
 }
 
+fn sift(
+    mut vm: Vm,
+    from: Gc<Collection>,
+    against: Gc<Collection>,
+    wanted: bool,
+    into: Link<Collection>
+) -> bool
+    fails Thrown
+{
+    let table = from.held()
+    for at in table.first..table.used {
+        let key = Value { bits: word_at(from.entries +% at as u64 *% 8) }
+        if key == EMPTY { continue }
+        let h = hash_again(key)
+        if (find_hashed<false>(mut vm, against, h, key)?.entry != 0) != wanted { continue }
+        let Some(made) = into.get() else { return true }
+        append(mut vm, made, h, key)?
+    }
+    false
+}
+
 pub fn set_union(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
@@ -207,6 +230,12 @@ pub fn set_intersection(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (set, other) = operands(mut vm, this, args)?
     let small = set.size as f64 <= other.size
+    if other.set.get() is Some(plain) {
+        let made = set_blank(mut vm)?
+        let (from, against) = if small { (set, plain) } else { (plain, set) }
+        sift(mut vm, from, against, true, made.link())?
+        return made.value()
+    }
     var keys = if small { over(set) } else { other.keys(mut vm)? }
     let made = set_blank(mut vm)?
     loop {
@@ -223,6 +252,11 @@ pub fn set_difference(mut vm: Vm, this: Value, args: [Value]) -> Value
     let (set, other) = operands(mut vm, this, args)?
     let small = set.size as f64 <= other.size
     var made = set
+    if small && other.set.get() is Some(plain) {
+        made = set_blank(mut vm)?
+        sift(mut vm, set, plain, false, made.link())?
+        return made.value()
+    }
     var keys = if small {
         made = set_like(mut vm, set)?
         over(made)
@@ -260,6 +294,9 @@ pub fn set_is_subset(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (set, other) = operands(mut vm, this, args)?
     if set.size as f64 > other.size { return FALSE }
+    if other.set.get() is Some(plain) {
+        return Value.bool(!sift(mut vm, set, plain, false, Link.none())?)
+    }
     var keys = over(set)
     loop {
         let key = keys.next_key(mut vm)?
@@ -276,6 +313,9 @@ pub fn set_is_superset(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (set, other) = operands(mut vm, this, args)?
     if (set.size as f64) < other.size { return FALSE }
+    if other.set.get() is Some(plain) {
+        return Value.bool(!sift(mut vm, plain, set, false, Link.none())?)
+    }
     var keys = other.keys(mut vm)?
     loop {
         let key = keys.next_key(mut vm)?
@@ -292,6 +332,10 @@ pub fn set_is_disjoint(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let (set, other) = operands(mut vm, this, args)?
     let small = set.size as f64 <= other.size
+    if other.set.get() is Some(plain) {
+        let (from, against) = if small { (set, plain) } else { (plain, set) }
+        return Value.bool(!sift(mut vm, from, against, true, Link.none())?)
+    }
     var keys = if small { over(set) } else { other.keys(mut vm)? }
     loop {
         let key = keys.next_key(mut vm)?

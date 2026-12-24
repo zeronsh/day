@@ -6,13 +6,14 @@ use collection.{
 use cursor.{
     DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES, SET_ENTRIES, SET_VALUES, cursor_new, cursor_next
 }
-use function.proto_from
+use function.proto_for
 use gc.barrier
 use iterate.{Iterate, is_quick, iterate_close, iterate_next, iterate_open, not_iterable, pair_quick}
 use key.Key
 use layout.{Collection, Cursor, Gc, Link, MAP as MAP_KIND, Object, SET as SET_KIND, Thrown}
 use native.{Member, arg, getter, method, same, species, tag, wrong_receiver}
 use property.get_known
+use protos
 use quick
 use set_with.{
     set_difference, set_intersection, set_is_disjoint, set_is_subset, set_is_superset,
@@ -358,15 +359,13 @@ fn any_key(key: Value) -> bool { true }
 pub fn map_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let above = vm.protos.map
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.MAP)?
     collected<true>(mut vm, MAP_KIND, proto, args, quick.MAP_SET, any_key)?
 }
 
 pub fn set_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let above = vm.protos.set
-    let proto = proto_from(mut vm, this, above)?
+    let proto = proto_for(mut vm, this, protos.SET)?
     collected<false>(mut vm, SET_KIND, proto, args, quick.SET_ADD, any_key)?
 }

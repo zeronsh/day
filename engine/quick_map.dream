@@ -1,6 +1,6 @@
 use bytecode.Ins
-use calls.{op_call_native, op_call_quick}
-use collection.{Found, drop_entry, entry_bytes, hash_of, mask_of, slot_place, slot_with}
+use calls.{op_call_native, op_call_quick, op_unwind}
+use collection.{Found, drop_entry, entry_bytes, grow, hash_of, mask_of, slot_place, slot_with}
 use frame.Regs
 use gc.barrier_at
 use layout.{
@@ -10,7 +10,7 @@ use layout.{
 use names.hash_halves
 use space.{half_at, put_half, put_word, word_at}
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op}
+use step.{go, jump, op, sync}
 use value.{FALSE, NOT_CELL, TAG_INT, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -135,6 +135,16 @@ fn op_entry_barrier() {
 }
 
 @op
+@noinline
+fn op_grow<const PAIRS: bool>() {
+    sync(mut vm, pc, r, k)
+    let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
+    let acc = 0.0
+    if try grow<PAIRS>(mut vm, c) is Err(_) { jump! { op_unwind } }
+    jump! { op_call_quick }
+}
+
+@op
 pub fn op_find<const KIND: u8, const WHAT: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
@@ -205,7 +215,11 @@ pub fn op_store<const KIND: u8>() {
         }
         if slot == 0 {
             let used = table.used
-            if unlikely(used == table.cap) { jump! { op_call_native } }
+            if unlikely(used == table.cap) {
+                let k = Regs { at: r.link(1).bits }
+                if has_pairs(KIND) { jump! { op_grow<true> } }
+                jump! { op_grow<false> }
+            }
             put_half(slot_place(table.bits, at), tag | used +% 1)
             entry = c.entries +% used as u64 *% size
             put_word(entry, key.bits)

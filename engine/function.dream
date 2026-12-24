@@ -10,7 +10,9 @@ use layout.{
 use property.{get_known, locate}
 use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
 use string.{concat, text_of_bytes}
-use unit.{ARROW, ASYNC, CLASS_CTOR as CLASS, DERIVED, GENERATOR, Handler, METHOD, NO_CONSTRUCT, Upvalue}
+use unit.{
+    ARROW, ASYNC, CLASS_CTOR as CLASS, DERIVED, GENERATOR, Handler, METHOD, NO_CONSTRUCT, Upvalue
+}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -152,6 +154,13 @@ pub fn receiver_for(mut vm: Vm, f: Gc<Function>, target: Value) -> Value
     }
     let proto = proto_from(mut vm, target, vm.protos.object)?
     vm.object_new(proto)?.value()
+}
+
+pub fn proto_for(mut vm: Vm, target: Value, class: u8) -> Link<Object>
+    fails Thrown
+{
+    let own = vm.protos.at(class)
+    if vm.ctors.at(class).bits == target.bits { own } else { proto_from(mut vm, target, own)? }
 }
 
 pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Object>

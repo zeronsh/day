@@ -1,7 +1,7 @@
 use bigint.{bigint_equal, bigint_hash}
 use chars.is_latin1
 use frame.table_of
-use gc.{alloc, barrier_at, barrier_cell, buffer_free}
+use gc.{alloc, barrier_at, barrier_cell, buffer_free, buffer_new}
 use layout.{
     BIGINT, BYTES, Collection, Gc, Link, Object, RETIRED_TABLE, STRING, STR_HASHED, Table, Text,
     Thrown
@@ -114,6 +114,7 @@ impl Gc<Collection> {
             i = (i +% 1) & mask
         }
     }
+    @inline
     fn free_slot(self, h: u64) -> u64 {
         let mask = mask_of(self)
         var i = h >> (self.shift % 64)
@@ -146,7 +147,8 @@ fn key_hash(mut vm: Vm, key: Value) -> u64
     if key.is_bigint() { hash_of(bigint_hash(key)) } else { hash_of(key.bits) }
 }
 
-fn hash_again(key: Value) -> u64 {
+@inline
+pub fn hash_again(key: Value) -> u64 {
     if key.string() is Some(s) { return hash_of(s.cell.shape as u64) }
     if key.is_bigint() { hash_of(bigint_hash(key)) } else { hash_of(key.bits) }
 }
@@ -181,7 +183,7 @@ fn find_content<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: V
 }
 
 @inline
-fn find_hashed<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
+pub fn find_hashed<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value) -> Found
     fails Thrown
 {
     if is_content(key) { find_content<PAIRS>(mut vm, c, h, key)? } else { c.probe<PAIRS>(h, key) }
@@ -265,6 +267,12 @@ fn rehash<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, log: u32)
     barrier_cell(mut vm, old.cell())
 }
 
+pub fn grow<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>)
+    fails Thrown
+{
+    rehash<PAIRS>(mut vm, c, log_for(c.size % 0x1000_0000))?
+}
+
 pub fn insert<const PAIRS: bool>(
     mut vm: Vm,
     c: Gc<Collection>,
@@ -277,7 +285,7 @@ pub fn insert<const PAIRS: bool>(
 {
     var slot = slot
     if unlikely(c.held().used == c.held().cap) {
-        rehash<PAIRS>(mut vm, c, log_for(c.size % 0x1000_0000))?
+        grow<PAIRS>(mut vm, c)?
         slot = c.free_slot(h)
     }
     let table = c.held()
@@ -309,13 +317,20 @@ pub fn put<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value, value: 
     }
 }
 
+@inline
+pub fn append(mut vm: Vm, c: Gc<Collection>, h: u64, key: Value)
+    fails Thrown
+{
+    insert<false>(mut vm, c, h, c.free_slot(h), key, EMPTY)?
+}
+
 pub fn remove<const PAIRS: bool>(mut vm: Vm, c: Gc<Collection>, key: Value) -> bool
     fails Thrown
 {
     let found = find<PAIRS>(mut vm, c, key)?
     if found.entry == 0 { return false }
     drop_entry<PAIRS>(c, found)
-    if is_roomy(c) { rehash<PAIRS>(mut vm, c, log_for(c.size % 0x1000_0000))? }
+    if is_roomy(c) { grow<PAIRS>(mut vm, c)? }
     true
 }
 
@@ -370,7 +385,7 @@ pub fn copy_into<const PAIRS: bool>(mut vm: Vm, to: Gc<Collection>, from: Gc<Col
     if from.size == 0 { return }
     let size = entry_bytes(PAIRS)
     let room = HEAD + from.held().cap as u64 * (8 + size)
-    let table = alloc(mut vm, room as usize, BYTES)?.to<Table>()
+    let table = buffer_new(mut vm, room as usize, BYTES, false)?.to<Table>()
     let old = from.held()
     let filled = HEAD - 8 + old.cap as u64 * 8 + old.used as u64 * size
     memory_copy(table.bits as usize + 8, old.bits as usize + 8, filled as usize)

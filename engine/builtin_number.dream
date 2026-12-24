@@ -1,9 +1,10 @@
 use bigint.bigint_to_f64
 use chars.Chars.{Narrow, Wide}
-use function.proto_from
+use function.proto_for
 use layout
 use layout.{Gc, Link, Object, Thrown, Wrapper}
 use native.{Member, arg, made, method, native_new, real}
+use protos
 use number.{LONG_ROOM, TEXT_ROOM, f64_exponential, f64_fixed, f64_grouped, f64_precision, f64_radix}
 use number_read
 use numbers.number_text
@@ -84,10 +85,10 @@ fn this_number(mut vm: Vm, this: Value) -> f64
     fail type_error(mut vm, "not a number")
 }
 
-fn wrapper_new(mut vm: Vm, kind: u8, v: Value, target: Value, fallback: Link<Object>) -> Value
+fn wrapper_new(mut vm: Vm, kind: u8, v: Value, target: Value, class: u8) -> Value
     fails Thrown
 {
-    let proto = proto_from(mut vm, target, fallback)?
+    let proto = proto_for(mut vm, target, class)?
     let w: Gc<Wrapper> = vm.object_of_kind(kind, 24, proto)?.to()
     w.now().value = v
     w.value()
@@ -105,8 +106,7 @@ pub fn number_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let v = number_call(mut vm, this, args)?
-    let fallback = vm.protos.number
-    wrapper_new(mut vm, layout.NUMBER, v, this, fallback)?
+    wrapper_new(mut vm, layout.NUMBER, v, this, protos.NUMBER)?
 }
 
 @inline
@@ -332,8 +332,7 @@ pub fn boolean_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let v = Value.bool(arg(args, 0).truthy())
-    let fallback = vm.protos.boolean
-    wrapper_new(mut vm, layout.BOOLEAN, v, this, fallback)?
+    wrapper_new(mut vm, layout.BOOLEAN, v, this, protos.BOOLEAN)?
 }
 
 fn boolean_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value

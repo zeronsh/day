@@ -188,7 +188,10 @@ impl Vm {
         let proto = self.protos.array
         if self.shapes.array.get() is Some(s) && s.proto.bits == proto.bits { return s }
         let s = self.shape_root(proto, ARRAY, 0)?
-        if !proto.is_none() { self.shapes.array = s.link() }
+        if !proto.is_none() {
+            self.shapes.array = s.link()
+            self.array_header = s.header
+        }
         s
     }
     pub fn array_new(mut self, len: u32, room: u32 = 0) -> Gc<Object>
