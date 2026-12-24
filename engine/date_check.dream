@@ -46,11 +46,59 @@ fn check_time(ms: f64, mut zone: Zone)
     Out.println("")
 }
 
+fn bench(kind: str, n: i64, mut zone: Zone) -> i64 {
+    const TEXTS: [str; 4] = [
+        "2026-12-05T10:20:30.123Z",
+        "2026-12-05",
+        "Sat Dec 05 2026 10:20:30 GMT+0100 (CET)",
+        "12/5/2026 3:04 PM"
+    ]
+    const KINDS: [str; 9] = ["iso", "utc", "local", "locale", "date", "hours", "far", "back", "set"]
+    let which = KINDS.find(kind).or(9)
+    var room = [0u8; TEXT_MOST]
+    var sum = 0i64
+    for i in 0..n {
+        let near = 1_700_000_000_000 + i * 7_919_003 % 31_000_000_000
+        let far = i * 1_000_003_000_019 % 6_000_000_000_000 - 2_000_000_000_000
+        let Some(t) = Time.at(if which == 6 { far } else { near }) else { continue }
+        sum += match which {
+            0 => text(mut room, t, Style.Iso, Parts.Both, mut zone) as i64
+            1 => text(mut room, t, Style.Utc, Parts.Both, mut zone) as i64
+            2 => text(mut room, t, Style.Local, Parts.Both, mut zone) as i64
+            3 => text(mut room, t, Style.Locale, Parts.Both, mut zone) as i64
+            4 => t.local(mut zone).field(Field.Date) as i64
+            5 => t.local(mut zone).field(Field.Hours) as i64
+            6 => t.local(mut zone).field(Field.Hours) as i64
+            7 => if utc_from_local(t.ms as f64, mut zone) is Some(u) { u.ms } else { 0 }
+            8 => if with_fields(
+                Some(t),
+                Field.Month,
+                [(i % 24) as f64],
+                false,
+                mut zone
+            ) is Some(u) {
+                u.ms
+            } else {
+                0
+            }
+            _ => {
+                let text = TEXTS[(kind.bytes()[0] - b'0') as usize % 4].bytes()
+                if parse(Narrow(text), mut zone) is Some(u) { u.ms } else { 0 }
+            }
+        } % 1024
+    }
+    sum
+}
+
 fn main(args: [str])
     needs Alloc, In, Out, Proc
     fails IoError
 {
     var zone = Zone {}
+    if args.at(1) is Some("bench") && args.at(2) is Some(kind) && args.at(3) is Some(count) {
+        Out.println("{bench(kind, count.to_i64().or(0), mut zone)}")
+        return
+    }
     if args.at(1) == Some("parse") {
         var input: Vec<u8> = []
         while In.read_more(mut input)? > 0 {}

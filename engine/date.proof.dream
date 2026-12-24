@@ -258,4 +258,36 @@ ghost fn a_date_comes_back(year: i32, month: i32, date: i32)
     assert civil_from_days(day).date as i64 - 1 == date_of(of_year) by civil_is(day)
 }
 
+ghost fn a_year_is_long(y: i64)
+    requires 0 <= y && y < 600_000
+    ensures whole_years(y) + 365 <= whole_years(y + 1)
+    ensures whole_years(y + 1) <= whole_years(y) + 366
+{
+    assert whole_years(y + 1) - whole_years(y) ==
+        if is_leap(y + 1) { 366 } else { 365 } by years_add_up(y)
+}
+
+ghost fn a_year_holds_its_days(day: i32)
+    requires -DAY_MOST <= day && day <= DAY_MOST
+    ensures days_from_civil(civil_from_days(day).year, 1) <= day
+    ensures day < days_from_civil(civil_from_days(day).year + 1, 1)
+{
+    let count = (day + DAY_BIAS) as i64
+    let d = day_of(count)
+    let y = year_of(count)
+    let year = civil_from_days(day).year
+    assert 0 <= d && d < 366 by civil_is(day)
+    assert year as i64 + YEAR_BIAS as i64 == y + if d >= 306 { 1 } else { 0 } by civil_is(day)
+    assert whole_years(y) + d == count by a_count_splits(count)
+    assert days_from_civil(year, 1) as i64 + DAY_BIAS as i64 ==
+        whole_years((year + YEAR_BIAS) as i64 - 1) + 306
+    assert days_from_civil(year + 1, 1) as i64 + DAY_BIAS as i64 ==
+        whole_years((year + YEAR_BIAS) as i64) + 306
+    if d >= 306 {
+        assert whole_years(y) + 365 <= whole_years(y + 1) by a_year_is_long(y)
+    } else {
+        assert whole_years(y - 1) + 365 <= whole_years(y) by a_year_is_long(y - 1)
+    }
+}
+
 law the_epoch { days_from_civil(1970, 1) == 0 }

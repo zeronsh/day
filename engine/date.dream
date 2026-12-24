@@ -49,6 +49,18 @@ pub fn days_from_civil(year: i32, month: i32) -> i32
     (1461 * y / 4 - c + c / 4 + (979 * m - 2919) / 32) as i32 - DAY_BIAS
 }
 
+pub fn year_around(day: i32) -> (i32, i32, i32)
+    requires -DAY_MOST <= day && day <= DAY_MOST
+    ensures -274_000 <= result.0 && result.0 <= 278_000
+    ensures result.1 <= day && day < result.2
+    ensures -200_000_000 <= result.1 && result.2 <= 200_000_000
+{
+    let year = civil_from_days(day).year
+    let (first, next) = (days_from_civil(year, 1), days_from_civil(year + 1, 1))
+    assert first <= day && day < next by a_year_holds_its_days(day)
+    (year, first, next)
+}
+
 @inline
 pub fn week_day(day: i32) -> i32
     requires -700_000_000 <= day && day <= 700_000_000
@@ -103,6 +115,10 @@ impl Time {
         if t != t || ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
     }
     @inline
+    pub fn at(ms: i64) -> Time? {
+        if ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
+    }
+    @inline
     pub fn now() -> Time { Time { ms: max(0, min(wall_millis(), TIME_MOST)) } }
     @inline
     pub fn utc(self) -> Moment { split(self.ms) }
@@ -152,8 +168,7 @@ fn make_date(day: f64, ms: f64) -> f64 { day * MS_PER_DAY as f64 + ms }
 pub fn utc_from_local(local: f64, mut zone: Zone) -> Time? {
     let t = local as i64
     if local != local || t < -TIME_MOST - MS_PER_DAY || t > TIME_MOST + MS_PER_DAY { return None }
-    let ms = zone.utc_from_local(t)
-    if ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
+    Time.at(zone.utc_from_local(t))
 }
 
 @inline
@@ -217,7 +232,18 @@ fn pair(v: i32) -> u64
     ensures result <= 9 * 256 + 9
 {
     let v = v as u64
-    v / 10 + v % 10 * 256
+    let tens = v * 103 / 1024
+    assert tens == v / 10
+    v * 256 - tens * 2559
+}
+
+@inline
+fn pairs(first: i32, second: i32, second_at: u64, third: i32, third_at: u64) -> u64
+    requires 0 <= first && first < 100 && 0 <= second && second < 100 && 0 <= third && third < 100
+{
+    let v = first as u64 +% second as u64 *% second_at +% third as u64 *% third_at
+    let tens = v *% 103 / 1024 & (15 +% second_at *% 15 +% third_at *% 15)
+    v *% 256 -% tens *% 2559
 }
 
 @inline
@@ -294,8 +320,9 @@ fn put_clock(mut out: [u8; TEXT_MOST], at: usize, ms: i32) -> usize
     ensures result == at + 8
 {
     let s = ms / 1000
-    let digits = pair(s / 3600) + pair(s / 60 % 60) * 0x100_0000 + pair(s % 60) * 0x1_0000_0000_0000
-    out.write<u64>(at, 0x3030_3a30_303a_3030 + digits)
+    let m = s / 60
+    let digits = pairs(m / 60, m % 60, 0x100_0000, s % 60, 0x1_0000_0000_0000)
+    out.write<u64>(at, 0x3030_3a30_303a_3030 +% digits)
     at + 8
 }
 
@@ -323,14 +350,13 @@ pub fn text_iso(mut out: [u8; TEXT_MOST], m: Moment) -> usize
         y = y % 10_000
     }
     let (minutes, ms) = (m.ms / 60_000, m.ms % 60_000)
-    let year = pair(y / 100) + pair(y % 100) * 0x1_0000 + pair(c.month) * 0x100_0000_0000
-    let hour =
-        pair(c.date) + pair(minutes / 60) * 0x100_0000 + pair(minutes % 60) * 0x1_0000_0000_0000
+    let year = pairs(y / 100, y % 100, 0x1_0000, c.month, 0x100_0000_0000)
+    let hour = pairs(c.date, minutes / 60, 0x100_0000, minutes % 60, 0x1_0000_0000_0000)
     let rest = pair(ms / 1000) * 0x100 +
         (ms % 1000 / 100) as u64 * 0x1_0000_0000 +
         pair(ms % 100) * 0x100_0000_0000
-    out.write<u64>(at, 0x2d30_302d_3030_3030 + year)
-    out.write<u64>(at + 8, 0x3030_3a30_3054_3030 + hour)
+    out.write<u64>(at, 0x2d30_302d_3030_3030 +% year)
+    out.write<u64>(at + 8, 0x3030_3a30_3054_3030 +% hour)
     out.write<u64>(at + 16, 0x5a30_3030_2e30_303a + rest)
     at + 24
 }
@@ -413,24 +439,13 @@ fn put_count(mut out: [u8; TEXT_MOST], at: usize, count: i32) -> usize
     requires 1 <= count && count < 1_000_000
     ensures result <= at + 6
 {
-    var step = 100_000
-    var end = at
-    while step > count
-        invariant 1 <= step && step <= 100_000
-        decreases step
-    {
-        step = max(step / 10, 1)
-        if step == 1 { break }
+    if count < 100 { return put_small(mut out, at, count) }
+    if count < 10_000 {
+        let end = put_small(mut out, at, count / 100)
+        return put_two(mut out, end, count % 100)
     }
-    for i in 0..6
-        invariant end == at + i && 1 <= step && step <= 100_000
-    {
-        out[end] = (count / step % 10) as u8 + 48
-        end += 1
-        if step == 1 { break }
-        step = max(step / 10, 1)
-    }
-    end
+    let end = put_small(mut out, at, count / 10_000)
+    put_two(mut out, put_two(mut out, end, count / 100 % 100), count % 100)
 }
 
 const NOTHING: u8 = 0
@@ -485,14 +500,32 @@ comptime fn known_words() -> [u32; 64] {
 
 const KNOWN_WORDS: [u32; 64] = known_words()
 
-fn word_code(text: Chars, from: usize, end: usize) -> u8 {
-    let len = end -| from
-    let second = if len > 1 { peek(text, from + 1) } else { 0 }
-    let third = if len > 2 { peek(text, from + 2) } else { 0 }
-    let key = (peek(text, from) as u32 + second as u32 * 256 + third as u32 * 65536) | 0x20_2020
+@inline
+fn word(text: [u8], from: usize) -> (u8, usize)
+    requires from < text.len
+    ensures from < result.1 && result.1 <= text.len
+{
+    var key = 0x20_2000 + (text[from] | 0x20) as u32
+    var scale = 0x100u32
+    var i = from + 1
+    while i < text.len
+        invariant from < i && i <= text.len
+        decreases text.len - i
+    {
+        let letter = (text[i] | 0x20) -% b'a'
+        if letter >= 26 { break }
+        key = key +% (letter as u32 + 0x41) *% scale
+        scale = scale *% 0x100
+        i += 1
+    }
+    let code = known_code(key % 0x100_0000)
+    (if i - from > 3 && code >= NOON { NOTHING } else { code }, i)
+}
+
+@inline
+fn known_code(key: u32) -> u8 {
     let known = KNOWN_WORDS[word_slot(key)]
-    let code = (known / 0x100_0000) as u8
-    if known % 0x100_0000 != key || len > 3 && code >= NOON { NOTHING } else { code }
+    if known % 0x100_0000 == key { (known / 0x100_0000) as u8 } else { NOTHING }
 }
 
 fn squeezed(c: u16) -> u8 {
@@ -505,17 +538,12 @@ fn squeezed(c: u16) -> u8 {
 }
 
 @inline
-fn peek(text: Chars, i: usize) -> u8 {
-    match text {
-        Narrow(s) => if i < s.len { s[i] } else { 0 }
-        Wide(s) => if i < s.len { squeezed(s[i]) } else { 0 }
-    }
-}
+fn peek(text: [u8], i: usize) -> u8 { if i < text.len { text[i] } else { 0 } }
 
 @inline
 fn is_space(b: u8) -> bool { b == b' ' || b >= 9 && b <= 13 || b == 0xa0 }
 
-fn two_digits(text: Chars, i: usize) -> i32
+fn two_digits(text: [u8], i: usize) -> i32
     ensures -1 <= result && result <= 99
 {
     let (a, b) = (peek(text, i), peek(text, i +% 1))
@@ -534,26 +562,41 @@ enum Reading {
     Legacy
 }
 
-@inline
-fn clipped(ms: i64) -> Time? {
-    if ms < -TIME_MOST || ms > TIME_MOST { None } else { Some(Time { ms }) }
-}
-
 fn from_zone(ms: i64, mut zone: Zone) -> Time? {
     if ms < -TIME_MOST - MS_PER_DAY || ms > TIME_MOST + MS_PER_DAY { return None }
-    clipped(zone.utc_from_local(ms))
+    Time.at(zone.utc_from_local(ms))
 }
 
 pub fn parse(text: Chars, mut zone: Zone) -> Time? {
-    if text is Narrow(s) && s.len >= 16 {
+    match text {
+        Narrow(s) => parse_bytes(s, mut zone)
+        Wide(s) => {
+            const WIDE_MOST: usize = 256
+            if s.len > WIDE_MOST { return None }
+            var room = [0u8; WIDE_MOST]
+            for i in 0..s.len { room[i] = squeezed(s[i]) }
+            parse_bytes(room[..s.len], mut zone)
+        }
+    }
+}
+
+@inline
+fn worth(word: u64) -> u64 { word *% 10 +% word / 256 }
+
+@inline
+fn exceeds(word: u64, room: u64) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080
+    (word +% room | word) & HIGH != 0
+}
+
+fn parse_bytes(s: [u8], mut zone: Zone) -> Time? {
+    if s.len >= 16 {
         let (a, b) = (
             s.read<u64>(0) ^ 0x2d30_302d_3030_3030,
             s.read<u64>(8) ^ 0x3030_3a30_3054_3030
         )
-        const HIGH: u64 = 0x8080_8080_8080_8080
-        let wrong = a +% 0x7f76_767f_7676_7676 | a | b +% 0x7676_7f76_767f_7676 | b
-        if wrong & HIGH == 0 {
-            let (a, b) = (a *% 10 +% a / 256, b *% 10 +% b / 256)
+        if !exceeds(a, 0x7f76_767f_7676_7676) && !exceeds(b, 0x7676_7f7a_767f_7676) {
+            let (a, b) = (worth(a), worth(b))
             let (year, month) = (
                 (a % 256 * 100 + a / 0x1_0000 % 256) as i32,
                 (a / 0x100_0000_0000 % 256) as i32
@@ -562,18 +605,29 @@ pub fn parse(text: Chars, mut zone: Zone) -> Time? {
             let minute = (b / 0x1_0000_0000_0000 % 256) as i32
             if month >= 1 && month <= 12 && date >= 1 && date <= 31 {
                 let day = days_from_civil(year, month) + date - 1
-                return iso_clock(text, day, hour, minute, 16, mut zone)
+                if s.len == 24 && hour < 24 {
+                    let c = s.read<u64>(16) ^ 0x5a30_3030_2e30_303a
+                    if !exceeds(c, 0x7f76_7676_7f76_7a7f) {
+                        let second = worth(c) / 256 % 256
+                        let ms = c / 0x1_0000_0000 % 16 * 100 + worth(c) / 0x100_0000_0000 % 256
+                        let minutes = (hour * 60 + minute) as i64
+                        return Time.at(
+                            day as i64 * MS_PER_DAY + minutes * 60_000 + (second * 1000 + ms) as i64
+                        )
+                    }
+                }
+                return iso_clock(s, day, hour, minute, 16, mut zone)
             }
         }
     }
     var prefix = Prefix {}
-    match parse_iso(text, mut prefix, mut zone) {
+    match parse_iso(s, mut prefix, mut zone) {
         Done(t) => t
-        Legacy => parse_legacy(text, prefix, mut zone)
+        Legacy => parse_legacy(s, prefix, mut zone)
     }
 }
 
-fn parse_iso(text: Chars, mut prefix: Prefix, mut zone: Zone) -> Reading {
+fn parse_iso(text: [u8], mut prefix: Prefix, mut zone: Zone) -> Reading {
     var at = 0usize
     let sign = peek(text, 0)
     var year = 0i32
@@ -605,14 +659,14 @@ fn parse_iso(text: Chars, mut prefix: Prefix, mut zone: Zone) -> Reading {
     }
     if year < -272_000 || year > 276_000 { return Done(None) }
     let day = days_from_civil(year, month) + date - 1
-    if at == text.len() { return Done(clipped(day as i64 * MS_PER_DAY)) }
+    if at == text.len { return Done(Time.at(day as i64 * MS_PER_DAY)) }
     if peek(text, at) | 0x20 != b't' { return Legacy }
     let (hour, minute) = (two_digits(text, at + 1), two_digits(text, at + 4))
     if hour < 0 || minute < 0 || peek(text, at + 3) != b':' { return Done(None) }
     Done(iso_clock(text, day, hour, minute, at + 6, mut zone))
 }
 
-fn iso_clock(text: Chars, day: i32, hour: i32, minute: i32, from: usize, mut zone: Zone) -> Time?
+fn iso_clock(text: [u8], day: i32, hour: i32, minute: i32, from: usize, mut zone: Zone) -> Time?
     requires -110_000_000 <= day && day <= 110_000_000
     requires 0 <= hour && 0 <= minute && from <= 100
 {
@@ -630,10 +684,10 @@ fn iso_clock(text: Chars, day: i32, hour: i32, minute: i32, from: usize, mut zon
     }
     if hour == 24 && (minute != 0 || second != 0 || ms != 0) { return None }
     let t = day as i64 * MS_PER_DAY + (((hour * 60 + minute) * 60 + second) * 1000 + ms) as i64
-    let n = text.len()
+    let n = text.len
     if at >= n { return from_zone(t, mut zone) }
     let c = peek(text, at)
-    if c | 0x20 == b'z' { return if at + 1 == n { clipped(t) } else { None } }
+    if c | 0x20 == b'z' { return if at + 1 == n { Time.at(t) } else { None } }
     if c != b'+' && c != b'-' { return None }
     let hours = two_digits(text, at + 1)
     let colon = (at + 3 < n && peek(text, at + 3) == b':') as usize
@@ -641,15 +695,15 @@ fn iso_clock(text: Chars, day: i32, hour: i32, minute: i32, from: usize, mut zon
     let minutes = two_digits(text, at + 3 + colon)
     if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 { return None }
     let offset = ((hours * 60 + minutes) * 60_000) as i64
-    clipped(if c == b'-' { t + offset } else { t - offset })
+    Time.at(if c == b'-' { t + offset } else { t - offset })
 }
 
-fn fraction(text: Chars, from: usize) -> (i32, usize)
-    requires from <= text.len()
+fn fraction(text: [u8], from: usize) -> (i32, usize)
+    requires from <= text.len
     ensures 0 <= result.0 && result.0 <= 999
-    ensures from <= result.1 && result.1 <= text.len()
+    ensures from <= result.1 && result.1 <= text.len
 {
-    let n = text.len()
+    let n = text.len
     var (ms, weight, i) = (0i32, 100i32, from)
     while i < n && peek(text, i).is_digit()
         invariant from <= i && i <= n && 0 <= ms
@@ -666,13 +720,13 @@ fn fraction(text: Chars, from: usize) -> (i32, usize)
     (ms, i)
 }
 
-fn number(text: Chars, from: usize) -> (i32, usize)
-    requires from <= text.len()
+fn number(text: [u8], from: usize) -> (i32, usize)
+    requires from <= text.len
     ensures 0 <= result.0 && result.0 <= 100_000_000
-    ensures from <= result.1 && result.1 <= text.len()
-    ensures from < text.len() && peek(text, from).is_digit() implies result.1 > from
+    ensures from <= result.1 && result.1 <= text.len
+    ensures from < text.len && peek(text, from).is_digit() implies result.1 > from
 {
-    let n = text.len()
+    let n = text.len
     var (value, i) = (0i32, from)
     while i < n && peek(text, i).is_digit()
         invariant from <= i && i <= n && 0 <= value && value <= 100_000_000
@@ -684,12 +738,12 @@ fn number(text: Chars, from: usize) -> (i32, usize)
     (value, i)
 }
 
-fn behind_parens(text: Chars, from: usize) -> usize
-    requires from < text.len()
-    ensures from < result && result <= text.len()
+fn behind_parens(text: [u8], from: usize) -> usize
+    requires from < text.len
+    ensures from < result && result <= text.len
 {
     var depth = 0usize
-    for i in from..text.len() {
+    for i in from..text.len {
         let b = peek(text, i)
         if b == b'(' {
             depth = depth +% 1
@@ -698,7 +752,7 @@ fn behind_parens(text: Chars, from: usize) -> usize
             if depth == 0 { return i + 1 }
         }
     }
-    text.len()
+    text.len
 }
 
 fn is_day(n: i32) -> bool
@@ -708,8 +762,8 @@ fn is_day(n: i32) -> bool
 }
 
 @noinline
-fn parse_legacy(text: Chars, prefix: Prefix, mut zone: Zone) -> Time? {
-    let len = text.len()
+fn parse_legacy(text: [u8], prefix: Prefix, mut zone: Zone) -> Time? {
+    let len = text.len
     var (parts, count) = (prefix.parts, prefix.count)
     var (clock, clocks) = ([0i32; 4], 0usize)
     var (month, noon) = (0i32, -1i32)
@@ -727,8 +781,10 @@ fn parse_legacy(text: Chars, prefix: Prefix, mut zone: Zone) -> Time? {
         invariant forall k in 0..4: 0 <= clock[k] && clock[k] <= 100_000_000
         decreases len - i
     {
-        let c = peek(text, i)
-        if c.is_digit() {
+        let c = text[i]
+        if c == b' ' {
+            i += 1
+        } else if c.is_digit() {
             let (n, end) = number(text, i)
             i = end
             seen = true
@@ -765,15 +821,8 @@ fn parse_legacy(text: Chars, prefix: Prefix, mut zone: Zone) -> Time? {
                 if (next == b'.' || next == b'-') && i < len { i += 1 }
             }
         } else if c.is_alpha() {
-            let from = i
-            i += 1
-            while i < len && peek(text, i).is_alpha()
-                invariant from < i && i <= len
-                decreases len - i
-            {
-                i += 1
-            }
-            let code = word_code(text, from, i)
+            let (code, end) = word(text, i)
+            i = end
             if code >= WEST && seen {
                 is_zoned = true
                 is_west = code > WEST
@@ -836,5 +885,87 @@ fn parse_legacy(text: Chars, prefix: Prefix, mut zone: Zone) -> Time? {
     let t = day as i64 * MS_PER_DAY + (((hour * 60 + minute) * 60 + second) * 1000 + ms) as i64
     if !is_zoned { return from_zone(t, mut zone) }
     let offset = zone_hour as i64 * 3_600_000 + zone_minute as i64 * 60_000
-    clipped(if is_west { t + offset } else { t - offset })
+    Time.at(if is_west { t + offset } else { t - offset })
+}
+
+fn utc_zone() -> Zone {
+    var zone = Zone {}
+    zone.set(b"")
+    zone
+}
+
+fn shown(t: Time, style: Style) -> String
+    needs Alloc
+{
+    var room = [0u8; TEXT_MOST]
+    let n = text(mut room, t, style, Both, mut utc_zone())
+    String.from_utf8_lossy(room[..n].to_vec())
+}
+
+test "a day is the day after the day before"(day: i32) {
+    let day = day % DAY_MOST
+    let (a, b) = (civil_from_days(day), civil_from_days(max(day - 1, -DAY_MOST)))
+    if day > -DAY_MOST {
+        if a.date > 1 {
+            expect a.date == b.date + 1 && a.month == b.month && a.year == b.year
+        } else {
+            expect b.date >= 28 &&
+                a.month == b.month % 12 + 1 &&
+                a.year == b.year + (b.month == 12) as i32
+        }
+    }
+}
+
+test "every printed form is read back"(ms: i64) {
+    let ms = ms % TIME_MOST
+    let Some(t) = Time.at(ms) else { return }
+    var zone = utc_zone()
+    expect parse(Narrow(shown(t, Iso).bytes()), mut zone) == Some(t)
+    let m = t.utc()
+    if m.field(Year) >= 100 && m.field(Year) <= 100_000 {
+        let second = Time.at(ms - m.field(Millis) as i64)
+        expect parse(Narrow(shown(t, Local).bytes()), mut zone) == second
+        expect parse(Narrow(shown(t, Locale).bytes()), mut zone) == second
+        expect parse(Narrow(shown(t, Utc).bytes()), mut zone) == second
+    }
+}
+
+test "forms as other engines print them" {
+    let Some(t) = Time.at(1_796_466_030_120) else { return }
+    expect shown(t, Iso) == "2026-12-05T10:20:30.120Z"
+    expect shown(t, Local) == "Sat Dec 05 2026 10:20:30 GMT+0000 (UTC)"
+    expect shown(t, Locale) == "12/5/2026, 10:20:30 AM"
+    expect shown(t, Utc) == "Sat, 05 Dec 2026 10:20:30 GMT"
+    let Some(first) = Time.at(-TIME_MOST) else { return }
+    expect shown(first, Iso) == "-271821-04-20T00:00:00.000Z"
+    expect shown(first, Utc) == "Tue, 20 Apr -271821 00:00:00 GMT"
+}
+
+test "fields can be set to what they are"(ms: i64) {
+    let Some(t) = Time.at(ms % TIME_MOST) else { return }
+    var zone = utc_zone()
+    let m = t.utc()
+    for field in [
+        Field.Year, Field.Month, Field.Date, Field.Hours, Field.Minutes, Field.Seconds, Field.Millis
+    ] {
+        expect with_fields(Some(t), field, [m.field(field) as f64], true, mut zone) == Some(t)
+    }
+}
+
+test "words are all found" {
+    for (name, code) in WORDS {
+        let n = name.trim().len
+        if name.bytes()[..n].len == 0 { continue }
+        let (found, end) = word(name.bytes()[..n], 0)
+        expect found == code && end == n
+    }
+}
+
+test "no text does harm"(text: [u8], units: [u16]) {
+    var zone = utc_zone()
+    let narrow = parse(Narrow(text), mut zone)
+    var wide: Vec<u16> = []
+    for b in text { wide.push(b as u16) }
+    if text.len <= 256 { expect parse(Wide(wide), mut zone) == narrow }
+    parse(Wide(units), mut zone)
 }
