@@ -55,16 +55,16 @@ pub fn op_inc_length_jump() {
 pub fn op_mul_add() {
     let (a, b) = (r.get(i.b()), r.get(i.c()))
     if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
-    let p = r.double(i.b(), t) * r.double(i.c(), t)
-    r.set_double(i.a(), p, t)
+    let p = as_double(a, t) * as_double(b, t)
+    r.set(i.a(), from_double(p, t))
     let n = pc.ins()
     let c = r.get(n.b() ^ n.c() ^ i.a())
     if unlikely(c.bits +% t >= t +% t) {
         let acc = p
         go! {}
     }
-    let acc = r.double(n.b() ^ n.c() ^ i.a(), t) + p
-    r.set_double(n.a(), acc, t)
+    let acc = as_double(c, t) + p
+    r.set(n.a(), from_double(acc, t))
     let pc = pc.on(1)
     go! {}
 }
