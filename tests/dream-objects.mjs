@@ -74,7 +74,17 @@ const heir = () => {
   const asked = pick(["new E", "{}", "1"]);
   return `(()=>{class E extends (${above}){${pick(MEMBERS)}};return [new E,E.name,E.has&&E.has(${asked})]})()`;
 };
+const grown = () => {
+  const names = [..."abcdefghijklmnopqrs"], from = rnd(7), first = names.slice(0, from), more = names.slice(from, from + 1 + rnd(12));
+  const body = first.map((x) => `this.${x}=i;`).join("") + pick(["", "if(i==3)this.z=1;", "this[0]=i;"]);
+  const maker = pick([`function M(i){${body}}`, `class M{constructor(i){${body}}}`, `class M extends C{constructor(i){super(i);${body}}}`, `class M{${first.map((x) => x + "=1;").join("")}}`]);
+  const add = (x) => pick([`m.${x}=i+${rnd(9)};`, `m.${x}=i+1;`, `m["${x}"+""]=i;`, `m[ks[${names.indexOf(x)}]]=[i];`]);
+  const change = () => pick(["", "", `if(i==${rnd(30)})delete m.${pick(names)};`, `if(i==${rnd(30)})Object.defineProperty(M.prototype,"${pick(names)}",{set(v){hit++},get(){return "up"},configurable:true});`, `m[${rnd(3)}]=i;`, `if(i%7==1)Object.freeze(m);`, `if(i==9)M.prototype.${pick(names)}=5;`]);
+  const order = pick(["l", "l.reverse()", "[...l.slice(9),...l.slice(0,9)]", "l.filter((x,i)=>i%2).concat(l.filter((x,i)=>i%2==0))"]);
+  return `(()=>{const ks=[..."${names.join("")}"];let hit=0;${maker};const l=[];for(let i=0;i<${pick([5, 12, 40])};i++)l.push(new M(i));let i=0;for(const m of ${order}){${more.map(add).join("")}${change()}i++}return [hit,...l.filter((x,i)=>i%5==0||i==7)]})()`;
+};
 const STATEMENTS = [
+  [4, grown],
   [4, () => `${obj()}[${key()}]=${lit()}`],
   [3, () => `delete ${obj()}[${key()}]`],
   [1, () => `${key()} in ${obj()}`],
