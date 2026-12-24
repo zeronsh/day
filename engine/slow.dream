@@ -10,7 +10,7 @@ use interp.{
     SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, from_double
 }
 use layout.{BOX, Box, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
-use platform.on_arm
+use math.pow
 use step.{go, jump, op, slow, slow_set, sync}
 use string.{compare, concat}
 use throw.{reference_error, type_error}
@@ -85,18 +85,13 @@ fn numeric_any(mut vm: Vm, a: usize, left: Value, right: Value) -> Value
     bigint_binary(mut vm, a, x, y)?
 }
 
-pub fn power(f: f64, g: f64) -> f64 {
-    if g != g || (f.abs() == 1.0 && g.abs() == f64.INFINITY) { return f64.NAN }
-    f.pow(g)
-}
-
 pub fn reals(a: usize, f: f64, g: f64) -> f64 {
     if a == ADD { return f + g }
     if a == SUB { return f - g }
     if a == MUL { return f * g }
     if a == DIV { return f / g }
     if a == MOD { return f % g }
-    if a == EXP { return power(f, g) }
+    if a == EXP { return pow(f, g) }
     let (x, y) = (f64_to_int32(f), f64_to_int32(g))
     let by = y as u32 & 31
     if a == AND { return (x & y) as f64 }
@@ -118,7 +113,7 @@ pub fn op_mod_slow<const F: usize>() {
     }
     let (x, y) = (f.abs(), g.abs())
     let quotient = x / y
-    if !on_arm() || !(quotient < PRECISE) || y > f64.MAX { jump! { op_arith_slow<MOD, F> } }
+    if !(quotient < PRECISE) || y > f64.MAX { jump! { op_arith_slow<MOD, F> } }
     let rest = (-(quotient as i64 as f64)).mul_add(y, x)
     let acc = (if rest < 0.0 { rest + y } else { rest }).copysign(f)
     let whole = acc as i32
