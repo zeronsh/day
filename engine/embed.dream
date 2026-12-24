@@ -7,6 +7,7 @@ use frame.Regs
 use gc.{limit_set, poll}
 use handles.{HELD_BYTES, Handles, INDEX_MOST}
 use raw.here
+use spare_rooms.{blank, spare_rooms}
 use layout.Thrown
 use platform.{Bounds, stack_bounds}
 use raw
@@ -93,6 +94,9 @@ pub fn embed_new() -> usize {
 fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
+    vm.scratch.sharing = spare_rooms()
+    vm.blank = blank()
+    vm.caches_blank()
     let seed = clock_nanos() ^ home as u64 >> 12
     let first = vm.held
     let refs = first + FIRST_HELD * HELD_BYTES
@@ -234,7 +238,11 @@ fn turn_to(mut vm: Vm) -> usize {
 
 @noinline
 fn turn_back(mut vm: Vm, outer: usize) {
-    if vm.embed.depth == 0 { stop_leave(mut vm) }
+    if vm.embed.depth == 0 {
+        stop_leave(mut vm)
+        if vm.scratch.held != 0 { vm.scratch.leave() }
+        if vm.regexps.room.is_open() { vm.regexps.room.leave(vm.scratch.sharing) }
+    }
     running_set(mut vm, outer, vm.embed.depth > 0)
 }
 

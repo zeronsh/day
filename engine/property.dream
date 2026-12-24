@@ -37,6 +37,9 @@ use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.{Vm, vm_new}
 
 pub const MEGAS: usize = 1024
+pub const MEGA_BYTES: usize = MEGAS * 24
+pub const BLANK_BYTES: usize = MEGA_BYTES + 24
+const MISSES: u32 = 24
 const SPREADING: u64 = 0x9e37_0000_6a09_0000
 pub type Megas = Grid<Mega, MEGAS>
 
@@ -141,11 +144,22 @@ pub fn remember(
     epoch: u32,
     getter: u32 = 0
 ) {
+    let all = if vm.cached { all } else { opened(mut vm, all) else { return } }
     let tag = tag_of(shape, key)
     let near = entry(all, tag)
     let to = if near.tag == 0 || tag <= near.tag { near } else { neighbor(all, tag) }
-    vm.cached = true
     to.write(Mega { tag, at, epoch, getter })
+}
+
+@cold
+@noinline
+fn opened(mut vm: Vm, all: Megas) -> Megas? {
+    vm.misses += 1
+    if vm.blank != 0 && vm.misses < MISSES { return None }
+    let reads = all.at == vm.gets.at
+    vm.caches_own()
+    vm.cached = true
+    Some(if reads { vm.gets } else { vm.sets })
 }
 
 pub fn receiver_id(v: Value) -> u32 {

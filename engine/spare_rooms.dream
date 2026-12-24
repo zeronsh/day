@@ -1,0 +1,20 @@
+@trusted
+
+use sharing.Sharing
+
+foreign "day_own" {
+    fn own_blank() -> u64
+        needs ()
+    fn own_room_taken(kind: u32) -> u64
+        needs ()
+    fn own_room_left(kind: u32, room: u64) -> bool
+        needs ()
+}
+
+fn taken(kind: u32) -> usize { own_room_taken(kind) as usize }
+
+fn left(kind: u32, at: usize) -> bool { own_room_left(kind, at as u64) }
+
+pub fn blank() -> u64 { own_blank() }
+
+pub fn spare_rooms() -> Sharing { Sharing { taken, left } }

@@ -1,0 +1,39 @@
+pub const SCRATCH: u32 = 0
+pub const REGEXP: u32 = 1
+const MOST: usize = 4
+
+pub struct Sharing {
+    pub taken: static fn(u32) -> usize
+    pub left: static fn(u32, usize) -> bool
+}
+
+fn none_taken(kind: u32) -> usize { 0 }
+
+fn none_left(kind: u32, at: usize) -> bool { false }
+
+pub fn alone() -> Sharing { Sharing { taken: none_taken, left: none_left } }
+
+impl Sharing {
+    @noinline
+    pub fn taken(self, kind: u32) -> usize {
+        let taken = self.taken
+        taken(kind)
+    }
+    @noinline
+    pub fn left(self, kind: u32, at: usize) -> bool {
+        let left = self.left
+        at != 0 && left(kind, at)
+    }
+    @noinline
+    pub fn rest(self, kind: u32, clean: fn(usize), drop: fn(usize)) {
+        var (rooms, n) = ([0usize; MOST], 0usize)
+        while n < MOST {
+            let at = self.taken(kind)
+            if at == 0 { break }
+            clean(at)
+            rooms[n] = at
+            n += 1
+        }
+        for at in rooms[..n] { if !self.left(kind, at) { drop(at) } }
+    }
+}

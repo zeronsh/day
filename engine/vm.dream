@@ -7,7 +7,7 @@ use instance.Instances
 use builtin_date.PlainDates
 use iterate.Iteration
 use keys.{Lists, NO_LISTS}
-use property.{MEGAS, Megas}
+use property.{MEGA_BYTES, Megas}
 use convert
 use describe.Above
 use elements
@@ -59,8 +59,8 @@ use zone.Zone
 const HANDLER_BYTES: usize = HANDLERS * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
 const STACK_FIRST: usize = 0x4000
-const MEGA_BYTES: usize = MEGAS * 24
-pub const CACHE_BYTES: usize = MEGA_BYTES * 2 + 0x400
+pub const CACHE_BYTES: usize = MEGA_BYTES * 2
+const INSTANCES_BYTES: usize = 0x400
 const LINE: usize = 0x40
 const PAGE: usize = 0x1000
 
@@ -97,6 +97,9 @@ pub struct Vm {
     pub sets_guard: Sets = Sets {}
     pub lists: Lists = NO_LISTS
     pub cached: bool = false
+    pub misses: u32 = 0
+    pub megas: u64 = 0
+    pub blank: u64 = 0
     pub arguments: Kit = Kit {}
     pub arrays: Arrays = Arrays {}
     pub array_header: u64 = 0
@@ -146,6 +149,7 @@ struct Places {
     held: usize
     young: usize
     marks: usize
+    instances: usize
     stack: usize
     caches: usize
     late: usize
@@ -176,8 +180,9 @@ fn places(more: usize) -> Places
     ensures result.handlers + HANDLER_BYTES <= result.near &&
         result.near + NEAR_BYTES <= result.held
     ensures result.held + more <= result.young && result.young + YOUNG_BYTES <= result.marks
-    ensures result.marks + MARKS_BYTES <= result.stack &&
-        result.stack + STACK_BYTES <= result.caches
+    ensures result.marks + MARKS_BYTES <= result.instances &&
+        result.instances + INSTANCES_BYTES <= result.stack
+    ensures result.stack + STACK_BYTES <= result.caches
     ensures result.caches + CACHE_BYTES <= result.late && result.late + LATE_BYTES <= result.spare
     ensures result.spare + SPARE_BYTES <= result.end && result.end % BLOCK as usize == 0
 {
@@ -188,12 +193,27 @@ fn places(more: usize) -> Places
     let held = near + NEAR_BYTES
     let young = rounded(held + more, LINE)
     let marks = young + YOUNG_BYTES
-    let stack = marks + MARKS_BYTES
+    let instances = marks + MARKS_BYTES
+    let stack = instances + INSTANCES_BYTES
     let caches = stack + STACK_BYTES
     let late = rounded(caches + CACHE_BYTES, PAGE)
     let spare = rounded(late + LATE_BYTES, PAGE)
     let end = rounded(spare + SPARE_BYTES, BLOCK as usize)
-    Places { atoms, roots, handlers, near, held, young, marks, stack, caches, late, spare, end }
+    Places {
+        atoms,
+        roots,
+        handlers,
+        near,
+        held,
+        young,
+        marks,
+        instances,
+        stack,
+        caches,
+        late,
+        spare,
+        end
+    }
 }
 
 fn space_found(p: Places, all: usize) -> Space? {
@@ -229,18 +249,27 @@ pub fn vm_home(more: usize) -> usize {
 }
 
 impl Vm {
+    pub fn caches_own(mut self) {
+        self.gets = Megas { at: self.megas }
+        self.sets = Megas { at: self.megas + MEGA_BYTES as u64 }
+    }
+    pub fn caches_blank(mut self) {
+        self.misses = 0
+        if self.blank == 0 { return }
+        self.gets = Megas { at: self.blank }
+        self.sets = Megas { at: self.blank + 24 }
+    }
     fn fields_open(mut self, home: usize, p: Places) {
         let bounds = stack_bounds()
         let stack = (home + p.stack) as u64
-        let caches = (home + p.caches) as u64
         self.heap.stack_base = bounds.high as u64
         self.native_limit = bounds.low + NATIVE_RESERVE
         self.stack = stack
         self.top = stack
         self.stack_limit = stack + (STACK_SLOTS - STACK_SLACK) * 8
-        self.gets = Megas { at: caches }
-        self.sets = Megas { at: caches + MEGA_BYTES as u64 }
-        self.instances = Instances { at: caches + MEGA_BYTES as u64 * 2 }
+        self.megas = (home + p.caches) as u64
+        self.caches_own()
+        self.instances = Instances { at: (home + p.instances) as u64 }
         self.born = clock_nanos()
         self.atoms = Atoms.over(home + p.atoms, home + p.young)
         self.shapes = Shapes.over(home + p.roots)
@@ -263,6 +292,7 @@ impl Vm {
         waits_abandon(mut self)
         finals_release(mut self)
         self.forms.close()
+        self.regexps.room.leave(self.scratch.sharing)
         self.regexps.room.close()
         self.atoms.free()
         self.shapes.free()

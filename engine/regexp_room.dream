@@ -1,10 +1,11 @@
 use chars.Chars
 use platform.{
-    addresses, memory_renew, page_size, pages_clear, pages_commit, pages_give_back, pages_reserve,
-    pages_unmap
+    addresses, memory_clear, memory_renew, page_size, pages_clear, pages_commit, pages_give_back,
+    pages_reserve, pages_unmap
 }
 use regexp_code.{REGISTERS, Words}
 use regexp_match.{STARTS, State}
+use sharing.{REGEXP as SHARED, Sharing, alone}
 use space.Row
 use raw.{bytes_of_units, held_at, items_at, room_at}
 
@@ -13,6 +14,7 @@ const SPARE: usize = 16
 const KEPT: usize = 512 << 10
 const MOST: usize = 32 << 20
 const SHARE: usize = 48
+const FIRST: usize = 0x1_0000
 const MEMO_KEPT: usize = 8 << 10
 
 pub struct Room {
@@ -21,24 +23,50 @@ pub struct Room {
     invariant at % 8 == 0 && far <= MOST
 }
 
+fn far_most() -> usize
+    ensures result >= KEPT && result <= MOST
+{
+    let share = addresses() / SHARE
+    var far = MOST
+    while far > share && far / 2 >= KEPT
+        invariant far >= KEPT && far <= MOST
+        decreases far
+    {
+        far /= 2
+    }
+    far
+}
+
+pub fn shared_trim(sharing: Sharing) {
+    let far = far_most()
+    sharing.rest(
+        SHARED,
+        |at| if at % 8 == 0 { Room { at, far }.trim() },
+        |at| pages_unmap(at, far * 12)
+    )
+}
+
 impl Room {
     @cold
     @noinline
-    pub fn open(mut self) -> bool {
+    pub fn open(mut self) -> bool { self.open_from(alone()) }
+    @cold
+    @noinline
+    pub fn open_from(mut self, sharing: Sharing) -> bool {
         if self.at != 0 { return true }
-        let share = addresses() / SHARE
-        var far = MOST
-        while far > share && far / 2 >= KEPT
-            invariant far >= KEPT && far <= MOST
-            decreases far
-        {
-            far /= 2
-        }
-        let at = pages_reserve(far * 12)
-        if at == 0 || at % 8 != 0 { return false }
-        if !pages_commit(at, KEPT * 8) {
-            pages_unmap(at, far * 12)
+        let far = far_most()
+        var at = sharing.taken(SHARED)
+        if at == 0 {
+            at = pages_reserve(far * 12)
+            if at == 0 || at % 8 != 0 { return false }
+            if !pages_commit(at, FIRST) {
+                pages_unmap(at, far * 12)
+                return false
+            }
+        } else if at % 8 != 0 {
             return false
+        } else {
+            memory_clear(at, HEAD * 8)
         }
         self = Room { at, far }
         self.resize(KEPT)
@@ -124,6 +152,12 @@ impl Room {
         if self.at == 0 { return }
         let page = page_size()
         pages_clear(self.at + page, KEPT * 8 / page * page - page)
+    }
+    @cold
+    @noinline
+    pub fn leave(mut self, sharing: Sharing) {
+        self.settle()
+        if self.at != 0 && sharing.left(SHARED, self.at) { self = Room {} }
     }
     pub fn close(mut self) {
         if self.at != 0 { pages_unmap(self.at, self.far * 12) }

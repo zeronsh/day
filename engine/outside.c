@@ -20,7 +20,7 @@
 #endif
 #endif
 
-enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8 };
+enum { HANDLERS = 1024, WATCH_STACK = 256 << 10, WORDS = 8, KINDS = 2, ROOMS = 4, BLANK_WORDS = 3 * 1025 };
 _Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
 _Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && offsetof(stop, requested) == 60, "stop.dream has another order");
 _Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
@@ -45,6 +45,7 @@ static struct {
 	bool running;
 } watch;
 static _Atomic size_t stop_offset;
+static _Atomic uint64_t rooms[KINDS][ROOMS];
 #ifdef _WIN32
 #include "outside_windows.c"
 #else
@@ -52,6 +53,29 @@ static _Thread_local uint64_t mine[WORDS];
 uint64_t *own_words(void) { return mine; }
 #endif
 void own_stop_offset(size_t offset) { atomic_store_explicit(&stop_offset, offset, memory_order_relaxed); }
+
+uint64_t own_blank(void) {
+	static _Alignas(64) uint64_t blank[BLANK_WORDS];
+	return (uint64_t)blank;
+}
+
+uint64_t own_room_taken(uint32_t kind) {
+	for (size_t i = 0; i < ROOMS; i++) {
+		_Atomic uint64_t *place = &rooms[kind % KINDS][i];
+		if (atomic_load_explicit(place, memory_order_relaxed) == 0) continue;
+		uint64_t room = atomic_exchange_explicit(place, 0, memory_order_acquire);
+		if (room != 0) return room;
+	}
+	return 0;
+}
+
+bool own_room_left(uint32_t kind, uint64_t room) {
+	for (size_t i = 0; i < ROOMS; i++) {
+		uint64_t none = 0;
+		if (atomic_compare_exchange_strong_explicit(&rooms[kind % KINDS][i], &none, room, memory_order_release, memory_order_relaxed)) return true;
+	}
+	return false;
+}
 
 static int64_t now(void) {
 #ifdef _WIN32

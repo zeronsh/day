@@ -3,6 +3,7 @@ use layout.Thrown
 use platform.{pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap}
 use raw.{held_at, items_at, room_at}
 use roots.{ran_out, starved}
+use sharing.{SCRATCH as SHARED, Sharing, alone}
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
@@ -33,6 +34,8 @@ pub struct Scratch {
     near: usize = 0
     closed: u32 = 0
     aside: Room = Room {}
+    pub held: usize = 0
+    pub sharing: Sharing
 }
 
 pub struct Mark {
@@ -92,7 +95,7 @@ fn room_new(bytes: usize) -> Room {
 
 pub fn scratch_over(spare: usize, near: usize, addresses: usize) -> Scratch {
     let usual = if addresses < ENOUGH { SHORT_PLACE } else { PLACE }
-    var made = Scratch { usual, near }
+    var made = Scratch { usual, near, sharing: alone() }
     made.rooms[SPARE] = Room { at: spare, bytes: SPARE_BYTES }
     made
 }
@@ -102,9 +105,24 @@ impl Scratch {
     pub fn free(self) {
         for i in 0..PLACES {
             let room = self.rooms[i]
-            if room.at != 0 { pages_unmap(room.at, room.bytes) }
+            if room.at != 0 && !self.is_left(room) { pages_unmap(room.at, room.bytes) }
         }
-        if self.aside.at != 0 { pages_unmap(self.aside.at, self.aside.bytes) }
+        let room = self.aside
+        if room.at != 0 && !self.is_left(room) { pages_unmap(room.at, room.bytes) }
+    }
+    fn is_left(self, room: Room) -> bool {
+        room.bytes == self.usual && self.sharing.left(SHARED, room.at)
+    }
+    @cold
+    @noinline
+    pub fn leave(mut self) {
+        var held = self.used
+        for i in self.used..min(self.held, PLACES) {
+            let room = self.rooms[i]
+            if room.at == 0 { continue }
+            if self.is_left(room) { self.rooms[i] = Room {} } else { held = i + 1 }
+        }
+        self.held = held
     }
     pub fn rest(self) {
         for i in self.used..PLACES {
@@ -112,6 +130,8 @@ impl Scratch {
             if room.at != 0 { pages_give_back(room.at, room.bytes) }
         }
         if self.aside.at != 0 { pages_give_back(self.aside.at, self.aside.bytes) }
+        let usual = self.usual
+        self.sharing.rest(SHARED, |at| pages_give_back(at, usual), |at| pages_unmap(at, usual))
     }
     pub fn keep(mut self, mark: Mark) -> bool {
         let i = self.used -% 1
@@ -122,12 +142,15 @@ impl Scratch {
         true
     }
     pub fn aside_mark(self) -> Mark { Mark.of(self.aside) }
-    pub fn drop_aside(self) {
+    pub fn drop_aside(mut self) {
         let room = self.aside
         if room.bytes > KEPT { pages_give_back(room.at + KEPT, room.bytes - KEPT) }
+        if room.at != 0 && self.is_left(room) { self.aside = Room {} }
     }
     @cold
     fn room_made(self, i: usize) -> Room {
+        let shared = self.sharing.taken(SHARED)
+        if shared != 0 { return Room { at: shared, bytes: self.usual } }
         if self.near != 0 && i < PLACES_NEAR && self.usual == PLACE {
             let at = self.near - (i + 1) * PLACE
             if pages_claim(at, PLACE) { return Room { at, bytes: PLACE } }
@@ -142,6 +165,7 @@ impl Scratch {
         if self.rooms[i].at == 0 { self.rooms[i] = self.room_made(i) }
         if self.rooms[i].at == 0 { return None }
         self.used += 1
+        if self.held < self.used { self.held = self.used }
         Some(Mark.of(self.rooms[i]))
     }
     pub fn open_surely(mut self) -> Mark {
