@@ -1,0 +1,176 @@
+@trusted
+
+use platform.{clock_nanos, pages_reserve}
+use raw.{atom_add, atom_load, load, room, store}
+use shared.{shared_data, shared_new}
+use sharing.{Lent, Sharing, WORDS}
+use std.cpu.pause
+use std.intrinsics.addr_of_mut
+use std.thread.threads
+use stop.{Limits, Stop, Usual}
+use waiting.{block_lock, block_unlock}
+
+const CAUGHT: u64 = 99
+const TOP: u64 = 0x7000
+const FLOOR: usize = 0x100
+const PAGE: usize = 0x1000
+const LINES: u64 = 8
+const SECOND: u64 = 1_000_000_000
+
+foreign "day_own" {
+    fn day_interrupt(vm: u64)
+        needs ()
+}
+
+struct Words {
+    limits: [u64; 2] = [0; 2]
+    handlers: [u64; 2] = [1, 2]
+    usual: [u64; 2] = [1, 2]
+}
+
+@ordered
+struct Told {
+    rounds: u64
+    wrong: u64
+}
+
+fn is_caught(words: Words) -> bool {
+    words.handlers[0] == CAUGHT &&
+        words.handlers[1] == CAUGHT &&
+        words.limits[0] == 0 &&
+        words.limits[1] == u64.MAX
+}
+
+fn meet(at: u64, turn: u64) {
+    let _ = atom_add<u64>(at, 1)
+    while atom_load<u64>(at) < turn *% 2 { pause() }
+}
+
+fn linger(mut random: u64) {
+    random = random *% 0x5851_f42d_4c95_7f2d +% 0x1405_7b7e_f767_814f
+    for _ in 0..random >> 58 { pause() }
+}
+
+fn stops(until: u64) -> Told {
+    var (stop, words, gate) = (Stop {}, Words {}, [0u64; 16])
+    let limits = room(mut words.limits)
+    stop.floor = FLOOR
+    stop.open(
+        Limits { stack: limits, native: limits + 8, top: TOP },
+        room(mut words.handlers),
+        Usual { at: room(mut words.usual), count: 2 },
+        CAUGHT
+    )
+    stop.restore()
+    let (vm, place) = (addr_of_mut(mut stop).address() as u64, room(mut gate))
+    let ended = place +% 64
+    var told = Told { rounds: 0, wrong: 0 }
+    threads(|t| {
+        t.start(|| {
+            var (turn, random) = (1u64, 1u64)
+            loop {
+                meet(place, turn)
+                if atom_load<u64>(ended) != 0 { break }
+                linger(mut random)
+                day_interrupt(vm)
+                meet(place, turn +% 1)
+                turn +%= 2
+            }
+        })
+        var (turn, random) = (1u64, 2u64)
+        loop {
+            let is_over = told.rounds % 1024 == 0 && clock_nanos() > until
+            if is_over { let _ = atom_add<u64>(ended, 1) }
+            meet(place, turn)
+            if is_over { break }
+            linger(mut random)
+            stop.settle()
+            meet(place, turn +% 1)
+            turn +%= 2
+            told.rounds +%= 1
+            if !stop.wanted() || !stop.halt().wanted() || !is_caught(words) { told.wrong +%= 1 }
+            stop.stopping = true
+            stop.leave()
+        }
+    })
+    told
+}
+
+fn hops(sharing: Sharing, from: u32, first: u64, until: u64) -> Told {
+    var told = Told { rounds: 0, wrong: 0 }
+    var n = first
+    loop {
+        let lent = sharing.taken(from)
+        if lent.at == 0 {
+            pause()
+            if clock_nanos() > until +% SECOND { break }
+            continue
+        }
+        let at = lent.at as u64
+        var is_right = true
+        for i in 0..LINES { is_right = is_right && load<u64>(at +% (LINES -% 1 -% i) *% 256) == n }
+        if !is_right { told.wrong +%= 1 }
+        for i in 0..LINES { store<u64>(at +% i *% 256, n +% 1) }
+        n +%= 2
+        told.rounds +%= 1
+        let _ = sharing.left(1 - from, lent)
+        if told.rounds % 1024 == 0 && clock_nanos() > until { break }
+    }
+    told
+}
+
+fn rooms(until: u64) -> Told {
+    var words = [0u64; WORDS]
+    let at = pages_reserve(PAGE)
+    let sharing = Sharing.over(room(mut words))
+    let _ = sharing.left(0, Lent { at, size: PAGE })
+    var (own, other) = (Told { rounds: 0, wrong: 0 }, [0u64; 2])
+    let theirs = room(mut other)
+    threads(|t| {
+        t.start(|| { store(theirs, hops(sharing, 1, 1, until)) })
+        own = hops(sharing, 0, 0, until)
+    })
+    Told { rounds: own.rounds +% other[0], wrong: own.wrong +% other[1] }
+}
+
+fn turns(until: u64) -> Told {
+    let block = shared_new(64, 64)
+    let at = shared_data(block)
+    var (own, other) = (0u64, [0u64])
+    let theirs = room(mut other)
+    threads(|t| {
+        t.start(|| { store<u64>(theirs, counts(block, at, until)) })
+        own = counts(block, at, until)
+    })
+    let n = own +% other[0]
+    Told { rounds: n, wrong: n -% load<u64>(at) }
+}
+
+fn counts(block: u64, at: u64, until: u64) -> u64 {
+    var n = 0u64
+    while n % 1024 != 0 || clock_nanos() < until {
+        block_lock(block)
+        store<u64>(at, load<u64>(at) +% 1)
+        block_unlock(block)
+        n +%= 1
+    }
+    n
+}
+
+fn show(name: str, told: Told) -> bool
+    needs Out
+{
+    Out.println("{if told.wrong == 0 { "ok" } else { "WRONG" }} {name}: {told.wrong} of {told.rounds}")
+    told.wrong == 0
+}
+
+fn main(args: [str])
+    needs Out, Proc
+{
+    let seconds = if args.len > 1 { args[1].to_u64() else { 5 } } else { 5 }
+    let span = seconds *% SECOND
+    let a = show("an interrupt during a return to the usual handlers", stops(clock_nanos() +% span))
+    let b = show("a room handed on with its content", rooms(clock_nanos() +% span))
+    let c = show("what a turn guards", turns(clock_nanos() +% span))
+    if !(a && b && c) { Proc.exit(1) }
+}

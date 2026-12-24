@@ -71,6 +71,9 @@ impl Stop {
         self.usual = usual
         self.caught = caught
     }
+    pub fn shared(self) -> (u64, u64) {
+        (addr_of(self.next).address() as u64, addr_of(self.stopped).address() as u64)
+    }
     pub fn close(mut self) { own_unwatch(addr_of_mut(mut self)) }
     @noinline
     pub fn wanted(self) -> bool {
@@ -156,4 +159,5 @@ test "the stop lies as the other side sees it" {
         addr_of(stop.watched).address()
     ]
     for i in 0..marks.len { expect marks[i] == at + 56 + 4 * i }
+    expect stop.shared() == (at as u64, at as u64 + 80)
 }

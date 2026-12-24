@@ -29,7 +29,9 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
 
 pub fn fields_mark(mut vm: Vm) {
     let from = place_of(vm)
-    around_heap(mut vm.heap, from, from + bytes_of<Vm>())
+    let (shared, own) = vm.stop.shared()
+    around_heap(mut vm.heap, from, shared)
+    around_heap(mut vm.heap, own, from + bytes_of<Vm>())
 }
 
 pub fn stack_mark(mut vm: Vm, from: u64, to: u64) {

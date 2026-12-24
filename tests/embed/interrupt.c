@@ -336,10 +336,13 @@ static void *churn(void *data) {
 	return NULL;
 }
 
+#ifndef CROWD
+#define CROWD 16
+#endif
 static void crowd(void) {
-	pthread_t threads[16];
-	for (int i = 0; i < 16; i++) CHECK(pthread_create(threads + i, NULL, churn, (void *)(size_t)i) == 0);
-	for (int i = 0; i < 16; i++) pthread_join(threads[i], NULL);
+	pthread_t threads[CROWD];
+	for (int i = 0; i < CROWD; i++) CHECK(pthread_create(threads + i, NULL, churn, (void *)(size_t)i) == 0);
+	for (int i = 0; i < CROWD; i++) pthread_join(threads[i], NULL);
 	churn(NULL);
 }
 
