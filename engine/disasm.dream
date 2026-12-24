@@ -173,6 +173,13 @@ impl Printer {
             out.push_str("  up {if u.from_register { "register" } else { "outer" }} {u.index} {u.flags}\n")
         }
         self.code(mut out, f)
+        for (i, c) in self.unit.constants_of(f).iter().enumerate() {
+            if c.kind() == EvalScope {
+                out.push_str("  k{i} ");
+                self.constant(mut out, c);
+                out.push('\n')
+            }
+        }
         for h in self.unit.handlers_of(f) {
             out.push_str("  handler {h.start}..{h.end} -> {h.target} live {h.live}\n")
         }

@@ -12,7 +12,7 @@ use compile_pattern
 use compile_stmt
 use here.here
 use compile_module.Scan
-use names.{Name, Text}
+use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
 use peephole.{fuse_pairs, peephole}
 use pool.{Index, Pool, Run}
 use resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
@@ -310,9 +310,17 @@ impl Compiler {
         let name = self.r.tree.names.intern_text(text)
         if self.is_index_name(name) { self.digits(name) } else { Constant.of(Atom, name.at) }
     }
-    pub fn name_value(mut self, name: Name) -> Constant
+    pub fn spelled(mut self, name: Name) -> Name
         needs Alloc
     {
+        if name.at < LEXED_WORDS as u32 || name.at >= FIRST_OWN { return name }
+        let text = self.r.tree.names.text_of(name)
+        self.r.tree.names.intern_text(text)
+    }
+    pub fn name_value(mut self, given: Name) -> Constant
+        needs Alloc
+    {
+        let name = self.spelled(given)
         if self.is_index_name(name) { self.digits(name) } else { Constant.of(Atom, name.at) }
     }
     pub fn string_value(mut self, name: Name) -> Constant
@@ -469,8 +477,8 @@ impl Compiler {
                 let next = self.patch_label(target)
                 if next == NO_LABEL || next == label { break }
                 label = next
+                self.g.patches[i].label = label
             }
-            self.g.patches[i].label = label
         }
     }
 
