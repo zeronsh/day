@@ -11,6 +11,7 @@ use key.Key
 use builtin_regexp.{regexp_answers, regexp_through}
 use layout.{Cursor, Gc, Object, REGEXP, STRING_OBJECT, Symbol, Text, Thrown, Wrapper}
 use native.{Member, arg, method, same, tag}
+use property.get_index
 use quick
 use shape.HIDDEN
 use gc.claim
@@ -23,17 +24,16 @@ use string.{
 }
 use throw.{range_error, type_error}
 use unicode.{
-    is_space, is_well_formed, make_well_formed, narrow_case, narrow_same, narrow_upper_wide,
-    next_lone, wide_case
+    is_space, is_well_formed, make_well_formed, narrow_case, narrow_same, next_lone, wide_case
 }
 use unicode_norm.{Form, plain_order, surely_normal}
-use value.{UNDEFINED, Value}
+use value.{FALSE, UNDEFINED, Value}
 use vm.Vm
 
 const DOLLAR: Chars = Narrow(b"$")
 
 pub const STRING: [Member; 51] = [
-    method("at", 1, string_at),
+    method("at", 1, string_at, quick.STRING_AT),
     method("charAt", 1, string_char_at, quick.CHAR_AT),
     method("charCodeAt", 1, string_char_code_at, quick.CHAR_CODE_AT),
     method("codePointAt", 1, string_code_point_at, quick.CODE_POINT_AT),
@@ -53,11 +53,11 @@ pub const STRING: [Member; 51] = [
     method("replace", 2, string_replace, quick.STRING_REPLACE),
     method("replaceAll", 2, string_replace_all),
     method("search", 1, string_search),
-    method("slice", 2, string_slice),
+    method("slice", 2, string_slice, quick.STRING_CUT),
     method("split", 2, string_split),
     method("startsWith", 1, string_starts_with),
     method("substr", 2, string_substr),
-    method("substring", 2, string_substring),
+    method("substring", 2, string_substring, quick.STRING_CUT),
     method("toLocaleLowerCase", 0, string_to_lower),
     method("toLocaleUpperCase", 0, string_to_upper),
     method("toLowerCase", 0, string_to_lower),
@@ -121,36 +121,33 @@ fn this_text_other(mut vm: Vm, this: Value) -> Gc<Text>
     vm.to_text(this)?
 }
 
-fn within(f: f64, n: usize) -> usize
+fn within(f: f64, n: u32) -> u32
     ensures result <= n
 {
-    if f > 0.0 { min(f as usize, n) } else { 0 }
+    if f > 0.0 { min(f as u32, n) } else { 0 }
 }
 
-fn relative_index(mut vm: Vm, v: Value, n: usize, absent: usize) -> usize
+@noinline
+fn index_of(mut vm: Vm, v: Value, n: u32, absent: u32, ahead: u32) -> u32
     fails Thrown
     requires absent <= n
     ensures result <= n
 {
+    if likely(v.is_int()) {
+        let i = v.to_int() as i64
+        return (if i < 0 { i + ahead as i64 } else { i }).clamp(0, n as i64) as u32
+    }
     if v == UNDEFINED { return absent }
-    let f = vm.to_integer(v)?
-    within(if f < 0.0 { f + n as f64 } else { f }, n)
+    far_index(mut vm, v, n, ahead)?
 }
 
-fn clamped_index(mut vm: Vm, v: Value, n: usize, absent: usize) -> usize
+@noinline
+fn far_index(mut vm: Vm, v: Value, n: u32, ahead: u32) -> u32
     fails Thrown
-    requires absent <= n
     ensures result <= n
 {
-    if v == UNDEFINED { return absent }
-    within(vm.to_integer(v)?, n)
-}
-
-fn unit_place(mut vm: Vm, s: Gc<Text>, v: Value) -> usize?
-    fails Thrown
-{
     let f = vm.to_integer(v)?
-    if f >= 0.0 && f < s.len as f64 { Some(f as usize) } else { None }
+    within(if f < 0.0 { f + ahead as f64 } else { f }, n)
 }
 
 pub fn symbol_text(mut vm: Vm, s: Gc<Symbol>) -> Gc<Text>
@@ -180,34 +177,32 @@ pub fn string_new(mut vm: Vm, this: Value, args: [Value]) -> Value
     vm.string_object(s, proto)?.value()
 }
 
+@noinline
+fn unit_of(mut vm: Vm, v: Value) -> u16
+    fails Thrown
+{
+    vm.to_int32(v)? as u16
+}
+
 fn string_from_char_code(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    if args.len == 1 {
-        let unit = vm.to_int32(args[0])? as u16
-        return char_text(mut vm, unit)?.value()
-    }
-    if args.is_empty() { return vm.empty().value() }
-    let few = new_narrow(mut vm, args.len)?
+    var out = vm.empty()
+    var wide = false
     for i in 0..args.len {
-        let unit = vm.to_int32(args[i])? as u16
-        if unit > 0xff {
-            return wide_units(mut vm, Narrow(few.narrow(0, i)), unit, args[i + 1..])?.value()
+        let v = args[i]
+        let unit = if likely(v.is_int()) { v.to_int() as u16 } else { unit_of(mut vm, v)? }
+        if args.len == 1 { return char_text(mut vm, unit)?.value() }
+        if i == 0 { out = new_narrow(mut vm, args.len)? }
+        if unit > 0xff && !wide {
+            let all = new_wide(mut vm, args.len)?
+            leaf_put(all, 0, Narrow(out.narrow(0, i)))
+            out = all
+            wide = true
         }
-        few.narrow_room(i, 1).fill(unit as u8)
+        if wide { out.wide_room(i, 1).fill(unit) } else { out.narrow_room(i, 1).fill(unit as u8) }
     }
-    few.value()
-}
-
-@noinline
-fn wide_units(mut vm: Vm, before: Chars, unit: u16, args: [Value]) -> Gc<Text>
-    fails Thrown
-{
-    var out = Builder.with_room(mut vm, before.len() + 1 + args.len, true)?
-    out.chars(mut vm, before)?
-    out.unit(mut vm, unit)?
-    for v in args { out.unit(mut vm, vm.to_int32(v)? as u16)? }
-    out.finish(mut vm)?
+    out.value()
 }
 
 fn string_from_code_point(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -232,53 +227,66 @@ fn string_raw(mut vm: Vm, this: Value, args: [Value]) -> Value
     let length = vm.get(raw, vm.names.length)?
     let n = vm.to_length(length)?
     var out = Builder {}
-    for i in 0..n {
-        let key = vm.to_key(Value.long(i))?
-        let part = vm.get(raw, key)?
-        out.text(mut vm, vm.to_text(part)?)?
-        if i + 1 < n && i + 1 < args.len as i64 {
-            out.text(mut vm, vm.to_text(args[i as usize + 1])?)?
+    for i in 0..n * 2 -| 1 {
+        let v = if i % 2 == 0 {
+            get_index(mut vm, raw, i / 2)?
+        } else {
+            if i / 2 + 1 >= args.len as i64 { continue }
+            args[i as usize / 2 + 1]
         }
+        out.text(mut vm, vm.to_text(v)?)?
     }
     out.finish(mut vm)?.value()
+}
+
+const AT: u8 = 0
+const CHAR: u8 = 1
+const CODE: u8 = 2
+const POINT: u8 = 3
+
+fn unit_read(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
+    fails Thrown
+{
+    let s = this_text(mut vm, this)?
+    let v = arg(args, 0)
+    var at = if likely(v.is_int()) { v.to_int() as i64 } else { vm.to_integer(v)? as i64 }
+    let text = vm.chars_near(s)?
+    if how == AT && at < 0 { at +%= text.len() as i64 }
+    let i = at as usize
+    if i >= text.len() {
+        return match how {
+            CHAR => vm.empty().value()
+            CODE => Value.double(f64.NAN)
+            _ => UNDEFINED
+        }
+    }
+    if how == POINT { return Value.int(text.code_point(i).0 as i32) }
+    let unit = text.at(i)
+    if how == CODE { Value.int(unit as i32) } else { char_text(mut vm, unit)?.value() }
 }
 
 fn string_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let f = vm.to_integer(arg(args, 0))?
-    let at = if f < 0.0 { f + s.len as f64 } else { f }
-    if at < 0.0 || at >= s.len as f64 { return UNDEFINED }
-    let unit = vm.chars(s)?.at_or(at as usize)
-    char_text(mut vm, unit)?.value()
+    unit_read(mut vm, this, args, AT)?
 }
 
 fn string_char_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let Some(i) = unit_place(mut vm, s, arg(args, 0))? else { return vm.empty().value() }
-    let unit = vm.chars(s)?.at_or(i)
-    char_text(mut vm, unit)?.value()
+    unit_read(mut vm, this, args, CHAR)?
 }
 
 fn string_char_code_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let Some(i) = unit_place(mut vm, s, arg(args, 0))? else { return Value.double(f64.NAN) }
-    Value.int(vm.chars(s)?.at_or(i) as i32)
+    unit_read(mut vm, this, args, CODE)?
 }
 
 fn string_code_point_at(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let Some(i) = unit_place(mut vm, s, arg(args, 0))? else { return UNDEFINED }
-    let text = vm.chars(s)?
-    if i >= text.len() { return UNDEFINED }
-    Value.int(text.code_point(i).0 as i32)
+    unit_read(mut vm, this, args, POINT)?
 }
 
 fn string_concat(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -302,73 +310,79 @@ pub fn is_regexp(mut vm: Vm, v: Value) -> bool
     if matcher != UNDEFINED { matcher.truthy() } else { v.kind() == REGEXP }
 }
 
-fn search_operands(mut vm: Vm, this: Value, args: [Value]) -> (Gc<Text>, Gc<Text>)
+const STARTS: u8 = 0
+const ENDS: u8 = 1
+const HOLDS: u8 = 2
+const FIRST: u8 = 3
+const LAST: u8 = 4
+
+fn searched(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     fails Thrown
 {
     let s = this_text(mut vm, this)?
-    let v = arg(args, 0)
-    if is_regexp(mut vm, v)? {
+    let (v, place) = (arg(args, 0), arg(args, 1))
+    if how <= HOLDS && is_regexp(mut vm, v)? {
         fail type_error(mut vm, "First argument must not be a regular expression")
     }
-    (s, vm.to_text(v)?)
-}
-
-fn stands_at(text: Chars, wanted: Chars, at: usize) -> bool {
-    at <= text.len() &&
-        wanted.len() <= text.len() - at &&
-        text.sub(at, at + wanted.len()).equal(wanted)
+    let p = vm.to_text(v)?
+    var at = 0u32
+    if place != UNDEFINED {
+        if how == LAST && !place.is_int() {
+            let f = vm.to_number(place)?
+            at = if f == f { within(f, s.len) } else { s.len }
+        } else {
+            at = index_of(mut vm, place, s.len, 0, 0)?
+        }
+    } else if how == ENDS || how == LAST {
+        at = s.len
+    }
+    var at = at as usize
+    let text = vm.chars_near(s)?
+    let wanted = vm.chars_near(p)?
+    if how <= ENDS {
+        if how == ENDS {
+            if wanted.len() > at { return FALSE }
+            at -= wanted.len()
+        }
+        return Value.bool(
+            at <= text.len() &&
+                wanted.len() <= text.len() - at &&
+                text.sub(at, at + wanted.len()).equal(wanted)
+        )
+    }
+    let found = if how == LAST { text.find_last(wanted, at) } else { text.find(wanted, at) }
+    if how == HOLDS { return Value.bool(found is Some(_)) }
+    Value.int(if found is Some(i) { i as i32 } else { -1 })
 }
 
 fn string_starts_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let (s, wanted) = search_operands(mut vm, this, args)?
-    let at = clamped_index(mut vm, arg(args, 1), s.len as usize, 0)?
-    let text = vm.chars(s)?
-    Value.bool(stands_at(text, vm.chars(wanted)?, at))
+    searched(mut vm, this, args, STARTS)?
 }
 
 fn string_ends_with(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let (s, wanted) = search_operands(mut vm, this, args)?
-    let n = s.len as usize
-    let end = clamped_index(mut vm, arg(args, 1), n, n)?
-    if wanted.len as usize > end { return Value.bool(false) }
-    let text = vm.chars(s)?
-    Value.bool(stands_at(text, vm.chars(wanted)?, end - wanted.len as usize))
+    searched(mut vm, this, args, ENDS)?
 }
 
 fn string_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let (s, wanted) = search_operands(mut vm, this, args)?
-    let at = clamped_index(mut vm, arg(args, 1), s.len as usize, 0)?
-    let text = vm.chars(s)?
-    Value.bool(text.find(vm.chars(wanted)?, at) is Some(_))
+    searched(mut vm, this, args, HOLDS)?
 }
-
-fn place(at: usize?) -> Value { Value.int(if at is Some(i) { i as i32 } else { -1 }) }
 
 fn string_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let wanted = vm.to_text(arg(args, 0))?
-    let at = clamped_index(mut vm, arg(args, 1), s.len as usize, 0)?
-    let text = vm.chars(s)?
-    place(text.find(vm.chars(wanted)?, at))
+    searched(mut vm, this, args, FIRST)?
 }
 
 fn string_last_index_of(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let wanted = vm.to_text(arg(args, 0))?
-    let f = vm.to_number(arg(args, 1))?
-    let at = if f == f { within(f, s.len as usize) } else { s.len as usize }
-    let text = vm.chars(s)?
-    place(text.find_last(vm.chars(wanted)?, at))
+    searched(mut vm, this, args, LAST)?
 }
 
 fn string_is_well_formed(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -400,12 +414,12 @@ fn string_locale_compare(mut vm: Vm, this: Value, args: [Value]) -> Value
     if s == other { return Value.int(0) }
     let a = vm.chars(s)?
     let b = vm.chars(other)?
-    let order = plain_order(a, b) else { canonical_order(mut vm, a, b)? }
+    let order = plain_order(a, b) else { reformed(mut vm, a, b, None)?.1 }
     Value.int((order > 0) as i32 - (order < 0) as i32)
 }
 
 @noinline
-fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32
+fn reformed(mut vm: Vm, a: Chars, b: Chars, form: Form?) -> (Gc<Text>?, i32)
     fails Thrown
 {
     let units = a.len() + b.len()
@@ -413,7 +427,9 @@ fn canonical_order(mut vm: Vm, a: Chars, b: Chars) -> i32
     let mark = scratch_open(mut vm)?
     defer vm.scratch.close(units > SMALL)
     provide Alloc = Fixed { buffer: mut mark.place() }
-    vm.forms.compare(a, b)
+    let Some(form) = form else { return (None, vm.forms.compare(a, b)) }
+    let Some(made) = vm.forms.normalize(a, form) else { return (None, 0) }
+    (Some(text_of(mut vm, Wide(made))?), 0)
 }
 
 const NORMAL_WORK: i64 = 16
@@ -434,21 +450,9 @@ fn string_normalize(mut vm: Vm, this: Value, args: [Value]) -> Value
         }
         form = FORMS[i]
     }
-    normalized(mut vm, s, form)?.value()
-}
-
-@noinline
-fn normalized(mut vm: Vm, s: Gc<Text>, form: Form) -> Gc<Text>
-    fails Thrown
-{
     let text = vm.chars(s)?
-    if surely_normal(text, form) == text.len() { return s }
-    if !claim(mut vm, text.len() as i64 * NORMAL_WORK) { fail ran_out(mut vm) }
-    let mark = scratch_open(mut vm)?
-    defer vm.scratch.close(text.len() > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place() }
-    let Some(units) = vm.forms.normalize(text, form) else { return s }
-    text_of(mut vm, Wide(units))?
+    if surely_normal(text, form) == text.len() { return s.value() }
+    reformed(mut vm, text, Narrow([]), Some(form))?.0.or(s).value()
 }
 
 fn string_repeat(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -528,34 +532,43 @@ fn string_pad_end(mut vm: Vm, this: Value, args: [Value]) -> Value
     padded(mut vm, this, args, false)?
 }
 
-fn string_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+const SLICE: u8 = 0
+const SUBSTRING: u8 = 1
+const SUBSTR: u8 = 2
+
+fn cut(mut vm: Vm, this: Value, args: [Value], how: u8) -> Value
     fails Thrown
 {
     let s = this_text(mut vm, this)?
-    let n = s.len as usize
-    let from = relative_index(mut vm, arg(args, 0), n, 0)?
-    let to = relative_index(mut vm, arg(args, 1), n, n)?
-    slice(mut vm, s, from, to)?.value()
+    let n = s.len
+    let ahead = if how == SUBSTRING { 0 } else { n }
+    let from = index_of(mut vm, arg(args, 0), n, 0, ahead)?
+    let v = arg(args, 1)
+    if how == SUBSTR {
+        let count = index_of(mut vm, v, n - from, n - from, 0)?
+        return slice(mut vm, s, from as usize, (from + count) as usize)?.value()
+    }
+    let to = index_of(mut vm, v, n, n, ahead)?
+    if how == SUBSTRING && to < from { return slice(mut vm, s, to as usize, from as usize)?.value() }
+    slice(mut vm, s, from as usize, to as usize)?.value()
+}
+
+fn string_slice(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    cut(mut vm, this, args, SLICE)?
 }
 
 fn string_substring(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let n = s.len as usize
-    let from = clamped_index(mut vm, arg(args, 0), n, 0)?
-    let to = clamped_index(mut vm, arg(args, 1), n, n)?
-    slice(mut vm, s, min(from, to), max(from, to))?.value()
+    cut(mut vm, this, args, SUBSTRING)?
 }
 
 fn string_substr(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let s = this_text(mut vm, this)?
-    let n = s.len as usize
-    let from = relative_index(mut vm, arg(args, 0), n, 0)?
-    let count = clamped_index(mut vm, arg(args, 1), n - from, n - from)?
-    slice(mut vm, s, from, from + count)?.value()
+    cut(mut vm, this, args, SUBSTR)?
 }
 
 @derive(Eq)
@@ -607,19 +620,13 @@ pub fn string_delegate(
         let s = vm.to_text(this)?
         return Some(regexp_through(mut vm, how, o, s, extra)?)
     }
-    if how == MatchAll {
-        require_global(
-            mut vm,
-            pattern,
+    if how == MatchAll || how == ReplaceAll {
+        let message = if how == MatchAll {
             "String.prototype.matchAll called with a non-global RegExp argument"
-        )?
-    }
-    if how == ReplaceAll {
-        require_global(
-            mut vm,
-            pattern,
+        } else {
             "String.prototype.replaceAll called with a non-global RegExp argument"
-        )?
+        }
+        require_global(mut vm, pattern, message)?
     }
     let run = vm.get(pattern, how.key(vm))?
     if run.is_nullish() { return None }
@@ -676,16 +683,17 @@ fn substitute(mut out: Builder, mut vm: Vm, template: Chars, text: Chars, at: us
         out.chars(mut vm, template.sub(i, next))?
         if next >= template.len() { return }
         i = min(next + 2, template.len())
-        match template.at_or(next + 1) {
-            0x24 => out.chars(mut vm, DOLLAR)?
-            0x26 => out.chars(mut vm, text.sub(at, end))?
-            0x60 => out.chars(mut vm, text.sub(0, at))?
-            0x27 => out.chars(mut vm, text.sub(end, text.len()))?
+        let put = match template.at_or(next + 1) {
+            0x24 => DOLLAR
+            0x26 => text.sub(at, end)
+            0x60 => text.sub(0, at)
+            0x27 => text.sub(end, text.len())
             _ => {
-                out.chars(mut vm, DOLLAR)?
                 i = next + 1
+                DOLLAR
             }
         }
+        out.chars(mut vm, put)?
     }
 }
 
@@ -702,17 +710,20 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     let p = vm.to_text(pattern)?
     let runs = replacement.is_callable()
     let t = if runs { vm.empty() } else { vm.to_text(replacement)? }
-    let text = vm.chars(s)?
-    let wanted = vm.chars(p)?
+    let text = vm.chars_near(s)?
+    let wanted = vm.chars_near(p)?
     let template = vm.chars(t)?
     let Some(first) = text.find(wanted, 0) else { return s.value() }
     if !runs && !all && template.find(DOLLAR, 0) is None {
         return spliced(mut vm, text, first, first + wanted.len(), template)?.value()
     }
-    if !runs { return woven(mut vm, None, text, wanted, template, first, all, s, p)?.value() }
-    let each = callback_open(mut vm, replacement, UNDEFINED, 3)?
-    let out = try woven(mut vm, Some(each), text, wanted, template, first, all, s, p)
-    each.close(mut vm)
+    let each = if runs {
+        Some(callback_open(mut vm, replacement, UNDEFINED, 3)?)
+    } else {
+        None
+    }
+    let out = try woven(mut vm, each, text, wanted, template, first, all, s, p)
+    if each is Some(cb) { cb.close(mut vm) }
     out?.value()
 }
 
@@ -812,16 +823,20 @@ fn string_split(mut vm: Vm, this: Value, args: [Value]) -> Value
     let p = vm.to_text(separator)?
     if limit == 0 { return vm.array_new(0)?.value() }
     if separator == UNDEFINED { return vm.array_of([s.value()])?.value() }
-    let text = vm.chars(s)?
-    let wanted = vm.chars(p)?
+    let text = vm.chars_near(s)?
+    let wanted = vm.chars_near(p)?
     if wanted.len() == 0 {
         return split_units(mut vm, text, min(text.len(), limit as usize))?.value()
     }
     var spots = Spots.of(text, wanted.at(0))
     let one = wanted.len() == 1
-    let n = if one { min(spots.count() +| 1, limit as usize) } else { limit as usize }
-    spots = Spots.of(text, wanted.at(0))
-    let a = vm.array_new(0, if one { n as u32 } else { 0 })?
+    var (n, room) = (limit as usize, 0u32)
+    if one {
+        var counted = spots
+        n = min(counted.count() +| 1, n)
+        room = n as u32
+    }
+    let a = vm.array_new(0, room)?
     var done = 0usize
     for _ in 0..n
         invariant done <= text.len()
@@ -840,28 +855,19 @@ fn turned(mut vm: Vm, this: Value, up: bool) -> Value
     fails Thrown
 {
     let s = this_text(mut vm, this)?
-    match vm.chars(s)? {
+    match vm.chars_near(s)? {
         Narrow(from) => {
             if narrow_same(from, up) == from.len { return s.value() }
             let out = new_narrow(mut vm, from.len)?
             if likely(narrow_case(from, up, mut out.narrow_room(0, (from.len + 15) / 16 * 16))) {
                 return out.value()
             }
-            upper_wide(mut vm, from)?.value()
+            let all = new_wide(mut vm, from.len)?
+            leaf_put(all, 0, Narrow(from))
+            wide_turned(mut vm, all.wide(0, from.len), up)?.value()
         }
         Wide(from) => wide_turned(mut vm, from, up)?.value()
     }
-}
-
-@noinline
-fn upper_wide(mut vm: Vm, from: [u8]) -> Gc<Text>
-    fails Thrown
-{
-    var none = [0u16; 0]
-    let need = narrow_upper_wide(from, mut none)
-    let out = new_wide(mut vm, need.len)?
-    narrow_upper_wide(from, mut out.wide_room(0, need.len))
-    if need.is_wide() { out } else { text_of(mut vm, Wide(out.wide(0, need.len)))? }
 }
 
 @noinline
@@ -894,7 +900,7 @@ fn trimmed(mut vm: Vm, this: Value, front: bool, back: bool) -> Value
     fails Thrown
 {
     let s = this_text(mut vm, this)?
-    let text = vm.chars(s)?
+    let text = vm.chars_near(s)?
     var (from, to) = (0usize, text.len())
     while front && from < to && is_space(text.at_or(from) as u32) { from += 1 }
     while back && to > from && is_space(text.at_or(to - 1) as u32) { to -= 1 }
@@ -947,18 +953,20 @@ fn string_html<const WHICH: usize>(mut vm: Vm, this: Value, args: [Value]) -> Va
     fails Thrown
     requires WHICH < 13
 {
-    wrapped(mut vm, HTML[WHICH].0, HTML[WHICH].1, this, arg(args, 0))?
+    wrapped(mut vm, this, args, WHICH)?
 }
 
 @noinline
-fn wrapped(mut vm: Vm, open: str, close: str, this: Value, value: Value) -> Value
+fn wrapped(mut vm: Vm, this: Value, args: [Value], which: usize) -> Value
     fails Thrown
+    requires which < 13
 {
+    let (open, close) = HTML[which]
     let s = this_text(mut vm, this)?
     var out = Builder {}
     out.bytes(mut vm, open.bytes())?
     if open.ends_with("\"") {
-        let v = vm.to_text(value)?
+        let v = vm.to_text(arg(args, 0))?
         let told = vm.chars(v)?
         for i in 0..told.len() {
             let unit = told.at_or(i)

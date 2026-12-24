@@ -9,6 +9,7 @@ use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
     Gc, Rope, STRING, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown
 }
+use near.{drop_at, look}
 use space.put_word
 use std.cpu.{likely, unlikely}
 use throw.range_error
@@ -44,7 +45,7 @@ pub fn new_narrow(mut vm: Vm, n: usize) -> Gc<Text>
     s
 }
 
-@inline
+@noinline
 pub fn new_wide(mut vm: Vm, n: usize) -> Gc<Text>
     fails Thrown
 {
@@ -223,17 +224,24 @@ impl Vm {
     @inline
     pub fn empty(self) -> Gc<Text> { Gc.at(self.names.empty.bits) }
     @inline
-    pub fn chars(mut self, s: Gc<Text>) -> Chars from s
+    pub fn chars_near(mut self, s: Gc<Text>) -> Chars from s
         fails Thrown
     {
         if likely(s.is_flat()) { return atom_chars(s) }
-        self.chars_other(s)?
+        self.chars(s)?
     }
     @noinline
-    fn chars_other(mut self, s: Gc<Text>) -> Chars from s
+    pub fn chars(mut self, s: Gc<Text>) -> Chars from s
         fails Thrown
     {
-        if s.is_rope() { flatten(mut self, s, s.len as usize)? }
+        if unlikely(s.is_rope()) { return self.chars_joined(s)? }
+        leaf_chars(s)
+    }
+    @noinline
+    fn chars_joined(mut self, s: Gc<Text>) -> Chars from s
+        fails Thrown
+    {
+        flatten(mut self, s, s.len as usize)?
         slice_chars(s)
     }
 }
@@ -423,10 +431,12 @@ pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc
         let Narrow(bytes) = text else { return new_text(mut vm, text.sub(from, to))? }
         let made = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
         narrow_head(made, n as u32)
-        if n <= 16 && bytes.len - from >= 16 {
-            made.narrow_room(0, 16).write(0, bytes.read<Simd<u8, 16>>(from))
-        } else {
-            made.narrow_room(0, n).copy_from(bytes[from..to])
+        var k = 0usize
+        while k < n
+            decreases n -| k
+        {
+            drop_at(made.bits +% 16 +% k as u64, look<u8, 16>(bytes, from + k))
+            k += 16
         }
         return made
     }
@@ -439,7 +449,7 @@ pub fn slice(mut vm: Vm, s: Gc<Text>, from: usize, to: usize) -> Gc<Text>
     if to <= from { return vm.empty() }
     let n = to - from
     if n == s.len as usize { return s }
-    let text = vm.chars(s)?
+    let text = vm.chars_near(s)?
     if to > text.len() { return s }
     if n < SLICE_LEAST { return piece(mut vm, s, text, from, to)? }
     if s.is_slice() {
@@ -456,16 +466,16 @@ pub fn equal(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> bool
     if a.len != b.len { return false }
     let both = a.flags & b.flags
     if both & STR_ATOM != 0 || (both & STR_HASHED != 0 && a.shape != b.shape) { return false }
-    let left = vm.chars(a)?
-    left.equal(vm.chars(b)?)
+    let left = vm.chars_near(a)?
+    left.equal(vm.chars_near(b)?)
 }
 
 pub fn compare(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> i32
     fails Thrown
 {
     if a == b { return 0 }
-    let left = vm.chars(a)?
-    left.compare(vm.chars(b)?)
+    let left = vm.chars_near(a)?
+    left.compare(vm.chars_near(b)?)
 }
 
 pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text>

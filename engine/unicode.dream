@@ -259,23 +259,6 @@ impl Units {
     }
 }
 
-pub fn narrow_upper_wide(text: [u8], mut to: [u16]) -> Units {
-    var out = Units {}
-    for b in text {
-        let unit = match b {
-            0xdf => 0x53
-            0xb5 => 0x39c
-            0xff => 0x178
-            _ => (if turns(b, true) { b ^ 0x20 } else { b }) as u16
-        }
-        if out.len < to.len { to[out.len] = unit }
-        out.len = out.len +% 1
-        out.all |= unit
-        if b == 0xdf { out.put(0x53, mut to) }
-    }
-    out
-}
-
 pub fn code_point_before(text: [u16], i: usize) -> (u32, usize)
     requires i > 0 && i <= text.len
     ensures result.1 >= 1 && result.1 <= 2 && result.1 <= i
@@ -506,7 +489,7 @@ test "narrow text changes case like wide text"(text: [u8], up: bool) {
         expect slow == back
     } else {
         var long: Vec<u16> = [0; slow.len]
-        let made = narrow_upper_wide(text, mut long)
+        let made = wide_case(wide, up, mut long)
         expect up && long == slow && made.len == slow.len
         expect made.is_wide() == slow.iter().any(|u| u >= 0x100)
     }
