@@ -670,7 +670,13 @@ impl Resolver {
     @inline
     fn seen(self, name: Name) -> u32 {
         if name.at as usize >= self.open.len { return 0 }
-        var b = self.open[name.at as usize]
+        let b = self.open[name.at as usize]
+        if self.veil == 0 { b } else { self.seen_past_veils(b) }
+    }
+
+    @noinline
+    fn seen_past_veils(self, first: u32) -> u32 {
+        var b = first
         var v = self.veil
         while v != 0 && b != 0 {
             let veil = self.veils[v as usize]
@@ -1009,7 +1015,36 @@ impl Resolver {
         if was.noted >> 1 == self.now.at && mode == Read {
             if was.in_loop == self.fn_at(self.now).in_loop { return was.noted & 1 != 0 }
         }
-        self.touch_first(b, mode, pos)
+        if mode != Read || !self.is_ready_here(b) { return self.touch_first(b, mode, pos) }
+        self.bindings[b.at as usize].touched = true
+        if !self.pool.add_within(mut self.bound[b.at as usize].uses, pos) {
+            return self.first_read(b, pos)
+        }
+        false
+    }
+
+    @inline
+    fn is_ready_here(self, b: BindingId) -> bool {
+        let was = self.at(b)
+        match was.kind {
+            Var | Param | Let | Const | Class | CatchParam => {}
+            _ => return false
+        }
+        if was.global || self.env_at(was.env).fn_id != self.now { return false }
+        let region = self.fn_at(self.now).region
+        if was.kind == Var || was.uninit_let {
+            if !self.region_contains(was.def_region, region) { return false }
+            if was.kind == Var { return true }
+        }
+        was.init_tick != 0 && self.region_contains(was.init_region, region)
+    }
+
+    @noinline
+    fn first_read(mut self, b: BindingId, pos: u32) -> bool
+        needs Alloc
+    {
+        self.pool.add_rarely(mut self.bound[b.at as usize].uses, pos)
+        false
     }
 
     @noinline
@@ -2109,7 +2144,31 @@ impl Resolver {
         }
     }
 
+    @noinline
+    fn walk_name(mut self, x: Id, name: Name, slot: u32)
+        needs Alloc
+    {
+        if name == UNDEFINED_NAME && self.is_global_name(name) { return }
+        let ref = self.ref_name(name, Read, self.tree.pos(x))
+        self.refs[slot as usize] = ref
+        if name != ARGUMENTS { return }
+        let b = self.ref_binding(ref)
+        if self.bindings[b.at as usize].kind == Arguments { self.escape(b) }
+    }
+
+    @noinline
     pub fn walk_expr(mut self, x: Id)
+        needs Alloc
+    {
+        match self.tree.what(x) {
+            Ident { name, slot } => self.walk_name(x, name, slot)
+            Nothing | Num { .. } | Str { .. } | Null | True | False | Regex { .. } => {}
+            _ => self.walk_deeper(x)
+        }
+    }
+
+    @noinline
+    fn walk_deeper(mut self, x: Id)
         needs Alloc
     {
         if here() < self.floor {
@@ -2117,13 +2176,6 @@ impl Resolver {
             return
         }
         match self.tree.what(x) {
-            Ident { name, slot } => {
-                if name == UNDEFINED_NAME && self.is_global_name(name) { return }
-                let ref = self.ref_name(name, Read, self.tree.pos(x))
-                self.refs[slot as usize] = ref
-                let b = self.ref_binding(ref)
-                if self.bindings[b.at as usize].kind == Arguments { self.escape(b) }
-            }
             Template { parts } => self.walk_list(parts)
             Tagged { tag, parts } => {
                 self.walk_expr(tag)

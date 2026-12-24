@@ -126,7 +126,7 @@ impl Compiler {
         let list = self.r.fns[f.at as usize].free
         if !self.may_defer(self.r.pool.of(list)) { return None }
         let from = self.unit.free.len
-        var upvalues: Vec<Upvalue> = []
+        let first = self.unit.upvalues.len
         for i in 0..list.len as usize / 2 {
             let b = BindingId { at: self.r.pool.of(list)[i * 2] }
             let tdz = self.r.pool.of(list)[i * 2 + 1] % 2 == 1
@@ -139,15 +139,14 @@ impl Compiler {
             var (free, up) = self.free_of(f, b, tdz)
             if up.is_some() {
                 if self.r.bindings[up.at as usize].boxed { free.flags += FREE_BOXED }
-                free.upvalue = upvalues.len as u16
-                upvalues.push(self.describe(up))
+                free.upvalue = (self.unit.upvalues.len -| first) as u16
+                let told = self.describe(up)
+                self.unit.upvalues.push(told)
             }
             self.unit.free.push(free)
         }
-        if upvalues.len != 0 {
-            let last = upvalues.len - 1
-            upvalues[last].flags += UPVALUE_LAST
-        }
+        let end = self.unit.upvalues.len
+        if end > first { self.unit.upvalues[end - 1].flags += UPVALUE_LAST }
         let func = self.r.func_of(f)
         let (own, start, end) = (func.name, func.pos, func.end)
         let (parameters_at, seen) = (func.params_pos, func.known)
@@ -166,8 +165,6 @@ impl Compiler {
         let (parameters, length, is_named) = (known.parameters, known.length, known.is_named)
         let label = self.name_value(if own.is_some() { own } else { name })
         let host = self.r.kind_of(self.r.host_fn(f))
-        let first = self.unit.upvalues.len
-        self.unit.upvalues.extend(upvalues)
         self.unit.functions.push(Function {
             name: label
             flags: known.flags | LAZY
