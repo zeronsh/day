@@ -2,12 +2,13 @@
 cd "$(dirname "$0")/../.."
 dream=${DREAM:-$HOME/.cache/day-engines/dream/dream}
 run() { perl -e 'alarm shift; exec @ARGV' "${SECONDS_EACH:-20}" build/day-watch "$@" 2>&1; }
+room=${MEGABYTES:-64}
 timeless() { printf %s "$1" | grep -v "^ms "; }
 if [ "$1" = --one ]; then
-	want=$(run "$2" 0 0 0 0 64)
+	want=$(run "$2" 0 0 0 0 "$room")
 	case "$want" in *ncaught*|*fatal*|*panic*) echo "$2: $want"; exit 1 ;; esac
 	for trial in "0 0 1 0" "50 300 1 0" "7 0 50 0" "0 1000 1 0" "0 0 1 2147483650"; do
-		got=$(run "$2" $trial 64)
+		got=$(run "$2" $trial "$room")
 		if [ $? = 142 ]; then
 			echo "$2 ($trial): not finished in ${SECONDS_EACH:-20} s"
 		elif [ "$(timeless "$got")" != "$(timeless "$want")" ]; then
