@@ -210,8 +210,7 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
 {
     let a = made.a
     let fresh = made.fresh && a.is_dense() && n == a.count()
-    let plainly = v.array() is Some(e) && vm.spreads_plainly(e)?
-    if !plainly && !vm.spreads(v)? {
+    if !vm.spreads(v)? {
         if n >= SAFE_LENGTH { fail too_far(mut vm) }
         if fresh { vm.array_push(a, v)? } else { made.define(mut vm, n, v)? }
         return n +% 1
@@ -229,10 +228,49 @@ fn concat_one(mut vm: Vm, made: Made, n: i64, v: Value) -> i64
     end
 }
 
+fn piece_count(mut vm: Vm, v: Value) -> i64?
+    fails Thrown
+    ensures match result { Some(n) => n >= 0, None => true }
+{
+    let Some(o) = v.object() else { return Some(1) }
+    if o.kind() == ARRAY && vm.spreads_plainly(o)? && vm.is_plain(o) {
+        Some(o.count())
+    } else {
+        None
+    }
+}
+
+fn piece_put(a: Gc<Object>, at: i64, v: Value) -> i64 {
+    if v.array() is Some(e) {
+        a.put_all(at, e.values())
+        return at +% e.count()
+    }
+    a.element_put(at as u32, v)
+    at +% 1
+}
+
+fn concat_plain(mut vm: Vm, o: Value, args: [Value]) -> Gc<Object>?
+    fails Thrown
+{
+    let Some(first) = piece_count(mut vm, o)? else { return None }
+    if !vm.species_untouched(Gc.at(o.bits))? { return None }
+    var n = first
+    for v in args {
+        let Some(more) = piece_count(mut vm, v)? else { return None }
+        n +|= more
+    }
+    if n >= EAGER { return None }
+    let a = vm.array_new(n as u32)?
+    var at = piece_put(a, 0, o)
+    for v in args { at = piece_put(a, at, v) }
+    Some(a)
+}
+
 pub fn array_concat(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     let o = vm.to_object(this)?
+    if concat_plain(mut vm, o.value(), args)? is Some(a) { return a.value() }
     var room = dense_count(o.value())
     for v in args { room +%= dense_count(v) }
     let made = vm.species_create(o, 0, max(room, 0))?
