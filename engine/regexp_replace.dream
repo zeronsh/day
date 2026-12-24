@@ -202,11 +202,10 @@ fn replace_runs(mut vm: Vm, found: Search, text: [u8], runs: Runs, with: [u8]) -
     found.told(mut vm)
     let (count, units) = runs.measured()
     let size = text.len -| units +| count.checked_mul(with.len).or(usize.MAX)
-    if size == 0 { return vm.empty().value() }
     let s = new_narrow(mut vm, size)?
     let last = fill(mut s.narrow_room(0, size), text, runs, with)
     vm.regexps.told.from = last
-    if size == 1 { text_of(mut vm, Narrow(s.narrow(0, 1)))?.value() } else { s.value() }
+    if size <= 1 { text_of(mut vm, Narrow(s.narrow(0, size)))?.value() } else { s.value() }
 }
 
 @noinline
@@ -255,16 +254,19 @@ fn replace_ours(mut vm: Vm, r: Gc<RegExp>, s: Gc<Text>, replacement: Value) -> V
         let argc = p.groups as u64 + 2 + (p.n_names > 0) as u64
         cb = Some(callback_open(mut vm, replacement, UNDEFINED, argc)?)
     }
-    var copied = 0usize
+    var (copied, first) = (0usize, true)
     loop {
         let (from, end) = (found.found.from(), found.found.end())
         let next = found.after()
         if sticky && !every { r.now().last_index = Value.int(end as i32) }
         pieces.keep(mut vm, text, copied, from)?
         copied = end
-        found.told(mut vm)
+        if cb is None || first {
+            found.told(mut vm)
+            vm.regexps.told.repeats = every && cb is Some(_)
+            first = false
+        }
         if cb is Some(cb) {
-            vm.regexps.told.repeats = every
             let made = called(mut vm, cb, found)?
             let more = vm.chars(made)?
             pieces.put(mut vm, text, more)?
