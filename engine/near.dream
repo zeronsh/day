@@ -10,7 +10,7 @@ pub fn ahead<T: Copy, const N: usize>(text: [T], at: usize) -> Simd<T, N>?
     requires at <= text.len
 {
     let from = slice_ptr(text).address() +% at *% size_of<T>()
-    if unlikely(from & (PAGE - 1) > PAGE - N *% size_of<T>()) { return None }
+    if unlikely(text.len - at < N) && from & (PAGE - 1) > PAGE - N *% size_of<T>() { return None }
     Some(simd_load(int_to_ptr<T>(from)))
 }
 

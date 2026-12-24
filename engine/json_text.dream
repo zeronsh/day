@@ -1,5 +1,5 @@
 use base64.hex_value
-use number_read.{Unit, eight_value, parse_f64}
+use number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
 
@@ -8,6 +8,7 @@ const QUOTE: u32 = 34
 const SLASH: u32 = 92
 const BLOCK: usize = 64
 const ROOM: usize = 6
+const DIGITS_MOST: usize = 19
 const ZEROS: u64 = 0x3030_3030_3030_3030
 const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
 const LETTERS: [u8] = b"0123456789abcdef"
@@ -323,7 +324,7 @@ fn number_at<T: Letter>(text: [T], from: usize, start: usize, minus: bool) -> (N
     }
     let value = eight_value(word << 64 - count * 8)
     if next == 46 {
-        if decimal(text, end + 1, value) is Some((size, end)) {
+        if decimal(text, end + 1, value, DIGITS_MOST - count as usize) is Some((size, end)) {
             return (settled(if minus { -size } else { size }), end)
         }
         return number_rest(text, from, start, end)?
@@ -364,18 +365,31 @@ fn settled(x: f64) -> Number {
 }
 
 @noinline
-fn decimal<T: Letter>(text: [T], from: usize, whole: u64) -> (f64, usize)?
+fn decimal<T: Letter>(text: [T], from: usize, whole: u64, most: usize) -> (f64, usize)?
     requires from <= text.len
     ensures result is Some(r) implies from < r.1 && r.1 <= text.len
 {
-    if text.len - from < 8 { return None }
-    let word = T.eight(text, from) ^ ZEROS
-    let others = other_places(word)
-    let count = others.trailing_zeros() / 8
-    if count == 0 || count > 7 || at(text, from + count as usize) | 32 == 101 { return None }
-    let scale = TENS[count as usize] as u64
-    let value = whole *% scale +% eight_value(word << 64 - count * 8)
-    Some((value as i64 as f64 / scale as i64 as f64, from + count as usize))
+    var i = from
+    var value = whole
+    while text.len - i >= 8 && i - from <= most
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let word = T.eight(text, i) ^ ZEROS
+        let count = other_places(word).trailing_zeros() / 8
+        if count > 7 {
+            value = value *% 100_000_000 +% eight_value(word)
+            i += 8
+            continue
+        }
+        let scale = TENS[count as usize] as u64
+        if count > 0 { value = value *% scale +% eight_value(word << 64 - count * 8) }
+        i += count as usize
+        if i == from || i - from > most || at(text, i) | 32 == 101 { return None }
+        if likely(i - from < 8) { return Some((value as i64 as f64 / scale as i64 as f64, i)) }
+        return Some((decimal_to_f64(value, -((i - from) as i32)), i))
+    }
+    None
 }
 
 @inline

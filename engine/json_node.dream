@@ -1,4 +1,3 @@
-use frame.Grid
 use gc.{alloc, barrier_cell}
 use json_text.plain_end
 use key.{Key, NONE}
@@ -16,7 +15,9 @@ pub const DEEPEST_NODE: u8 = 30
 const EXACT_MOST: u32 = 13
 
 pub const ROOT: u32 = 0
-pub const LOOSE: u32 = 1
+pub const LOOSE: u32 = 64
+const NODE: usize = 64
+pub const HEADED_MOST: u64 = 14
 
 @ordered
 pub struct Node {
@@ -33,9 +34,8 @@ pub struct Node {
     parent: u16
     pub depth: u8
     kids: u8
-    pub exact: bool
-    plain: bool
-    spare: u32
+    pub plain: bool
+    spare: [u8; 5]
 }
 
 @ordered
@@ -55,7 +55,7 @@ pub type Path = [Key; 32]
 impl Vm {
     @inline
     pub fn node(self, n: u32) -> Gc<Node> {
-        Grid<Node, NODES> { at: self.nodes.book.bits +% 16 }.cell(n as usize % NODES)
+        Gc.at(self.nodes.book.bits +% 16 +% n as u64)
     }
     pub fn nodes_open(mut self)
         fails Thrown
@@ -65,12 +65,14 @@ impl Vm {
         self.nodes = Nodes {}
         self.nodes_grow(FEWEST)?
         self.nodes.used = 2
+        self.node(ROOT).now().want = 0xffff
+        self.node(LOOSE).now().want = 0xffff
         self.nodes.proto = proto
     }
     fn nodes_grow(mut self, room: usize)
         fails Thrown
     {
-        let book = alloc(mut self, 16 + room * 64, INTERNAL)?.to<Book>()
+        let book = alloc(mut self, 16 + room * NODE, INTERNAL)?.to<Book>()
         book.now().room = room as u64
         if self.nodes.book.get() is Some(old) {
             let n = min(old.room as usize, room)
@@ -113,15 +115,17 @@ impl Vm {
         if self.nodes.book.get() is Some(book) && self.nodes.used >= book.room as usize {
             self.nodes_grow(min(book.room as usize * 2 + 1, NODES))?
         }
-        let n = self.nodes.used as u32
+        let n = (self.nodes.used * NODE) as u32
         self.nodes.used += 1
         let bytes = s.narrow(0, s.len as usize)
         let plain = plain_end(bytes, 0) == bytes.len && !bytes.contains(255)
         var text = [0u8; 16]
-        text[0] = b'"'
-        for k in 0..min(bytes.len, 15) { text[k + 1] = bytes[k] }
-        if bytes.len < 15 { text[bytes.len + 1] = b'"' }
-        if bytes.len < 14 { text[bytes.len + 2] = b':' }
+        if plain {
+            text[0] = b'"'
+            for k in 0..min(bytes.len, 15) { text[k + 1] = bytes[k] }
+            if bytes.len < 15 { text[bytes.len + 1] = b'"' }
+            if bytes.len < 14 { text[bytes.len + 2] = b':' }
+        }
         let above = self.node(parent)
         let exact = plain && s.len <= EXACT_MOST
         self.node(n).write(Node {
@@ -130,7 +134,7 @@ impl Vm {
             shape: Link.none(),
             head: 0,
             step: s.len + 3,
-            want: if !plain { 0 } else if exact { ((1u32 << s.len + 3) - 1) as u16 } else { 0xffff },
+            want: if exact { ((1u32 << s.len + 3) - 1) as u16 } else { 0xffff },
             next: 0,
             first: 0,
             child: 0,
@@ -138,9 +142,8 @@ impl Vm {
             parent: parent as u16,
             depth: above.depth + 1,
             kids: 0,
-            exact,
             plain,
-            spare: 0
+            spare: [0; 5]
         })
         above.now().child = n as u16
         above.now().kids += 1
@@ -160,7 +163,7 @@ impl Vm {
             s = next
         }
         self.node(n).now().shape = s.link()
-        self.node(n).now().head = s.header
+        if s.header >> 56 <= HEADED_MOST { self.node(n).now().head = s.header }
         self.nodes_changed()
         Some(s)
     }

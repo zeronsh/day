@@ -17,9 +17,8 @@ use throw.syntax_error
 use value.{EMPTY, FALSE, NULL, TRUE, Value}
 use vm.Vm
 
-const TOP: u64 = 0
-const ROW: u64 = 1
-const KEYED: u64 = 2
+const ROW: u32 = 0x10000
+const TOP: u32 = 0x20000
 const FLUSH: u64 = 4096
 const TRIES: usize = 8
 const QUOTE: u32 = 34
@@ -123,17 +122,16 @@ fn hits<T: Source>(text: [T], at: usize, n: Gc<Node>) -> bool {
     if at > text.len { return false }
     let Some(units) = T.start(text, at) else { return false }
     let same = units.lanes_eq(Simd.load(n.text)).mask()
-    if likely(~same & n.want as u32 == 0) && text.len - at >= n.step as usize {
-        return likely(n.exact) || hits_long(text, at, n)
-    }
-    false
+    if ~same & n.want as u32 != 0 { return false }
+    if unlikely(n.step > 16) { return hits_long(text, at, n) }
+    likely(n.step as usize <= text.len - at)
 }
 
 @noinline
 fn hits_long<T: Source>(text: [T], at: usize, n: Gc<Node>) -> bool {
     let Some(s) = n.key.text() else { return false }
     let len = s.len as usize
-    if n.want == 0 || at >= text.len || text.len - at < len + 3 { return false }
+    if !n.plain || at >= text.len || text.len - at < len + 3 { return false }
     T.chars(text[at + 1..at + 1 + len]).equal(Chars.Narrow(s.narrow(0, len))) &&
         text[at + 1 + len].code() == QUOTE &&
         text[at + 2 + len].code() == b':' as u32
@@ -203,8 +201,15 @@ fn object_made(mut vm: Vm, from: Regs, n: u32) -> Value
 {
     let head = vm.node(n).head
     if unlikely(head == 0) { return object_first(mut vm, from, n)? }
-    let cap = head >> 56
-    let o = alloc_headed(mut vm, 16 + cap as usize * 8, head)?.to<Object>()
+    let units = (head >> 57 & 7) as usize + 1
+    let Some(cell) = vm.heap.bump_run(units, units, head) else {
+        return object_put(mut vm, from, head)?
+    }
+    object_fill(cell.to(), from, head >> 56)
+}
+
+@inline
+fn object_fill(o: Gc<Object>, from: Regs, cap: u64) -> Value {
     o.now().bf = nothing()
     let to = Regs { at: o.bits + 16 }
     var k = 0u64
@@ -218,10 +223,18 @@ fn object_made(mut vm: Vm, from: Regs, n: u32) -> Value
 }
 
 @noinline
+fn object_put(mut vm: Vm, from: Regs, head: u64) -> Value
+    fails Thrown
+{
+    object_fill(alloc_headed(mut vm, 16 + (head >> 56) as usize * 8, head)?.to(), from, head >> 56)
+}
+
+@noinline
 fn object_first(mut vm: Vm, from: Regs, n: u32) -> Value
     fails Thrown
 {
-    if vm.node_shape(n)? is Some(_) { return object_made(mut vm, from, n)? }
+    if vm.node(n).shape.get() is Some(s) { return object_put(mut vm, from, s.header)? }
+    if vm.node_shape(n)? is Some(s) { return object_put(mut vm, from, s.header)? }
     materialized(mut vm, from, n, vm.node(n).depth as u64)?.value()
 }
 
@@ -248,23 +261,97 @@ fn top_at(mut vm: Vm, sp: Regs) { vm.top = sp.at }
 @inline
 fn span(from: Regs, to: Regs) -> u64 { (to.at -% from.at) / 8 }
 
+@inline
+fn solid<T: Source>(text: [T], i: usize) -> (usize, u32)
+    ensures result.1 != 0 implies result.0 < text.len
+{
+    let c = unit(text, i)
+    if likely(c > 32) { return (i, c) }
+    if c == 32 && unit(text, i +% 1) > 32 { return (i +% 1, unit(text, i +% 1)) }
+    solid_far(text, i)
+}
+
+@noinline
+fn solid_far<T: Source>(text: [T], i: usize) -> (usize, u32)
+    ensures result.1 != 0 implies result.0 < text.len
+{
+    if i >= text.len { return (i, 0) }
+    let next = skip(text, i)
+    (next, unit(text, next))
+}
+
+@noinline
+fn opened<T: Source>(mut vm: Vm, text: [T], i: usize, home: u32, sp: Regs) -> (u32, usize)
+    fails Thrown
+{
+    if i > text.len { fail refused(mut vm, text, JsonError.End) }
+    let found = key_find(mut vm, text, i, ROOT)?
+    if found.node == LOOSE {
+        sp.set_link(1, vm.object_new(vm.protos.object)?.value())
+        sp.put(0, found.key.value())
+    } else {
+        vm.node(home).now().first = found.node as u16
+    }
+    (found.node, found.at)
+}
+
+@noinline
+fn followed<T: Source>(
+    mut vm: Vm,
+    text: [T],
+    i: usize,
+    parent: u32,
+    fp: Regs,
+    sp: Regs
+) -> (u32, usize)
+    fails Thrown
+{
+    if i > text.len { fail refused(mut vm, text, JsonError.End) }
+    let found = key_find(mut vm, text, i, parent)?
+    if found.node != LOOSE {
+        vm.node(parent).now().next = found.node as u16
+    } else {
+        if parent != LOOSE {
+            fp.set_link(1, materialized(mut vm, fp, parent, span(fp, sp))?.value())
+        }
+        fp.put(0, found.key.value())
+    }
+    (found.node, found.at)
+}
+
+@noinline
+fn blank(mut vm: Vm, row: bool) -> Value
+    fails Thrown
+{
+    if row { vm.array_new(0)?.value() } else { vm.object_new(vm.protos.object)?.value() }
+}
+
+@noinline
+fn loose_put(mut vm: Vm, fp: Regs, v: Value)
+    fails Thrown
+{
+    if fp.link(1).object() is Some(o) { vm.put(o, Key { bits: fp.get(0).bits }, v)? }
+}
+
+@noinline
+fn flushed(mut vm: Vm, fp: Regs, count: u64) -> Value
+    fails Thrown
+{
+    flush(mut vm, fp, count, 0)?
+    fp.link(1)
+}
+
 pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
     fails Thrown
 {
     vm.nodes_open()?
     let base = Regs { at: vm.top }
     var (fp, sp) = (base, base)
-    var kind = TOP
-    var node = ROOT
+    var node = TOP
     var i = 0usize
-    loop
-        invariant i <= text.len
-    {
-        var c = unit(text, i)
-        if c <= 32 {
-            i = skip(text, i)
-            c = unit(text, i)
-        }
+    loop {
+        var c = 0u32
+        (i, c) = solid(text, i)
         var v = EMPTY
         if c == QUOTE {
             top_at(mut vm, sp)
@@ -283,59 +370,34 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                 Real(real) => Value.double(real)
             }
             i = next
-        } else if c == 91 || c == 123 {
-            let shut = c + 2
-            i += 1
+        } else if c == 123 || c == 91 {
             top_at(mut vm, sp)
-            var fresh = 0u32
-            if c == 123 {
-                fresh = vm.node(node).first as u32
-                if fresh == 0 || !hits(text, i, vm.node(fresh)) {
-                    fresh = 0
-                }
-            }
-            if fresh == 0 { i = skip(text, i) }
-            if fresh == 0 && unit(text, i) == shut {
+            var shut = 0u32
+            (i, shut) = solid(text, i +% 1)
+            if shut == c + 2 {
                 i += 1
-                v = if c == 91 {
-                    vm.array_new(0)?.value()
-                } else {
-                    vm.object_new(vm.protos.object)?.value()
-                }
+                v = blank(mut vm, c == 91)?
             } else {
                 if stack_low(vm, sp) { fail too_deep(mut vm) }
-                sp.put(0, Value { bits: span(base, fp) | kind << 32 | (node as u64) << 36 })
-                sp.put(1, EMPTY)
-                sp = sp.above(2)
+                sp.put(0, Value { bits: fp.at })
+                sp.put(1, Value { bits: node as u64 })
+                sp.put(2, EMPTY)
+                sp = sp.above(3)
                 fp = sp
                 if c == 91 {
-                    kind = ROW
+                    node = node % ROW | ROW
                     continue
                 }
-                kind = KEYED
-                if fresh != 0 {
-                    node = fresh
-                    i = min(i + vm.node(fresh).step as usize, text.len)
-                    continue
-                }
-                let home = node
-                let guess = vm.node(home).first as u32
-                if guess != 0 && hits(text, i, vm.node(guess)) {
-                    node = guess
-                    i = min(i + vm.node(guess).step as usize, text.len)
+                let home = node % ROW
+                let guess = vm.node(vm.node(home).first as u32)
+                if shut == QUOTE && hits(text, i, guess) {
+                    node = vm.node(home).first as u32
+                    i +%= guess.step as usize
                     continue
                 }
                 top_at(mut vm, sp)
-                let found = key_find(mut vm, text, i, ROOT)?
-                node = found.node
-                i = found.at
-                if node == LOOSE {
-                    fp.set_link(1, vm.object_new(vm.protos.object)?.value())
-                    sp.put(0, found.key.value())
-                    sp = sp.above(1)
-                } else {
-                    vm.node(home).now().first = node as u16
-                }
+                (node, i) = opened(mut vm, text, i, home, sp)?
+                if node == LOOSE { sp = sp.above(1) }
                 continue
             }
         } else if c == b't' as u32 {
@@ -350,25 +412,19 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
         } else {
             fail refused(mut vm, text, JsonError.Token(i))
         }
-        loop
-            invariant i <= text.len
-        {
-            var t = unit(text, i)
-            if t <= 32 {
-                i = skip(text, i)
-                t = unit(text, i)
-            }
-            if kind == TOP {
-                if i != text.len { fail refused(mut vm, text, JsonError.Token(i)) }
-                top_at(mut vm, base)
-                return v
-            }
-            if i == text.len { fail refused(mut vm, text, JsonError.End) }
+        loop {
+            var t = 0u32
+            (i, t) = solid(text, i)
             sp.put(0, v)
             sp = sp.above(1)
-            if kind == ROW {
+            if node >= ROW {
+                if node >= TOP {
+                    if i < text.len { fail refused(mut vm, text, JsonError.Token(i)) }
+                    top_at(mut vm, base)
+                    return v
+                }
                 if likely(t == 44) {
-                    i += 1
+                    i +%= 1
                     if unlikely(span(fp, sp) >= FLUSH) {
                         top_at(mut vm, sp)
                         flush(mut vm, fp, FLUSH, FLUSH as u32 * 2)?
@@ -377,53 +433,32 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     break
                 }
                 if t != 93 { fail refused(mut vm, text, JsonError.Token(i)) }
-                i += 1
                 top_at(mut vm, sp)
-                if likely(fp.link(1).is_empty()) {
-                    v = array_from(mut vm, fp, span(fp, sp))?
+                v = if likely(fp.link(1).is_empty()) {
+                    array_from(mut vm, fp, span(fp, sp))?
                 } else {
-                    flush(mut vm, fp, span(fp, sp), 0)?
-                    v = fp.link(1)
+                    flushed(mut vm, fp, span(fp, sp))?
                 }
             } else {
                 top_at(mut vm, sp)
                 if unlikely(node == LOOSE) {
-                    if fp.link(1).object() is Some(o) { vm.put(o, Key { bits: fp.get(0).bits }, v)? }
+                    loose_put(mut vm, fp, v)?
                     sp = fp
                 }
                 if likely(t == 44) {
-                    i += 1
-                    var guess = vm.node(node).next as u32
-                    if guess != 0 && hits(text, i, vm.node(guess)) {
-                        node = guess
-                        i = min(i + vm.node(guess).step as usize, text.len)
+                    var q = 0u32
+                    (i, q) = solid(text, i +% 1)
+                    let guess = vm.node(vm.node(node).next as u32)
+                    if q == QUOTE && hits(text, i, guess) {
+                        node = vm.node(node).next as u32
+                        i +%= guess.step as usize
                         break
                     }
-                    let q = skip(text, i)
-                    if q != i && guess != 0 && hits(text, q, vm.node(guess)) {
-                        node = guess
-                        i = min(q + vm.node(guess).step as usize, text.len)
-                        break
-                    }
-                    let parent = node
-                    let found = key_find(mut vm, text, q, parent)?
-                    node = found.node
-                    i = found.at
-                    if node != LOOSE {
-                        vm.node(parent).now().next = node as u16
-                        break
-                    }
-                    if parent != LOOSE {
-                        let o = materialized(mut vm, fp, parent, span(fp, sp))?
-                        fp.set_link(1, o.value())
-                        sp = fp
-                    }
-                    sp.put(0, found.key.value())
-                    sp = sp.above(1)
+                    (node, i) = followed(mut vm, text, i, node, fp, sp)?
+                    if node == LOOSE { sp = fp.above(1) }
                     break
                 }
                 if t != 125 { fail refused(mut vm, text, JsonError.Token(i)) }
-                i += 1
                 if likely(node != LOOSE) {
                     sp.put(0, EMPTY)
                     v = object_made(mut vm, fp, node)?
@@ -431,11 +466,10 @@ pub fn parsed<T: Source>(mut vm: Vm, text: [T]) -> Value
                     v = fp.link(1)
                 }
             }
-            sp = fp.below(2)
-            let link = sp.get(0).bits
-            fp = base.above(link & 0xffff_ffff)
-            kind = link >> 32 & 15
-            node = (link >> 36) as u32
+            i +%= 1
+            sp = fp.below(3)
+            fp = Regs { at: sp.get(0).bits }
+            node = sp.pick(1).bits as u32
         }
     }
 }

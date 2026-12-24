@@ -114,9 +114,33 @@ pub fn hash_halves(low: u64, high: u64) -> u32 {
 
 pub fn hash_bytes(bytes: [u8]) -> u32 {
     if bytes.len > SHORT { return hash_long(bytes) }
-    var key = [0u8; 16]
-    key[..bytes.len].copy_from(bytes)
-    hash_short(Simd.load(key))
+    let (low, high) = short_halves(bytes)
+    hash_halves(low, high)
+}
+
+@inline
+fn short_halves(bytes: [u8]) -> (u64, u64)
+    requires bytes.len <= SHORT
+{
+    let n = bytes.len
+    if n >= 8 {
+        let half = (64 - n * 4) as u32
+        return (bytes.read<u64>(0), bytes.read<u64>(n - 8) >> half >> half)
+    }
+    if n >= 4 {
+        let end = bytes.read<u32>(n - 4) as u64 << ((n - 4) * 8) as u32
+        return (bytes.read<u32>(0) as u64 | end, 0)
+    }
+    if n == 0 { return (0, 0) }
+    let middle = bytes[n / 2] as u64 << (n / 2 * 8) as u32
+    (bytes[0] as u64 | middle | bytes[n - 1] as u64 << ((n - 1) * 8) as u32, 0)
+}
+
+test "short names are read as if padded by zeros"(text: [u8; 16], n: usize) {
+    let len = n % 17
+    var padded = [0u8; 16]
+    for i in 0..len { padded[i] = text[i] }
+    expect short_halves(text[..len]) == (padded.read<u64>(0), padded.read<u64>(8))
 }
 
 @noinline
