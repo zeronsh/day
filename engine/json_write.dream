@@ -392,7 +392,7 @@ fn key_name(at: u64, key: Key) -> u64 {
 }
 
 @inline
-fn held_member(mut vm: Vm, o: Gc<Object>, key: Key, at: u64) -> Value
+fn held_member(mut vm: Vm, o: Gc<Object>, key: Key, at: u64, mut drift: u64) -> Value
     fails Thrown
 {
     if key.is_index() {
@@ -401,11 +401,17 @@ fn held_member(mut vm: Vm, o: Gc<Object>, key: Key, at: u64) -> Value
     }
     let s = vm.shape_of(o)
     let entries = s.entries()
-    if at < entries.len as u64 {
-        let e = entries[at as usize]
+    var near = (at +% drift) as usize
+    while near < entries.len
+        decreases entries.len - near
+    {
+        let e = entries[near]
         if likely(e.key == key.bits) {
+            drift = near as u64 -% at
             return if e.attrs & ACCESSOR == 0 { o.slot(e.slot).get() } else { EMPTY }
         }
+        if e.key != 0 { break }
+        near += 1
     }
     let Some(e) = vm.shape_lookup(s, key)?.get() else { return EMPTY }
     if e.attrs & ACCESSOR == 0 { o.slot(e.slot).get() } else { EMPTY }
@@ -433,6 +439,7 @@ fn run(mut vm: Vm, mut w: Writer)
         let plan: Gc<Plan> = Gc.at(level.pick(1).bits)
         let items = Regs { at: o.it().bf as u64 }
         let (near, held) = (Regs { at: o.bits +% 16 }, o.cell.aux as u64)
+        var drift = 0u64
         loop {
             if i >= n {
                 at = closed(mut vm, mut w, at, kind)?
@@ -451,7 +458,7 @@ fn run(mut vm: Vm, mut w: Writer)
             } else if kind == DENSE {
                 v = items.pick(i)
             } else {
-                v = listed_value(mut vm, o, plan.cell().to(), i)?
+                v = listed_value(mut vm, o, plan.cell().to(), i, mut drift)?
             }
             i += 1
             var to = at
@@ -511,11 +518,11 @@ fn listed_key(names: Gc<Plan>, i: u64) -> Key {
 }
 
 @noinline
-fn listed_value(mut vm: Vm, o: Gc<Object>, names: Gc<Object>, i: u64) -> Value
+fn listed_value(mut vm: Vm, o: Gc<Object>, names: Gc<Object>, i: u64, mut drift: u64) -> Value
     fails Thrown
 {
     let shift = if o.is_dense() { o.extent().len as u64 } else { 0 }
-    held_member(mut vm, o, Key { bits: names.element_get(i as u32).bits }, i -% shift)?
+    held_member(mut vm, o, Key { bits: names.element_get(i as u32).bits }, i -% shift, mut drift)?
 }
 
 @noinline
@@ -569,7 +576,7 @@ fn named(mut vm: Vm, o: Gc<Object>, key: Key, i: u64) -> Value
     fails Thrown
 {
     if o.kind() == OBJECT {
-        let v = held_member(mut vm, o, key, i)?
+        let v = held_member(mut vm, o, key, i, mut 0u64)?
         if v != EMPTY { return v }
     }
     vm.get(o.value(), key)?
