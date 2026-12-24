@@ -55,8 +55,8 @@ impl Chars {
     @inline
     pub fn equal(self, other: Chars) -> bool {
         match (self, other) {
-            (Narrow(a), Narrow(b)) => a == b
-            (Wide(a), Wide(b)) => a == b
+            (Narrow(a), Narrow(b)) => same_bytes(a, b)
+            (Wide(a), Wide(b)) => same_bytes(a.as_bytes(), b.as_bytes())
             (Narrow(a), Wide(b)) => a.len == b.len && mixed_prefix(a, b) == a.len
             (Wide(a), Narrow(b)) => a.len == b.len && mixed_prefix(b, a) == b.len
         }
@@ -238,13 +238,12 @@ fn in_units(n: usize, wide: bool) -> usize
 fn is_close(heads: [u8], tails: [u8], i: usize, first: Simd<u8, 32>, last: Simd<u8, 32>) -> bool
     requires heads.len == tails.len && i <= heads.len && heads.len - i >= 128
 {
-    var all: Simd<u8, 32> = Simd.splat(0)
-    for k in 0..4usize {
-        all = all |
-            lanes_are<2>(Simd.load(heads[i + k * 32..]), first) &
-                lanes_are<2>(Simd.load(tails[i + k * 32..]), last)
-    }
-    all.any()
+    let (heads, tails) = (heads[i..][..128], tails[i..][..128])
+    let a = lanes_are<2>(Simd.load(heads), first) & lanes_are<2>(Simd.load(tails), last)
+    let b = lanes_are<2>(Simd.load(heads[32..]), first) & lanes_are<2>(Simd.load(tails[32..]), last)
+    let c = lanes_are<2>(Simd.load(heads[64..]), first) & lanes_are<2>(Simd.load(tails[64..]), last)
+    let d = lanes_are<2>(Simd.load(heads[96..]), first) & lanes_are<2>(Simd.load(tails[96..]), last)
+    ((a | b) | (c | d)).any()
 }
 
 @inline
@@ -297,12 +296,30 @@ fn short_mask(bytes: [u8], test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> u32
     few_mask(test(few_lanes(bytes)).mask(), bytes.len)
 }
 
+@inline
+pub fn clear(bytes: [u8], from: usize, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
+    requires from <= bytes.len
+    ensures result >= from && result <= bytes.len
+{
+    var i = from
+    while bytes.len - i >= 128
+        invariant i <= bytes.len && i >= from
+        decreases bytes.len - i
+    {
+        let low = test(Simd.load(bytes[i..])) | test(Simd.load(bytes[i + 32..]))
+        let high = test(Simd.load(bytes[i + 64..])) | test(Simd.load(bytes[i + 96..]))
+        if (low | high).any() { break }
+        i += 128
+    }
+    i
+}
+
 @noinline
 pub fn reach(bytes: [u8], from: usize, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
     requires from <= bytes.len
     ensures result >= from && result <= bytes.len
 {
-    var i = from
+    var i = clear(bytes, from, test)
     while bytes.len - i >= 32
         invariant i <= bytes.len && i >= from
         decreases bytes.len - i
@@ -370,6 +387,12 @@ impl Spots {
             self.next += min(rest.len, 32)
             self.bits = bits
             if bits != 0 { return true }
+            let all = self.all
+            self.next = if self.wide {
+                clear(self.hay, self.next, |v| lanes_are<2>(v, all))
+            } else {
+                clear(self.hay, self.next, |v| lanes_are<1>(v, all))
+            }
         }
         false
     }
@@ -491,6 +514,18 @@ fn seek_last(
         invariant n <= heads.len
         decreases n
     {
+        while n >= 64
+            invariant n <= heads.len
+            decreases n
+        {
+            let (heads, tails) = (heads[n - 64..][..64], tails[n - 64..][..64])
+            let low = sames(Simd.load(heads), first, wide) & sames(Simd.load(tails), last, wide)
+            let high = sames(Simd.load(heads[32..]), first, wide) &
+                sames(Simd.load(tails[32..]), last, wide)
+            if (low | high).any() { break }
+            n -= 64
+        }
+        if n == 0 { break }
         let from = n -| 32
         var bits = pair_bits! { from }
         while bits != 0 {
@@ -505,6 +540,12 @@ fn seek_last(
     None
 }
 
+@inline
+fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len < 64 || a.len != b.len { a == b } else { bytes_prefix(a, b) == a.len }
+}
+
+@noinline
 fn bytes_prefix(a: [u8], b: [u8]) -> usize
     ensures result <= a.len && result <= b.len
 {
@@ -515,6 +556,15 @@ fn bytes_prefix(a: [u8], b: [u8]) -> usize
         return min(mixed.trailing_zeros() as usize / 8, n)
     }
     var i = 0usize
+    while n - i >= 72
+        invariant i <= n - 8
+        decreases n - i
+    {
+        let (x, y): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+        let (z, w): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i + 32..]), Simd.load(b[i + 32..]))
+        if !(x.lanes_eq(y) & z.lanes_eq(w)).all() { break }
+        i += 64
+    }
     while n - i >= 40
         invariant i <= n - 8
         decreases n - i

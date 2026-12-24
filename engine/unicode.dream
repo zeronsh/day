@@ -1,4 +1,4 @@
-use chars.{reach, Chars, surrogates}
+use chars.{Chars, clear, reach, surrogates}
 use near.look
 use unicode_data.{
     CASE_RUNS, CASE_SHIFTS, CATEGORY_RUNS, CATEGORY_STARTS, LONGER, LONGER_FIRST, LONGER_REST,
@@ -396,7 +396,10 @@ pub fn next_lone(text: [u16], from: usize) -> usize
             let x: Simd<u16, 16> = Simd.load(text[i..])
             let odd = (x - Simd.splat(0xd800)).lanes_lt(Simd.splat(0x800)).mask()
             if odd == 0 {
-                i += 16
+                i = clear(text.as_bytes(), i * 2 + 32, |v| {
+                    let lanes = v.view_as<u16, 16>() - Simd.splat(0xd800)
+                    lanes.lanes_lt(Simd.splat(0x800)).view_as()
+                }) / 2
                 continue
             }
             i += min(odd.trailing_zeros() as usize, 15)

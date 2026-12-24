@@ -15,6 +15,7 @@ use layout.{
 use frame.Regs
 use gc.alloc_leaf
 use near.{drop_at, lanes_at}
+use raw.move_bytes
 use search.{NOWHERE, first_near}
 use native.{Member, arg, called, method, same, tag}
 use property.get_index
@@ -769,6 +770,10 @@ fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<T
 
 @inline
 fn put_back(to: u64, from: u64, n: u64) -> u64 {
+    if n >= 128 {
+        move_bytes(to -% n +% 16, from -% n, n as usize)
+        return to -% n
+    }
     var k = 0u64
     while k < n
         decreases n -| k

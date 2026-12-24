@@ -17,12 +17,12 @@ pub fn same_near(a: u64, b: u64, n: u64) -> bool {
     }
 }
 
-macro both_ends(i: Tokens) -> Code {
+macro ends(i: Tokens) -> Code {
     let (text, w) = (Code.ident("text"), Code.ident("w"))
     let (first, last) = (Code.ident("first"), Code.ident("last"))
     quote {
-        (lanes_at<u8, 32>($text +% $i).lanes_eq($first) &
-            lanes_at<u8, 32>($text +% $i +% $w -% 1).lanes_eq($last)).mask()
+        lanes_at<u8, 32>($text +% $i).lanes_eq($first) &
+            lanes_at<u8, 32>($text +% $i +% $w -% 1).lanes_eq($last)
     }
 }
 
@@ -38,7 +38,15 @@ pub fn first_near(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
         invariant i >= from
         decreases end -| i
     {
-        var bits = both_ends! { i }
+        while end -| i >= 128
+            invariant i >= from
+            decreases end -| i
+        {
+            let near = ends! { i } | ends! { i +% 32 }
+            if (near | ends! { i +% 64 } | ends! { i +% 96 }).any() { break }
+            i +|= 128
+        }
+        var bits = (ends! { i }).mask()
         while bits != 0 {
             let at = i +| bits.trailing_zeros() as u64
             if at >= end { return NOWHERE }
@@ -59,7 +67,7 @@ pub fn last_near(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
         decreases end
     {
         let from = end -| 32
-        var bits = both_ends! { from } & u32.MAX >> (32 -% (end - from) as u32) % 32
+        var bits = (ends! { from }).mask() & u32.MAX >> (32 -% (end - from) as u32) % 32
         while bits != 0 {
             let high = 31 -% bits.leading_zeros()
             if same_near(text +% from +% high as u64, wanted, w) { return from +% high as u64 }

@@ -1,9 +1,10 @@
 use chars.{
-    Chars, ascii_prefix, is_latin1, narrow, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
+    Chars, Spots, ascii_prefix, is_latin1, narrow, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
     utf8_wide, widen
 }
 use chars.Chars.{Narrow, Wide}
 use names.hash_bytes
+use unicode.next_lone
 
 fn plain_equal(a: Chars, b: Chars) -> bool {
     if a.len() != b.len() { return false }
@@ -122,6 +123,36 @@ fn agree_padded(a: [u16], b: [u16], from: usize)
     agree(c, d, from)
     agree(Wide(b), c, from)
     agree(d, Wide(a), from)
+}
+
+test "long texts with rare letters agree" {
+    var dice = Dice { state: 11 }
+    for round in 0..6000usize {
+        let rare = [98u16, 96, 225, 0xd801, 0xdc02, 0xe061, 0x161][dice.next(
+            if round % 2 == 0 { 3 } else { 7 }
+        )]
+        var a: Vec<u16> = [97; 700]
+        a.truncate(dice.next(700))
+        for _ in 0..dice.next(4) { if a.len > 0 { a[dice.next(a.len)] = rare } }
+        var b = a.clone()
+        if b.len > 0 { b[dice.next(b.len)] = rare }
+        agree_padded(a, b, 0)
+        agree_padded(a, [rare], dice.next(a.len + 1))
+        agree_padded(a, [97, rare], dice.next(a.len + 1))
+        agree_padded(a, [rare, 97, 97], dice.next(a.len + 1))
+        for from in [0usize, a.len / 3, a.len] {
+            var i = from
+            while i < a.len {
+                let (c, size) = Wide(a).code_point(i)
+                if c -% 0xd800 < 0x800 { break }
+                i += size
+            }
+            expect next_lone(a, from) == min(i, a.len)
+        }
+        var spots = Spots.of(Wide(a), rare)
+        for i in 0..a.len { if a[i] == rare { expect spots.one() == Some(i) } }
+        expect spots.one() is None
+    }
 }
 
 test "views of any units agree with plain ones"(a: [u16], b: [u16], from: usize) {

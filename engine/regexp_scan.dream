@@ -563,6 +563,44 @@ fn skip_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
 }
 
 @noinline
+fn skip_set_wide(
+    text: [u8],
+    from: usize,
+    set: Words,
+    want: bool,
+    low: u32,
+    size: u32,
+    exact: bool
+) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    let table = Table.of(set).double()
+    let flip: Simd<u8, 32> = Simd.splat(if want { 255 } else { 0 })
+    let whole: Simd<u8, 32> = Simd.splat(if exact { 255 } else { 0 })
+    let above: Simd<u8, 32> =
+        Simd.splat(if !exact && (set.word(4) & WIDE_BIT != 0 || !want) { 255 } else { 0 })
+    let first: Simd<u16, 16> = Simd.splat(low as u16)
+    let width: Simd<u16, 16> = Simd.splat(size as u16)
+    let even: Simd<u16, 16> = Simd.splat(0xff)
+    var p = from
+    while text.len - p >= 32
+        invariant from <= p && p <= text.len
+        decreases text.len - p
+    {
+        let v: Simd<u8, 32> = Simd.load(text[p..])
+        let halves: Simd<u16, 16> = v.view_as()
+        let small: Simd<u8, 32> = halves.lanes_le(even).view_as()
+        let near: Simd<u8, 32> = (halves - first).lanes_lt(width).view_as()
+        let out = (table.others(v) | ~small) & ~near
+        let hits = (out ^ flip) & (small | whole) | above & ~small
+        if (hits & even.view_as()).any() { return p }
+        p += 32
+    }
+    p
+}
+
+@noinline
 pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
@@ -577,6 +615,7 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
     let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) + 1 } else { 0 }
     let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) + 1 } else { 0 }
     let size = if exact && count > 0 { end -% low } else { 0 }
+    let far = from +| BLOCK
     while text.len - p >= 2
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -596,6 +635,7 @@ pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
             }
             if mask == 0 {
                 p += LANES
+                if p == far { p = skip_set_wide(text, p, set, want, low, size, exact) }
                 continue
             }
             p = start_of(text, p, mask.trailing_zeros() as usize)
@@ -757,10 +797,10 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, set: Words) -> usize
 fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -> Simd<u8, 32>
     requires at.len >= 32
 {
-    let v = (Simd.load(at) | mask) ^ unit
-    if W == 1 { return v.lanes_eq(Simd.splat(0u8)) }
+    let v = Simd.load(at) | mask
+    if W == 1 { return v.lanes_eq(unit) }
     let lanes: Simd<u16, 16> = v.view_as()
-    lanes.lanes_eq(Simd.splat(0u16)).view_as()
+    lanes.lanes_eq(unit.view_as()).view_as()
 }
 
 @noinline
@@ -799,6 +839,7 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
         }
         if end - at <= WORD { return None }
         p += WORD
+        if end - p >= BLOCK { p = skip_pairs<W>(text, p, set) }
     }
     while text.len - p >= n
         invariant from <= p && p <= text.len
@@ -826,16 +867,32 @@ fn skip_pairs<const W: usize>(text: [u8], from: usize, set: Words) -> usize
     let second: Simd<u8, 32> = splat<W>(pair.second).join(splat<W>(pair.second))
     let first_mask: Simd<u8, 32> = splat<W>(pair.first_mask).join(splat<W>(pair.first_mask))
     let second_mask: Simd<u8, 32> = splat<W>(pair.second_mask).join(splat<W>(pair.second_mask))
-    while end - p >= 64
+    let alone = pair.a == pair.b && pair.first == pair.second && pair.first_mask == pair.second_mask
+    while alone && end - p >= BLOCK
         invariant from <= p && p <= end
         decreases end - p
     {
-        let (a, b) = (text[p + pair.a..p + pair.a + 64], text[p + pair.b..p + pair.b + 64])
-        let near = wide_mask<W>(a, first, first_mask) & wide_mask<W>(b, second, second_mask)
+        let a = text[p + pair.a..][..BLOCK]
+        let near = wide_mask<W>(a, first, first_mask) | wide_mask<W>(a[32..], first, first_mask)
         let next =
-            wide_mask<W>(a[32..], first, first_mask) & wide_mask<W>(b[32..], second, second_mask)
+            wide_mask<W>(a[64..], first, first_mask) | wide_mask<W>(a[96..], first, first_mask)
         if (near | next).any() { return p }
-        p += 64
+        p += BLOCK
+    }
+    while end - p >= BLOCK
+        invariant from <= p && p <= end
+        decreases end - p
+    {
+        let (a, b) = (text[p + pair.a..][..BLOCK], text[p + pair.b..][..BLOCK])
+        let one = wide_mask<W>(a, first, first_mask) & wide_mask<W>(b, second, second_mask)
+        let two =
+            wide_mask<W>(a[32..], first, first_mask) & wide_mask<W>(b[32..], second, second_mask)
+        let three =
+            wide_mask<W>(a[64..], first, first_mask) & wide_mask<W>(b[64..], second, second_mask)
+        let four =
+            wide_mask<W>(a[96..], first, first_mask) & wide_mask<W>(b[96..], second, second_mask)
+        if ((one | two) | (three | four)).any() { return p }
+        p += BLOCK
     }
     p
 }
