@@ -1,0 +1,161 @@
+use bigint.bigint_binary
+use interp.{ADD, AND, DEC, DIV, INC, MOD, MUL, NEG, OR, PLUS, SHL, SHR, SUB, XOR}
+use layout.{BIGINT, Cell, Gc}
+use sizes.CLASS_LEAF
+use slow.{left_of, op_arith_any, op_unary_any, right_of}
+use std.cpu.unlikely
+use step.{go, jump, op, slow_set}
+use value.Value
+use vm.Vm
+
+const HEAD: u64 = BIGINT as u64 << 32
+const SIGN: u64 = 0x100_0000_0000_0000
+const UNITS: usize = 2
+const CLASS: usize = CLASS_LEAF - 1 + UNITS
+
+@ordered
+struct Small {
+    cell: Cell
+    n: u32
+    spare: u32
+    low: u64
+    high: u64
+}
+
+@inline
+fn small(v: Value) -> Gc<Small> { Gc.at(v.bits) }
+
+@inline
+pub fn is_big(v: Value, m: u64) -> bool { v.bits & m == 0 && small(v).cell.kind == BIGINT }
+
+@inline
+fn both_big(a: Value, b: Value, m: u64) -> bool {
+    (a.bits | b.bits) & m == 0 && small(a).cell.kind == BIGINT && small(b).cell.kind == BIGINT
+}
+
+@inline
+fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Value? {
+    let any = low | high != 0
+    let head = HEAD + (if any { SIGN * (minus & 1) as u64 } else { 0 })
+    let s = vm.heap.bump_run(CLASS, UNITS, head)?.to<Small>()
+    s.now().n = any as u32 + (high != 0) as u32
+    s.now().low = low
+    s.now().high = high
+    Some(s.value())
+}
+
+@op
+@noinline
+pub fn op_arith_cells() {
+    let (code, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
+    let (a, b) = (left_of(i, r, k, form), right_of(i, r, k, form))
+    if !both_big(a, b, m) { jump! { op_arith_any } }
+    let (p, q) = (small(a), small(b))
+    let (n, l) = (p.n, q.n)
+    let (x, y) = (p.low, q.low)
+    let (minus, other) = (p.cell.aux, q.cell.aux)
+    var (low, high, sign) = (0u64, 0u64, 0u8)
+    if code <= SUB {
+        if max(n, l) > 2 { jump! { op_arith_big } }
+        let (u, v) = (p.high, q.high)
+        let flipped = other ^ code as u8
+        if minus == flipped {
+            let (sum, c) = x.carrying_add(y, false)
+            let (more, over) = u.carrying_add(v, c)
+            if over { jump! { op_arith_big } }
+            low = sum
+            high = more
+            sign = minus
+        } else {
+            let (rest, c) = x.borrowing_sub(y, false)
+            let (more, over) = u.borrowing_sub(v, c)
+            low = if over { 0 -% rest } else { rest }
+            high = if over { ~more +% (rest == 0) as u64 } else { more }
+            sign = if over { flipped } else { minus }
+        }
+    } else if code < AND {
+        if max(n, l) > 1 { jump! { op_arith_big } }
+        if code == MUL {
+            let (l, h) = x.mul_full(y)
+            low = l
+            high = h
+            sign = minus ^ other
+        } else {
+            if y == 0 || code > MOD { jump! { op_arith_big } }
+            low = if code == DIV { x / y } else { x % y }
+            sign = if code == DIV { minus ^ other } else { minus }
+        }
+    } else if code == SHL {
+        if n > 1 || other != 0 || y >= 64 { jump! { op_arith_big } }
+        let by = y as u32 & 63
+        low = x << by
+        high = x >> 1 >> (63 - by)
+        sign = minus
+    } else {
+        let least = if code == AND { min(n, l) } else { max(n, l) }
+        if minus | other != 0 || least > 2 || code > SHR { jump! { op_arith_big } }
+        let (u, v) = (p.high, q.high)
+        if code == AND {
+            low = x & y
+            high = u & v
+        } else if code == OR {
+            low = x | y
+            high = u | v
+        } else if code == XOR {
+            low = x ^ y
+            high = u ^ v
+        } else {
+            if y >= 64 || l > 1 { jump! { op_arith_big } }
+            let by = y as u32 & 63
+            low = x >> by | u << 1 << (63 - by)
+            high = u >> by
+        }
+    }
+    let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
+    r.set(i.a(), z)
+    go! {}
+}
+
+@op
+@noinline
+fn op_arith_big() {
+    let (code, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
+    if code > SHR { jump! { op_arith_any } }
+    slow_set! { bigint_binary(mut vm, code, left_of(i, r, k, form), right_of(i, r, k, form)) }
+}
+
+@op
+@noinline
+pub fn op_unary_cells() {
+    let (code, a) = (i.op_byte() as usize, r.get(i.b()))
+    if !both_big(a, a, m) || code == PLUS { jump! { op_unary_any } }
+    let (x, minus) = (small(a).low, small(a).cell.aux)
+    if small(a).n > 1 || x == u64.MAX { jump! { op_unary_any } }
+    var (low, sign) = (x, minus ^ 1)
+    if code != NEG {
+        let away = if code == INC {
+            minus == 0
+        } else if code == DEC {
+            minus != 0 || x == 0
+        } else {
+            minus == 0
+        }
+        low = if away { x +% 1 } else { x -% 1 }
+        sign = if code == INC || code == DEC && x != 0 { minus } else { minus ^ 1 }
+    }
+    let Some(z) = small_new(mut vm, low, 0, sign) else { jump! { op_unary_any } }
+    r.set(i.a(), z)
+    go! {}
+}
+
+@inline
+pub fn small_order(a: Value, b: Value, m: u64) -> i32? {
+    if !both_big(a, b, m) { return None }
+    let (p, q) = (small(a), small(b))
+    if max(p.n, q.n) > 1 { return None }
+    let (x, y) = (p.low, q.low)
+    let (minus, other) = (p.cell.aux, q.cell.aux)
+    if minus != other { return Some(if minus != 0 { -1 } else { 1 }) }
+    let order = (x > y) as i32 - (x < y) as i32
+    Some(if minus != 0 { -order } else { order })
+}

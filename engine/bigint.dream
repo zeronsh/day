@@ -1,9 +1,10 @@
 use bigint_limbs.{
     BitOp, Signed, Stopped, big_add, big_bitwise, big_cmp, big_cmp_f64, big_digits, big_div_mod,
     big_from_f64, big_from_f64_size, big_mul, big_not, big_shift_right, big_to_f64, big_to_u64,
-    big_wrap, digit_value, divide_scratch, limbs_bit_length, limbs_cmp, limbs_digits_bound,
-    limbs_exp, limbs_exp_size, limbs_from_digits, limbs_from_digits_size, limbs_shl, limbs_shl_size,
-    limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim, multiply_scratch
+    big_wrap, digit_value, divide_one, divide_scratch, limbs_bit_length, limbs_cmp,
+    limbs_digits_bound, limbs_exp, limbs_exp_size, limbs_from_digits, limbs_from_digits_size,
+    limbs_shl, limbs_shl_size, limbs_text_powers, limbs_text_scratch, limbs_to_digits, limbs_trim,
+    multiply_scratch
 }
 use chars.Chars.{Narrow, Wide}
 use chars.{is_latin1, narrow}
@@ -12,6 +13,7 @@ use gc.{alloc_leaf, buffer_free}
 use halt.NEVER
 use interp.{ADD, AND, DEC, DIV, EXP, INC, MOD, MUL, NEG, OR, SHL, SHR, SUB}
 use layout.{BIGINT, BYTES, BigInt, Cell, Gc, Text, Thrown}
+use number.{INT_ROOM, u64_write}
 use number_read.trim
 use std.cpu.{likely, unlikely}
 use string.{TEXT_MOST, new_narrow, text_of, too_long}
@@ -22,10 +24,14 @@ use vm.Vm
 const MOST_BITS: usize = 1 << 30
 const FEW_BITS: usize = 0x80_0000
 const LIMBS: usize = 16
+const FEW: usize = 8
+const ROOM: usize = 40
 
 struct Parts {
     limbs: [u64]
     minus: bool
+    invariant limbs.len < 0x1_0000_0000
+    invariant limbs.len == 0 && !minus || limbs.len > 0 && limbs[limbs.len - 1] != 0
 }
 
 impl Gc<BigInt> {
@@ -36,11 +42,7 @@ impl Gc<BigInt> {
         self.room<u64>(LIMBS, n)
     }
     @inline
-    fn parts(self) -> Parts from self
-        ensures result.limbs.len < 0x1_0000_0000
-        ensures result.limbs.len == 0 && !result.minus ||
-            result.limbs.len > 0 && result.limbs[result.limbs.len - 1] != 0
-    {
+    fn parts(self) -> Parts from self {
         let a = self.items<u64>(LIMBS, self.n as usize)
         if a.len == 0 || a[a.len - 1] == 0 { return Parts { limbs: a[..0], minus: false } }
         Parts { limbs: a, minus: self.cell.aux != 0 }
@@ -73,7 +75,7 @@ fn blank(mut vm: Vm, n: usize) -> Gc<BigInt>
 }
 
 fn settled(b: Gc<BigInt>, s: Signed) -> Value {
-    if s.len == 0 { b.space(1).fill(0) }
+    if s.len < 2 { b.room<u64>(LIMBS + s.len * 8, 2 - s.len).fill(0) }
     b.now().n = s.len as u32
     b.now().cell.aux = s.negative as u8
     b.value()
@@ -93,7 +95,7 @@ pub fn bigint_small(mut vm: Vm, x: u64, minus: bool) -> Value
     fails Thrown
 {
     let b = blank(mut vm, 1)?
-    b.space(1).fill(x)
+    b.space(2).copy_from([x, 0])
     b.now().n = (x != 0) as u32
     b.now().cell.aux = (minus && x != 0) as u8
     b.value()
@@ -231,37 +233,75 @@ fn quotient(mut vm: Vm, a: Gc<BigInt>, b: Gc<BigInt>, rest: bool) -> Value
     if n < m || n == m && limbs_cmp(x.limbs, y.limbs) == Less {
         return if rest { a.value() } else { bigint_small(mut vm, 0, false)? }
     }
+    if m == 1 && n <= FEW { return few_by_one(mut vm, x, y.limbs[0], y.minus, rest)? }
     let q_len = n - m + 1
     let (kept, other) = if rest { (m, q_len) } else { (q_len, m) }
     let r = blank(mut vm, kept)?
     let need = divide_scratch(n, m)
+    if need + other <= ROOM {
+        var (low, high) = ([0u64; ROOM], [0u64; ROOM])
+        return divided(mut vm, r, x, y, rest, mut low[..other], mut high)?
+    }
     let t = scratch(mut vm, need + other)?
+    let v = divided(
+        mut vm,
+        r,
+        x,
+        y,
+        rest,
+        mut limbs_in(t, other),
+        mut t.room<u64>(8 + other * 8, need)
+    )?
+    buffer_free(mut vm, t)
+    v
+}
+
+fn divided(
+    mut vm: Vm,
+    r: Gc<BigInt>,
+    x: Parts,
+    y: Parts,
+    rest: bool,
+    mut other: [u64],
+    mut t: [u64]
+) -> Value
+    fails Thrown
+    requires y.limbs.len > 0 && y.limbs.len <= x.limbs.len
+    requires other.len == (if rest { x.limbs.len - y.limbs.len + 1 } else { y.limbs.len })
+    requires t.len >= divide_scratch(x.limbs.len, y.limbs.len)
+{
+    let (a, b) = (x.limbs, y.limbs)
     let done = if rest {
-        try big_div_mod(
-            mut limbs_in(t, other),
-            mut r.space(m),
-            x.limbs,
-            x.minus,
-            y.limbs,
-            y.minus,
-            mut t.room<u64>(8 + other * 8, need),
-            NEVER
-        )
+        try big_div_mod(mut other, mut r.space(b.len), a, x.minus, b, y.minus, mut t, NEVER)
     } else {
         try big_div_mod(
-            mut r.space(q_len),
-            mut limbs_in(t, other),
-            x.limbs,
+            mut r.space(a.len - b.len + 1),
+            mut other,
+            a,
             x.minus,
-            y.limbs,
+            b,
             y.minus,
-            mut t.room<u64>(8 + other * 8, need),
+            mut t,
             NEVER
         )
     }
-    buffer_free(mut vm, t)
     let Ok(both) = done else { fail halted(mut vm) }
     settled(r, if rest { both.1 } else { both.0 })
+}
+
+fn few_by_one(mut vm: Vm, x: Parts, d: u64, other: bool, rest: bool) -> Value
+    fails Thrown
+    requires d > 0 && x.limbs.len <= FEW
+{
+    var work = [0u64; FEW]
+    let n = x.limbs.len
+    work[..n].copy_from(x.limbs)
+    let left = divide_one(mut work[..n], d)
+    if rest { return bigint_small(mut vm, left, x.minus)? }
+    let r = blank(mut vm, n)?
+    r.space(n).copy_from(work[..n])
+    let len = if n > 0 && work[n - 1] == 0 { n - 1 } else { n }
+    settled(r, Signed { len, negative: x.minus != other })
 }
 
 fn power(mut vm: Vm, a: Gc<BigInt>, e: Gc<BigInt>) -> Value
@@ -389,6 +429,7 @@ pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
 {
     let a = big(v).parts()
     let by = radix.clamp(2, 36) as u64
+    if by == 16 { return hex_text(mut vm, a)? }
     if a.limbs.len <= 1 {
         let x = if a.limbs.len == 0 { 0 } else { a.limbs[0] }
         return small_text(mut vm, x, a.minus, by)?
@@ -420,10 +461,54 @@ pub fn bigint_text(mut vm: Vm, v: Value, radix: u32 = 10) -> Gc<Text>
     s
 }
 
+fn hex_eight(x: u32) -> u64 {
+    var d = x as u64
+    d = (d | d << 16) & 0x0000_ffff_0000_ffff
+    d = (d | d << 8) & 0x00ff_00ff_00ff_00ff
+    d = (d | d << 4) & 0x0f0f_0f0f_0f0f_0f0f
+    let letters = (d +% 0x0606_0606_0606_0606) >> 4 & 0x0101_0101_0101_0101
+    d +% 0x3030_3030_3030_3030 +% letters *% 39
+}
+
+fn hex_write(mut out: [u8], a: [u64]) {
+    var at = out.len
+    for x in a {
+        for half in [x as u32, (x >> 32) as u32] {
+            if at < 8 {
+                out[..at].copy_from(hex_eight(half).to_be_bytes()[8 - at..])
+                return
+            }
+            at -= 8
+            out.write<u64>(at, hex_eight(half).swap_bytes())
+        }
+    }
+}
+
+fn hex_text(mut vm: Vm, a: Parts) -> Gc<Text>
+    fails Thrown
+{
+    let digits = max((limbs_bit_length(a.limbs) + 3) / 4, 1)
+    let sign = a.minus as usize
+    if digits + sign == 1 {
+        var one = [b'0']
+        hex_write(mut one, a.limbs)
+        return text_of(mut vm, Narrow(one))?
+    }
+    let s = new_narrow(mut vm, digits + sign)?
+    s.narrow_room(0, sign).fill(b'-')
+    hex_write(mut s.narrow_room(sign, digits), a.limbs)
+    s
+}
+
 fn small_text(mut vm: Vm, value: u64, minus: bool, radix: u64) -> Gc<Text>
     fails Thrown
     requires radix >= 2 && radix <= 36
 {
+    if radix == 10 {
+        var out = [b'-'; INT_ROOM + 1]
+        let n = u64_write(mut out[1..], value)
+        return text_of(mut vm, Narrow(out[(!minus) as usize..n + 1]))?
+    }
     var out = [0u8; 66]
     var (at, x) = (66usize, value)
     while at > 1

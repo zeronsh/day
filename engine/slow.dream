@@ -1,5 +1,6 @@
 use add_text.op_add_text
 use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
+use bigint_ops.{op_arith_cells, op_unary_cells, small_order}
 use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
 use calls.op_unwind
 use convert.{Hint.Number, f64_to_int32}
@@ -27,7 +28,7 @@ fn named(i: Ins, name: usize) -> Ins { Ins { bits: i.bits & ~0xff | name as u64 
 pub fn op_arith_slow<const A: usize, const F: usize>() {
     let i = named(i, A + F * 16)
     if A == ADD { jump! { op_add_text } }
-    jump! { op_arith_any }
+    jump! { op_arith_cells }
 }
 
 @op
@@ -129,13 +130,13 @@ pub fn op_mod_slow<const F: usize>() {
 @inline
 pub fn op_unary_slow<const U: usize>() {
     let i = named(i, U)
-    jump! { op_unary_any }
+    jump! { op_unary_cells }
 }
 
 @op
 @cold
 @noinline
-fn op_unary_any() { slow_set! { unary_any(mut vm, i.op_byte() as usize, r.get(i.b())) } }
+pub fn op_unary_any() { slow_set! { unary_any(mut vm, i.op_byte() as usize, r.get(i.b())) } }
 
 pub fn unary_any(mut vm: Vm, u: usize, a: Value) -> Value
     fails Thrown
@@ -171,6 +172,10 @@ pub fn op_compare_slow<const C: usize>() {
 @op
 @noinline
 fn op_compare_any() {
+    if small_order(r.get(i.b()), r.get(i.c()), m) is Some(order) {
+        r.set(i.a(), Value.bool(judged(i.op_byte() as usize, order)))
+        go! {}
+    }
     slow_set! {
         compare_value(mut vm, i.op_byte() as usize, r.get(i.b()), r.get(i.c()))
     }
@@ -203,9 +208,10 @@ fn op_compare_jump_any() {
         r.get(i.b())
     }
     let a = r.get(i.a())
-    let order = first_units(a, b, m)
-    if order != 0 {
-        if (if c < EQ { ordered(c, order) } else { c == NE || c == SNE }) != negated {
+    let units = first_units(a, b, m)
+    let told = if units != 0 { Some(units) } else { small_order(a, b, m) }
+    if told is Some(order) {
+        if judged(c, order) != negated {
             let pc = pc.jump(i.far_c())
             go! {}
         }
@@ -230,6 +236,11 @@ fn first_units(a: Value, b: Value, m: u64) -> i32 {
     }
     if x.len == 0 || y.len == 0 { return 0 }
     x.narrow(0, 1)[0] as i32 - y.narrow(0, 1)[0] as i32
+}
+
+@inline
+fn judged(c: usize, order: i32) -> bool {
+    if c < EQ { ordered(c, order) } else { (order == 0) == (c == EQ || c == SEQ) }
 }
 
 fn ordered(c: usize, order: i32) -> bool {
