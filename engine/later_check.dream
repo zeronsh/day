@@ -1,0 +1,22 @@
+use compile.script_run
+use realm.realm_open
+use vm.vm_new
+
+const CLASSES: usize = 120
+
+test "a short script keeps its tree while its functions are first run" {
+    var text = String.new()
+    for i in 0..CLASSES {
+        text.push_str("class C{i} \{ constructor(a) \{ this.a = a; this.b = [a, {i}] \} ")
+        text.push_str("sum(x) \{ let n = 0; for (const y of this.b) n += y * x; return n \} ")
+        text.push_str("name() \{ return 'c{i}' + this.a \} \}\n")
+    }
+    text.push_str("var all = 0;\n")
+    for i in 0..CLASSES {
+        text.push_str("all += new C{i}({i}).sum(2) + new C{i}(1).name().length;\n")
+    }
+    var vm = vm_new() else { panic("no memory") }
+    if try realm_open(mut vm) is Err(_) { panic("no realm") }
+    if try script_run(mut vm, b"short.js", text.bytes()) is Err(_) { panic("the script failed") }
+    assert vm.later.at != 0
+}

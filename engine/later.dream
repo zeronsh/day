@@ -3,6 +3,7 @@ use parser.MOSTLY_CALLED
 use vm.Vm
 
 const SLACK: i64 = 0x20_0000
+const SLACK_LEAST: i64 = 0x8_0000
 const SAME_LENGTH: u64 = 16
 const AGE_MOST: u32 = 8
 const GROWN_MOST: usize = 0x10_0000
@@ -42,7 +43,7 @@ pub fn later_fits(vm: Vm, bytes: u64, weight: usize) -> bool {
 }
 
 pub fn later_keep(mut vm: Vm, later: Later) {
-    let slack = min(later.weight / 2, SLACK)
+    let slack = (later.weight / 2).clamp(SLACK_LEAST, SLACK)
     let full = vm.heap.total() +| vm.heap.young +| later.weight +| slack
     let highest = max(vm.later.highest, full)
     vm.later = Later { ..later, highest, most: later.used +| later.used / 2 +| GROWN_MOST }
