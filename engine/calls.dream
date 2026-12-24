@@ -1,4 +1,5 @@
 use bytecode.{Ins, Op}
+use create.copy_values
 use elements.nothing
 use exotic.{call_proxy, construct_proxy}
 use frame.{Pc, Regs, Slot, table_of}
@@ -602,7 +603,7 @@ pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Re
     r.set_link(4, f.value())
     r.set_link(1, Value { bits: code.k.at })
     r.set(0, this)
-    for (j, v) in args.iter().enumerate() { r.put(1 + j as u64, v) }
+    copy_values(Regs.of(args), r.above(1), args.len as u64)
     arguments_fill(r, args.len as u64, code.nparams as u64)
     vm.argc = args.len as u64
     r

@@ -5,7 +5,7 @@ use json_parse.{Source, string_long}
 use json_text.{number, skip, string_scan}
 use key.{Key, NONE}
 use keys.{STRINGS, own_keys}
-use layout.{Gc, Link, Object, Text, Thrown}
+use layout.{Gc, Link, OBJECT, Object, SLOW_ELEMENTS, Text, Thrown}
 use object.{DATA, Desc}
 use property.get_known
 use shape.ENUMERABLE
@@ -155,9 +155,36 @@ impl Children {
     }
 }
 
+fn plain_names(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
+    fails Thrown
+{
+    vm.materialize(o)?
+    let shown = vm.array_new(0)?
+    let count = o.extent().len
+    let entries = vm.shape_of(o).entries()
+    vm.elements_reserve(shown, count as usize + entries.len, true)?
+    var n = 0u32
+    for i in 0..count {
+        if o.element_get(i) == EMPTY { continue }
+        shown.element_put(n, Key.of_index(i).value())
+        n += 1
+    }
+    for e in entries {
+        let key = Key { bits: e.key }
+        if e.attrs & ENUMERABLE == 0 || key.is_none() || key.is_symbol() { continue }
+        shown.element_put(n, key.value())
+        n += 1
+    }
+    if n > 0 { shown.extent().now().len = n }
+    shown
+}
+
 pub fn shown_names(mut vm: Vm, o: Gc<Object>) -> Gc<Object>
     fails Thrown
 {
+    if o.kind() == OBJECT && !o.is_sparse() && !o.has(SLOW_ELEMENTS) {
+        return plain_names(mut vm, o)?
+    }
     let all = own_keys(mut vm, o, STRINGS)?
     let shown = vm.array_new(0)?
     for i in 0..all.count() {

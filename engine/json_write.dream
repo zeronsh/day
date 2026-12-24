@@ -292,10 +292,10 @@ fn scalar<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
 }
 
 @noinline
-fn scalar_far<T: Sink>(mut vm: Vm, mut w: Writer, v: Value) -> u64
+fn scalar_far<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
     fails Thrown
 {
-    scalar<T>(mut vm, mut w, w.at, v)?
+    scalar<T>(mut vm, mut w, at, v)?
 }
 
 @noinline
@@ -333,6 +333,51 @@ fn lined<T: Sink>(mut vm: Vm, mut w: Writer, at: u64, line: usize) -> (u64, u64)
     w.at = at
     w.newline(mut vm)?
     (w.at -% line as u64 *% size<T>(), w.at)
+}
+
+@inline
+fn nested<T: Sink>(mut vm: Vm, mut w: Writer, to: u64, v: Value) -> u64
+    fails Thrown
+{
+    let Some(c) = v.cell() else { return 0 }
+    let bracket = opened(mut vm, mut w, c)?
+    if unlikely(bracket == 0) { return 0 }
+    put_at<T>(to, T.of(bracket as u32))
+    to +% size<T>()
+}
+
+@inline
+fn key_name<T: Sink>(w: Writer, to: u64, key: Key) -> u64 {
+    if key.is_index() {
+        put_at<T>(to, T.of(34))
+        let end = T.whole(to +% size<T>(), key.index() as i32)
+        T.two(end, 34, 58)
+        return end +% 2 *% size<T>()
+    }
+    let Some(s) = key.text() else { return 0 }
+    let end = clean_quote<T>(w, to, s)
+    if likely(end != 0) { put_at<T>(end -% size<T>(), T.of(58)) }
+    end
+}
+
+@inline
+fn held_member(mut vm: Vm, o: Gc<Object>, key: Key, at: u64) -> Value
+    fails Thrown
+{
+    if key.is_index() {
+        let dense = o.is_dense() && key.index() < o.extent().len
+        return if dense { o.element_get(key.index()) } else { EMPTY }
+    }
+    let s = vm.shape_of(o)
+    let entries = s.entries()
+    if at < entries.len as u64 {
+        let e = entries[at as usize]
+        if likely(e.key == key.bits) {
+            return if e.attrs & ACCESSOR == 0 { o.slot(e.slot).get() } else { EMPTY }
+        }
+    }
+    let Some(e) = vm.shape_lookup(s, key)?.get() else { return EMPTY }
+    if e.attrs & ACCESSOR == 0 { o.slot(e.slot).get() } else { EMPTY }
 }
 
 fn run<T: Sink>(mut vm: Vm, mut w: Writer)
@@ -381,13 +426,10 @@ fn run<T: Sink>(mut vm: Vm, mut w: Writer)
                     continue
                 }
                 progress(level, i, n)
-                if v.cell() is Some(c) {
-                    let bracket = opened(mut vm, mut w, c)?
-                    if likely(bracket != 0) {
-                        put_at<T>(to, T.of(bracket as u32))
-                        at = to +% size<T>()
-                        break
-                    }
+                let inside = nested<T>(mut vm, mut w, to, v)?
+                if likely(inside != 0) {
+                    at = inside
+                    break
                 }
                 w.at = at
                 member(mut vm, mut w, o.value(), e.key, v, false)?
@@ -418,16 +460,56 @@ fn run<T: Sink>(mut vm: Vm, mut w: Writer)
                     continue
                 }
                 progress(level, i, n)
-                if v.cell() is Some(c) {
-                    let bracket = opened(mut vm, mut w, c)?
-                    if likely(bracket != 0) {
-                        put_at<T>(to, T.of(bracket as u32))
-                        at = to +% size<T>()
-                        break
-                    }
+                let inside = nested<T>(mut vm, mut w, to, v)?
+                if likely(inside != 0) {
+                    at = inside
+                    break
                 }
                 w.at = at
                 row_member(mut vm, mut w, o, i - 1, v)?
+                at = w.at
+                break
+            }
+        } else if kind == LISTED && o.kind() == OBJECT && w.replacer == UNDEFINED {
+            let names: Gc<Object> = Gc.at(level.pick(1).bits)
+            let shift = if o.is_dense() { o.extent().len as u64 } else { 0 }
+            loop {
+                if i >= n {
+                    at = closed<T>(mut vm, mut w, at)?
+                    break
+                }
+                if unlikely(at > w.limit) {
+                    w.at = at
+                    w.grow(mut vm, 0)?
+                    at = w.at
+                }
+                let key = Key { bits: names.element_get(i as u32).bits }
+                let v = held_member(mut vm, o, key, i -% shift)?
+                i += 1
+                if unlikely(v == UNDEFINED) { continue }
+                var to = at
+                if w.pretty {
+                    (at, to) = lined<T>(mut vm, mut w, at, line)?
+                }
+                to = if v == EMPTY { 0 } else { key_name<T>(w, to, key) }
+                if likely(to != 0) && to <= w.limit {
+                    put_at<T>(to, T.of(32))
+                    to = to +% w.pretty as u64 *% size<T>()
+                    let end = scalar_far<T>(mut vm, mut w, to, v)?
+                    if likely(end != 0) {
+                        at = end
+                        continue
+                    }
+                    progress(level, i, n)
+                    let inside = nested<T>(mut vm, mut w, to, v)?
+                    if inside != 0 {
+                        at = inside
+                        break
+                    }
+                }
+                progress(level, i, n)
+                w.at = at
+                listed_member(mut vm, mut w, o, i - 1)?
                 at = w.at
                 break
             }
@@ -482,11 +564,8 @@ fn named(mut vm: Vm, o: Gc<Object>, key: Key, i: u64) -> Value
     fails Thrown
 {
     if o.kind() == OBJECT {
-        let entries = vm.shape_of(o).entries()
-        if i < entries.len as u64 {
-            let e = entries[i as usize]
-            if e.key == key.bits && e.attrs & ACCESSOR == 0 { return o.slot(e.slot).get() }
-        }
+        let v = held_member(mut vm, o, key, i)?
+        if v != EMPTY { return v }
     }
     vm.get(o.value(), key)?
 }
@@ -558,9 +637,9 @@ fn member(mut vm: Vm, mut w: Writer, holder: Value, key: Key, value: Value, in_r
     } else {
         let shown = if absent { NULL } else { v }
         w.at = if w.wide {
-            scalar_far<u16>(mut vm, mut w, shown)?
+            scalar_far<u16>(mut vm, mut w, w.at, shown)?
         } else {
-            scalar_far<u8>(mut vm, mut w, shown)?
+            scalar_far<u8>(mut vm, mut w, w.at, shown)?
         }
     }
     true
