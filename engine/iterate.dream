@@ -136,9 +136,17 @@ pub fn is_plain_array(mut vm: Vm, v: Value) -> bool
     let Some(o) = v.array() else { return false }
     if !iteration_is_plain(mut vm)? { return false }
     if o.cell.shape == vm.iteration.array_shape { return true }
-    if vm.proto_of(o).bits != vm.protos.array.bits { return false }
+    if vm.proto_of(o).bits != vm.protos.array.bits { return is_own_kind(mut vm, v)? }
     let s = vm.shape_of(o)
     vm.shape_find(s, vm.names.Symbol_iterator)?.is_none()
+}
+
+@noinline
+fn is_own_kind(mut vm: Vm, v: Value) -> bool
+    fails Thrown
+{
+    let Some(from) = known_slot(mut vm, v, vm.names.Symbol_iterator)? else { return false }
+    is_quick(from.get(), quick.ARRAY_VALUES)
 }
 
 fn known(iter: Value, next: Value) -> Value {
