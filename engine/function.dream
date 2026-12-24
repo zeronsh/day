@@ -7,7 +7,7 @@ use layout.{
     BOUND_FUNCTION, Bound, CALLABLE, CLASS_CTOR, CONSTRUCTOR, Code, EXOTIC, FUNCTION, Function, Gc,
     Cell, Instance, Link, NATIVE_FUNCTION, Native, NativeFunction, Object, Thrown
 }
-use property.locate
+use property.{get_known, locate}
 use shape.{CONFIGURABLE, HIDDEN, WRITABLE}
 use string.{concat, text_of_bytes}
 use unit.{ARROW, ASYNC, CLASS_CTOR as CLASS, DERIVED, GENERATOR, Handler, METHOD, NO_CONSTRUCT, Upvalue}
@@ -157,6 +157,6 @@ pub fn proto_from(mut vm: Vm, target: Value, fallback: Link<Object>) -> Link<Obj
 {
     if !target.is_object() { return fallback }
     let prototype = vm.names.prototype
-    let p = vm.get(target, prototype)?
+    let p = get_known(mut vm, target, prototype)?
     if p.object() is Some(o) { o.link() } else { fallback }
 }
