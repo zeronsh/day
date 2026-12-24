@@ -14,10 +14,11 @@ use step
 use step.{callee_of, go, jump, op, slow_past}
 use raw.Spot
 use rows.gathered
-use value.{NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
+use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
 const FORWARD_MOST: u32 = 1 << 12
+const FEW: u32 = 16
 
 @op
 pub fn op_fn_call() {
@@ -58,14 +59,36 @@ pub fn op_fn_apply() {
         if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) { jump! { op_call_instead } }
         n = o.extent().len
         if n > FORWARD_MOST || stack_low(vm, to.above(n as u64)) { jump! { op_call_instead } }
-        let count = gathered(
-            mut Spot { at: to.above(1).at }.items<u64>(n as usize),
-            Spot { at: o.element(0).at }.items<u64>(n as usize)
-        )
-        if count != n as usize {
-            f.set(2, list)
-            jump! { op_call_instead }
+        if n > FEW { jump! { op_apply_many } }
+        for j in 0..n {
+            let v = o.element_get(j)
+            if v == EMPTY {
+                f.set(2, list)
+                jump! { op_call_instead }
+            }
+            to.put(1 + j as u64, v)
         }
+    }
+    vm.argc = n as u64
+    if Gc<Cell>.at(target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+fn op_apply_many() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let (target, list) = (f.get(0), f.get(2))
+    let o: Gc<Object> = Gc.at(list.bits)
+    let n = o.extent().len as usize
+    let count = gathered(
+        mut Spot { at: f.above(2).at }.items<u64>(n),
+        Spot { at: o.element(0).at }.items<u64>(n)
+    )
+    let acc = 0.0
+    if count != n {
+        f.set(2, list)
+        jump! { op_call_instead }
     }
     vm.argc = n as u64
     if Gc<Cell>.at(target.bits).kind != FUNCTION { jump! { op_forward_other } }
