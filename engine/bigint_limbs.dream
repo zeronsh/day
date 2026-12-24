@@ -3416,7 +3416,9 @@ fn parse_split(
     multiply_high(r, high, p[from..to], s, cut, w.by.radix, mut t, stop)?
     let n = high + (to - from)
     parse_low(mut r, s, cut, p, w, k, mut t, n, stop)?
-    n
+    let m = limbs_trim(r[..n])
+    assert r[..n][..m] == r[..m]
+    m
 }
 
 @inline
@@ -4215,11 +4217,12 @@ fn read_back(s: [u8], radix: u64) -> Vec<u64>
     requires radix >= 2 && radix <= 36
 {
     let stop: Atomic<u32> = Atomic.new(0)
-    var p: Vec<u64> = [0; 1000]
-    var t: Vec<u64> = [0; 1000]
     let Some(d) = big_digits(s, radix) else { panic("no digits") }
     if s.len > 100000 { panic("no room") }
     var r: Vec<u64> = [0; limbs_from_digits_size(s.len, radix)]
+    var p: Vec<u64> = [0; limbs_text_powers(r.len)]
+    var t: Vec<u64> = [0; limbs_text_scratch(r.len)]
+    if p.len > 100000 || t.len > 100000 { panic("no room") }
     if r.len > 100000 { panic("no room") }
     let n = limbs_from_digits(mut r, s[d.from..], d.radix, mut p, mut t, stop) catch {
         _ => panic("stopped")
@@ -4239,6 +4242,30 @@ test "a reciprocal is at most one above its estimate"(d: u64, k: u32, near: i32)
         let (_, e) = more.carrying_add(w, false)
         let next = high +% c as u64
         expect high < g && (next >= g || next +% e as u64 >= g)
+    }
+}
+
+test "long text of every radix is read back" {
+    for radix in 2..37u64 {
+        for n in [17usize, 40, 170, 700] {
+            var a: Vec<u64> = [0; n]
+            var x = radix *% 0x9234_5678_9abc_def1
+            for i in 0..n {
+                x ^= x <<% 13
+                x ^= x >> 7
+                x ^= x <<% 17
+                a[i] = x
+            }
+            let stop: Atomic<u32> = Atomic.new(0)
+            var out: Vec<u8> = [1; limbs_digits_bound(a, radix)]
+            var p: Vec<u64> = [0; limbs_text_powers(n)]
+            var t: Vec<u64> = [0; limbs_text_scratch(n)]
+            if out.len > 100000 || p.len > 100000 || a.len > t.len { panic("no room") }
+            let from = limbs_to_digits(mut out, a, radix, mut p, mut t, stop) catch {
+                _ => panic("stopped")
+            }
+            expect read_back(out[from..], radix) == a
+        }
     }
 }
 
