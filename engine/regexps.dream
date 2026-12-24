@@ -2,7 +2,7 @@ use bounds.Bounds
 use gc.{WORK_SHARE, work_room}
 use scratch.{PLACE, scratch_open}
 use chars.Chars
-use chars.Chars.Narrow
+use chars.Chars.{Narrow, Wide}
 use elements.{Extent, nothing}
 use frame.{Regs, Slot}
 use gc.{alloc, alloc_headed, alloc_leaf, barrier, barrier_cell}
@@ -16,7 +16,7 @@ use layout.{
 use property.{cache_epoch, undefined_slot}
 use quick
 use regexp.{Patterns, REFERENCES, Traits, UNLIMITED, begin_in, captured, resume}
-use regexp_code.Found
+use regexp_code.{Found, UNSET}
 use regexp_code.Program
 use regexp_compile.{CAPTURES, GUARDED, WIDE, compile}
 use regexp_parse.{INDICES, STICKY, Tree, UNICODE, UNICODE_SETS, parse}
@@ -557,8 +557,22 @@ pub fn match_array(mut vm: Vm, found: Search) -> Value
     Slot { at: at -% 24 }.set(found.s.value())
     Slot { at: at -% 32 }.set(UNDEFINED)
     barrier(mut vm, a.cell(), found.s.value())
+    let wide = found.text is Wide(_)
+    let room = vm.regexps.room
+    let regs: [u64] = if n > 1 && room.is_open() { room.words() } else { [] }
     for g in 0..n {
-        let v = found.capture(mut vm, g)?
+        var (from, end) = (found.found.from(), found.found.end())
+        if g > 0 {
+            if g * 2 + 1 >= regs.len { break }
+            let (low, high) = (regs[g * 2], regs[g * 2 + 1])
+            if low == UNSET || high == UNSET {
+                a.element(g as u32).set(UNDEFINED)
+                continue
+            }
+            from = low as usize >> wide as u32
+            end = high as usize >> wide as u32
+        }
+        let v = piece(mut vm, found.s, found.text, from, end)?.value()
         a.element(g as u32).set(v)
         barrier(mut vm, a.cell(), v)
     }
