@@ -35,10 +35,9 @@ fn both_big(a: Value, b: Value, m: u64) -> bool {
 
 @inline
 fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Value? {
-    let any = low | high != 0
-    let head = HEAD + (if any { SIGN * (minus & 1) as u64 } else { 0 })
+    let head = HEAD + SIGN * (minus & (low | high != 0) as u8) as u64
     let s = vm.heap.bump_run(CLASS, UNITS, head)?.to<Small>()
-    s.now().n = any as u32 + (high != 0) as u32
+    s.now().n = if high != 0 { 2 } else { (low != 0) as u32 }
     s.now().low = low
     s.now().high = high
     Some(s.value())
@@ -46,70 +45,64 @@ fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Value? {
 
 @op
 @noinline
-pub fn op_arith_cells() {
-    let (code, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
-    let (a, b) = (left_of(i, r, k, form), right_of(i, r, k, form))
+pub fn op_arith_cells<const A: usize>() {
+    let (a, b) = {
+        let form = i.op_byte() as usize / 16
+        (left_of(i, r, k, form), right_of(i, r, k, form))
+    }
     if !both_big(a, b, m) { jump! { op_arith_any } }
     let (p, q) = (small(a), small(b))
-    let (n, l) = (p.n, q.n)
-    let (x, y) = (p.low, q.low)
-    let (minus, other) = (p.cell.aux, q.cell.aux)
     var (low, high, sign) = (0u64, 0u64, 0u8)
-    if code <= SUB {
-        if max(n, l) > 2 { jump! { op_arith_big } }
-        let (u, v) = (p.high, q.high)
-        let flipped = other ^ code as u8
+    if A == ADD || A == SUB {
+        if max(p.n, q.n) > 2 { jump! { op_arith_big } }
+        let (x, y, minus) = (p.low, q.low, p.cell.aux)
+        let flipped = q.cell.aux ^ (A == SUB) as u8
         if minus == flipped {
             let (sum, c) = x.carrying_add(y, false)
-            let (more, over) = u.carrying_add(v, c)
+            let (more, over) = p.high.carrying_add(q.high, c)
             if over { jump! { op_arith_big } }
             low = sum
             high = more
             sign = minus
         } else {
             let (rest, c) = x.borrowing_sub(y, false)
-            let (more, over) = u.borrowing_sub(v, c)
+            let (more, over) = p.high.borrowing_sub(q.high, c)
             low = if over { 0 -% rest } else { rest }
             high = if over { ~more +% (rest == 0) as u64 } else { more }
             sign = if over { flipped } else { minus }
         }
-    } else if code < AND {
-        if max(n, l) > 1 { jump! { op_arith_big } }
-        if code == MUL {
-            let (l, h) = x.mul_full(y)
-            low = l
-            high = h
-            sign = minus ^ other
-        } else {
-            if y == 0 || code > MOD { jump! { op_arith_big } }
-            low = if code == DIV { x / y } else { x % y }
-            sign = if code == DIV { minus ^ other } else { minus }
-        }
-    } else if code == SHL {
-        if n > 1 || other != 0 || y >= 64 { jump! { op_arith_big } }
+    } else if A == MUL {
+        if max(p.n, q.n) > 1 { jump! { op_arith_big } }
+        let (l, h) = p.low.mul_full(q.low)
+        low = l
+        high = h
+        sign = p.cell.aux ^ q.cell.aux
+    } else if A == DIV || A == MOD {
+        let (x, y) = (p.low, q.low)
+        if max(p.n, q.n) > 1 || y == 0 { jump! { op_arith_big } }
+        low = if A == DIV { x / y } else { x % y }
+        sign = if A == DIV { p.cell.aux ^ q.cell.aux } else { p.cell.aux }
+    } else if A == SHL {
+        let (x, y) = (p.low, q.low)
+        if p.n > 1 || q.cell.aux != 0 || y >= 64 { jump! { op_arith_big } }
         let by = y as u32 & 63
         low = x << by
         high = x >> 1 >> (63 - by)
-        sign = minus
-    } else {
-        let least = if code == AND { min(n, l) } else { max(n, l) }
-        if minus | other != 0 || least > 2 || code > SHR { jump! { op_arith_big } }
-        let (u, v) = (p.high, q.high)
-        if code == AND {
-            low = x & y
-            high = u & v
-        } else if code == OR {
-            low = x | y
-            high = u | v
-        } else if code == XOR {
-            low = x ^ y
-            high = u ^ v
-        } else {
-            if y >= 64 || l > 1 { jump! { op_arith_big } }
-            let by = y as u32 & 63
-            low = x >> by | u << 1 << (63 - by)
-            high = u >> by
+        sign = p.cell.aux
+    } else if A == SHR {
+        let y = q.low
+        if p.n > 2 || q.n > 1 || y >= 64 || p.cell.aux | q.cell.aux != 0 {
+            jump! { op_arith_big }
         }
+        let by = y as u32 & 63
+        low = p.low >> by | p.high << 1 << (63 - by)
+        high = p.high >> by
+    } else {
+        let most = if A == AND { min(p.n, q.n) } else { max(p.n, q.n) }
+        if p.cell.aux | q.cell.aux != 0 || most > 2 { jump! { op_arith_big } }
+        let (x, y, u, v) = (p.low, q.low, p.high, q.high)
+        low = if A == AND { x & y } else if A == OR { x | y } else { x ^ y }
+        high = if A == AND { u & v } else if A == OR { u | v } else { u ^ v }
     }
     let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
     r.set(i.a(), z)
@@ -120,7 +113,6 @@ pub fn op_arith_cells() {
 @noinline
 fn op_arith_big() {
     let (code, form) = (i.op_byte() as usize % 16, i.op_byte() as usize / 16)
-    if code > SHR { jump! { op_arith_any } }
     slow_set! { bigint_binary(mut vm, code, left_of(i, r, k, form), right_of(i, r, k, form)) }
 }
 

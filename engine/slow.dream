@@ -28,7 +28,8 @@ fn named(i: Ins, name: usize) -> Ins { Ins { bits: i.bits & ~0xff | name as u64 
 pub fn op_arith_slow<const A: usize, const F: usize>() {
     let i = named(i, A + F * 16)
     if A == ADD && !is_big(left_of(i, r, k, F), m) { jump! { op_add_text } }
-    jump! { op_arith_cells }
+    if A == EXP || A == USHR || F == RI { jump! { op_arith_any } }
+    jump! { op_arith_cells<A> }
 }
 
 @op
