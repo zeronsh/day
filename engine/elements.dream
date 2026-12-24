@@ -296,8 +296,10 @@ impl Vm {
             self.array_set_length(a, len)?
             return a
         }
-        self.elements_reserve(a, n as usize, true)?
-        a.extent().now().len = len
+        let fresh = self.storage_new(0, n as usize)?
+        a.now().bf = fresh.bf as usize
+        a.extent().write(Extent { len, cap: fresh.cap })
+        barrier_cell(mut self, a.cell())
         a
     }
     pub fn array_of(mut self, values: [Value]) -> Gc<Object>
