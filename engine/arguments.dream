@@ -101,7 +101,7 @@ pub fn op_create_args<const OTHER: bool>() {
         let site = Pc { at: r.link(3).bits }.site()
         let called = site.op_byte() -% Op.Call as u8
         let caller = Regs { at: r.link(2).bits }
-        if unlikely(called > 1 || caller.above(site.b() as u64 + 4).at != r.at) &&
+        if (unlikely(called > 1) || unlikely(caller.above(site.b() as u64 + 4).at != r.at)) &&
             (called != Op.New as u8 - Op.Call as u8 || site.c() == 0)
         {
             jump! { op_create_args<true> }
@@ -126,7 +126,7 @@ fn op_arguments_object() {
     let kind = i.x()
     let n = vm.argc
     let head = vm.arguments.heads[(kind != UNMAPPED) as usize]
-    if unlikely(kind == MAPPED || head == 0 || n > DIRECT) { jump! { op_create_args_slow } }
+    if unlikely(kind == MAPPED) || unlikely(head == 0) || unlikely(n > DIRECT) { jump! { op_create_args_slow } }
     let units = units_after(BARE, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_args_slow } }
     arguments_write(vm, cell.to(), callee_of(r).value(), kind, n, 0)
@@ -139,7 +139,7 @@ fn op_arguments_object() {
 }
 
 @op
-@noinline
+@cold
 fn op_create_args_slow() {
     slow_set! { create_arguments(mut vm, if i.x() == KEEP { i.c() as u8 } else { i.x() }, r) }
 }
@@ -212,9 +212,9 @@ fn op_pass_arguments<const FAR: bool>() {
     let kept = r.get(i.b())
     let site = r.above(i.a() as u64 -% (LINKS + 2))
     let (apply, target) = (site.get(0), site.get(4))
-    if unlikely(kept.bits < t || (apply.bits | target.bits) & m != 0) { jump! { op_pass_object } }
+    if unlikely(kept.bits < t) || unlikely((apply.bits | target.bits) & m != 0) { jump! { op_pass_object } }
     let native: Gc<NativeFunction> = Gc.at(apply.bits)
-    if unlikely(native.object.cell.kind != NATIVE_FUNCTION || native.quick != quick.FN_APPLY as u16) {
+    if unlikely(native.object.cell.kind != NATIVE_FUNCTION) || unlikely(native.quick != quick.FN_APPLY as u16) {
         jump! { op_pass_object }
     }
     let function: Gc<Function> = Gc.at(target.bits)
@@ -227,7 +227,7 @@ fn op_pass_arguments<const FAR: bool>() {
     c.set(0, target)
     c.set(4, site.get(5))
     let code = function.code
-    if !FAR && unlikely(n > KEPT_ROOM || n < code.nparams as u64) { jump! { op_pass_arguments<true> } }
+    if !FAR && (unlikely(n > KEPT_ROOM) || unlikely(n < code.nparams as u64)) { jump! { op_pass_arguments<true> } }
     if FAR {
         copy_values(kept_arguments(callee_of(r).code, r, n), f.above(1), n)
         arguments_fill(f, n, code.nparams as u64)
@@ -278,7 +278,7 @@ pub fn op_create_rest() {
 }
 
 @op
-@noinline
+@cold
 fn op_create_rest_slow() { slow_set! { create_rest(mut vm, i, r) } }
 
 fn create_rest(mut vm: Vm, i: Ins, r: Regs) -> Value

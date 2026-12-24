@@ -81,7 +81,7 @@ fn round_to_odd(low: u64, high: u64, by: u64) -> u64 {
     (top +% carry as u64) | (middle > 1) as u64
 }
 
-@noinline
+@cold
 fn shortest_slow(fraction: u64, exponent: i32) -> Decimal
     requires 0 <= exponent && exponent < 2047
     ensures -324 <= result.ten && result.ten <= 293
@@ -128,9 +128,7 @@ pub fn shortest(x: f64) -> Decimal
     let above = ones << 60 | rest >> 4
     let half = power >> 5 - h
     let sum = above +% half
-    if unlikely(
-        rest == HALF || above == half || TEN -% sum <= 1 || fraction == 0 && above | rest != 0
-    ) {
+    if unlikely(rest == HALF) || unlikely(above == half) || unlikely(TEN -% sum <= 1) || unlikely(fraction == 0 && above | rest != 0) {
         return seventeen(shortest_slow(fraction, exponent))
     }
     let tens = whole -% ones +% if sum >= TEN { 10 } else { 0 }
@@ -265,7 +263,7 @@ pub fn f64_write(mut out: [u8], x: f64) -> usize
 {
     let minus = (x < 0.0) as usize
     out[0] = b'-'
-    if unlikely(x - x != 0.0 || x == 0.0) { return odd_write(mut out, x) }
+    if unlikely(x - x != 0.0) || unlikely(x == 0.0) { return odd_write(mut out, x) }
     let whole = x as i64
     if whole as f64 == x && whole.magnitude() < 2 * HIDDEN {
         return minus + u64_write(mut out[minus..], whole.magnitude())
@@ -627,7 +625,7 @@ pub fn f64_fixed(mut out: [u8], x: f64, places: usize) -> usize
     n + 1 + places
 }
 
-@noinline
+@cold
 fn fixed_slow(mut out: [u8], c: u64, two: i32, places: usize) -> usize
     requires out.len >= TEXT_ROOM - 1 && places <= 100 && -1074 <= two && two <= 972
     ensures result < out.len
@@ -747,7 +745,7 @@ fn arrange(mut out: [u8], digits: [u8], ten: i32, plain: bool) -> usize
     }
 }
 
-@noinline
+@cold
 fn counted_slow(mut out: [u8], x: Parts, count: usize, plain: bool) -> usize
     requires out.len >= TEXT_ROOM - 1 && 1 <= count && count <= 101
     requires -1074 <= x.two && x.two <= 972 && x.c < 2 * HIDDEN

@@ -90,12 +90,12 @@ fn private_tag(v: Value, name: Value) -> u64 { tag_of(shape_in(v), Key { bits: n
 
 @op
 pub fn op_get_private() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     let ic = pc.word(0)
-    if unlikely(v.bits & m != 0 || pc.word(1) != r.get(i.c()).bits || shape_in(v) != ic as u32) {
+    if unlikely(v.bits & m != 0) || unlikely(pc.word(1) != r.get(pc.third(i)).bits) || unlikely(shape_in(v) != ic as u32) {
         jump! { op_get_private_other }
     }
-    r.set(i.a(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
+    r.set(i.target(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
     let pc = pc.on(2)
     go! {}
 }
@@ -107,7 +107,7 @@ fn op_get_private_other() {
     if v.bits & m != 0 { jump! { op_get_private_slow } }
     let tag = private_tag(v, r.get(i.c()))
     let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag || e.epoch != OWN) {
+    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
         if e.tag != tag && recall(vm.gets, tag) { jump! { op_get_private_other } }
         jump! { op_get_private_slow }
     }
@@ -117,7 +117,7 @@ fn op_get_private_other() {
 }
 
 @op
-@noinline
+@cold
 fn op_get_private_slow() { slow_past! { 2, get_private(mut vm, pc, r.get(i.b()), Key { bits: r.get(i.c()).bits }) } }
 
 fn get_private(mut vm: Vm, pc: Pc, v: Value, key: Key) -> Value
@@ -139,14 +139,14 @@ fn get_private(mut vm: Vm, pc: Pc, v: Value, key: Key) -> Value
 
 @op
 pub fn op_set_private() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     let ic = pc.word(0)
-    if unlikely(v.bits & m != 0 || pc.word(1) != r.get(i.b()).bits) {
+    if unlikely(v.bits & m != 0) || unlikely(pc.word(1) != r.get(pc.second(i)).bits) {
         jump! { op_set_private_other }
     }
     let head = Gc<u64>.at(v.bits).it()
     if unlikely(head as u32 != ic as u32) { jump! { op_set_private_other } }
-    at_offset(Gc.at(v.bits), ic as i64 >> 32).set(r.get(i.c()))
+    at_offset(Gc.at(v.bits), ic as i64 >> 32).set(r.get(pc.third(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -162,7 +162,7 @@ fn op_set_private_other() {
     if v.bits & m != 0 { jump! { op_set_private_slow } }
     let tag = private_tag(v, r.get(i.b()))
     let e = entry(vm.sets, tag)
-    if unlikely(e.tag != tag || e.epoch != OWN) {
+    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
         if e.tag != tag && recall(vm.sets, tag) { jump! { op_set_private_other } }
         jump! { op_set_private_slow }
     }
@@ -172,7 +172,7 @@ fn op_set_private_other() {
 }
 
 @op
-@noinline
+@cold
 fn op_set_private_slow() {
     slow_by! { set_private(mut vm, pc, r.get(i.a()), Key { bits: r.get(i.b()).bits }, r.get(i.c())) }
 }
@@ -208,7 +208,7 @@ pub fn op_def_private() {
     if i.x() != FIELD * 2 || v.bits & m != 0 { jump! { op_def_private_slow } }
     let tag = private_tag(v, r.get(i.b()))
     let e = entry(vm.sets, tag)
-    if unlikely(e.tag != tag || e.epoch != PRIVATE_ADD) {
+    if unlikely(e.tag != tag) || unlikely(e.epoch != PRIVATE_ADD) {
         if e.tag != tag && recall(vm.sets, tag) { jump! { op_def_private } }
         jump! { op_def_private_slow }
     }
@@ -220,7 +220,7 @@ pub fn op_def_private() {
 }
 
 @op
-@noinline
+@cold
 fn op_def_private_slow() {
     slow! {
         def_private(
@@ -286,7 +286,7 @@ pub fn op_in_private() {
     if v.bits & m != 0 { jump! { op_in_private_slow } }
     let tag = private_tag(v, r.get(i.b()))
     let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag || e.epoch != OWN) {
+    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) {
         if e.tag != tag && recall(vm.gets, tag) { jump! { op_in_private } }
         jump! { op_in_private_slow }
     }
@@ -295,7 +295,7 @@ pub fn op_in_private() {
 }
 
 @op
-@noinline
+@cold
 fn op_in_private_slow() {
     slow_set! { has_private(mut vm, r.get(i.c()), Key { bits: r.get(i.b()).bits }) }
 }

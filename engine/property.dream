@@ -329,7 +329,7 @@ pub fn mega_get(vm: Vm, v: Value, key: Key, m: u64) -> Slot? {
 
 @op
 pub fn get_prop_inline<const HELD: usize>() {
-    let v = if HELD == 1 { last } else { r.get(i.b()) }
+    let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
@@ -340,7 +340,7 @@ pub fn get_prop_inline<const HELD: usize>() {
 
 @op
 pub fn get_prop_ool<const HELD: usize>() {
-    let v = if HELD == 1 { last } else { r.get(i.b()) }
+    let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
     if unlikely(shape_in(v) != ic as u32) { jump! { op_get_prop_slow } }
@@ -352,10 +352,10 @@ pub fn get_prop_ool<const HELD: usize>() {
 
 @op
 pub fn get_prop_proto<const HELD: usize>() {
-    let v = if HELD == 1 { last } else { r.get(i.b()) }
+    let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let ic = pc.word(0)
-    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+    if unlikely(shape_in(v) != ic as u32) || unlikely(vm.proto_epoch != (ic >> 32) as u32) {
         jump! { op_get_prop_slow }
     }
     let given = Slot { at: pc.word(1) }.get()
@@ -365,8 +365,8 @@ pub fn get_prop_proto<const HELD: usize>() {
 
 @op
 pub fn op_mov_get_prop() {
-    let v = r.get(i.b())
-    r.set(i.a(), v)
+    let v = r.get(pc.second(i))
+    r.set(i.target(), v)
     let n = pc.ins()
     if likely(n.op_byte() == Op.GetPropProto as u8 && v.bits & m == 0) {
         let ic = pc.word(1)
@@ -381,7 +381,7 @@ pub fn op_mov_get_prop() {
 
 @op
 pub fn op_get_prop_primitive() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     let ic = pc.word(0)
     if unlikely(vm.proto_epoch != (ic >> 32) as u32) { jump! { op_get_prop_slow } }
     if ic as u32 == NUMBER as u32 {
@@ -389,14 +389,14 @@ pub fn op_get_prop_primitive() {
     } else if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind as u32 != ic as u32 {
         jump! { op_get_prop_slow }
     }
-    r.set(i.a(), Slot { at: pc.word(1) }.get())
+    r.set(i.target(), Slot { at: pc.word(1) }.get())
     let pc = pc.on(2)
     go! {}
 }
 
 @op
 pub fn op_get_prop_poly() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
     let shape = shape_in(v)
     let (one, two) = (pc.word(0), pc.word(1))
@@ -409,9 +409,9 @@ pub fn op_get_prop_poly() {
 
 @op
 pub fn op_get_prop_mega() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
-    let tag = tag_of(shape_in(v), Key { bits: k.get(i.c()).bits })
+    let tag = tag_of(shape_in(v), Key { bits: k.get(pc.third(i)).bits })
     let e = entry(vm.gets, tag)
     if unlikely(e.tag != tag) { jump! { op_get_prop_mega_miss } }
     if e.epoch != OWN {
@@ -462,7 +462,7 @@ pub macro small_length(v: Tokens) -> Code {
 }
 
 @op
-@noinline
+@cold
 fn op_get_prop_mega_miss() {
     let (v, key) = (r.get(i.b()), Key { bits: k.get(i.c()).bits })
     let tag = tag_of(receiver_id(v), key)
@@ -521,10 +521,10 @@ fn enter_getter(
 
 @op
 pub fn op_get_prop_getter() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if unlikely(v.bits & m != 0) { jump! { op_get_prop_mega_miss } }
     let ic = pc.word(0)
-    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+    if unlikely(shape_in(v) != ic as u32) || unlikely(vm.proto_epoch != (ic >> 32) as u32) {
         jump! { op_get_prop_mega_miss }
     }
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
@@ -573,15 +573,15 @@ fn got(mut vm: Vm, pc: Pc, v: Value) -> Value
 
 @op
 pub fn op_set_prop_setter() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let ic = pc.word(0)
-    if unlikely(shape_in(v) != ic as u32 || vm.proto_epoch != (ic >> 32) as u32) {
+    if unlikely(shape_in(v) != ic as u32) || unlikely(vm.proto_epoch != (ic >> 32) as u32) {
         jump! { op_set_prop_slow }
     }
     let setter = accessor_at(Gc.at(v.bits), pc.word(1)).setter
     let Some(f) = getter_ready(vm, setter, r, k, 1) else { jump! { op_set_prop_slow } }
-    let x = r.get(i.b())
+    let x = r.get(pc.second(i))
     let i = Ins { bits: k.link(1).bits / 8 % 0x1_0000 << 16 }
     let to = enter_getter(mut vm, i, pc.on(2), r, k, f, v)
     to.set(1, x)
@@ -592,28 +592,28 @@ pub fn op_set_prop_setter() {
 
 @op
 pub fn op_get_length() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     let n = small_length! { v }
     if unlikely(n == EMPTY) { jump! { op_get_prop_slow } }
-    r.set(i.a(), n)
+    r.set(i.target(), n)
     let pc = pc.on(2)
     go! {}
 }
 
 @op
-@noinline
+@cold
 pub fn op_get_prop_slow() {
     slow_past! { 2, get_and_cache(mut vm, i, pc, r.get(i.b()), Key { bits: k.get(i.c()).bits }) }
 }
 
 @op
 pub fn op_set_prop_inline() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
     if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
-    value_put(v.bits, ic >> 32, r.get(i.b()))
+    value_put(v.bits, ic >> 32, r.get(pc.second(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -624,13 +624,13 @@ pub fn op_set_prop_inline() {
 
 @op
 pub fn op_set_prop_ool() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
     if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    value_put(o.bf as u64, (ic as i64 >> 32) as u64, r.get(i.b()))
+    value_put(o.bf as u64, (ic as i64 >> 32) as u64, r.get(pc.second(i)))
     let pc = pc.on(2)
     if unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
@@ -641,16 +641,14 @@ pub fn op_set_prop_ool() {
 
 @op
 pub fn op_set_prop_add() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let (one, two) = (pc.word(0), pc.word(1))
-    if unlikely(
-        head as u32 != one as u32 || vm.proto_epoch != (two >> 32) as u32 || head & WATCHED != 0
-    ) {
-        jump! { op_set_prop_slow }
-    }
-    at_offset(Gc.at(v.bits), two as u32 as i32 as i64).set(r.get(i.b()))
+    if unlikely(head as u32 != one as u32) { jump! { op_set_prop_slow } }
+    if unlikely(vm.proto_epoch != (two >> 32) as u32) { jump! { op_set_prop_slow } }
+    if unlikely(head & WATCHED != 0) { jump! { op_set_prop_slow } }
+    at_offset(Gc.at(v.bits), two as u32 as i32 as i64).set(r.get(pc.second(i)))
     Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | one >> 32)
     let pc = pc.on(2)
     go! {}
@@ -658,18 +656,18 @@ pub fn op_set_prop_add() {
 
 @op
 pub fn op_set_prop_poly() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
-    let tag = tag_of(head as u32, Key { bits: k.get(i.c()).bits })
+    let tag = tag_of(head as u32, Key { bits: k.get(pc.third(i)).bits })
     let e = entry(vm.sets, tag)
     if unlikely(e.tag != tag) { jump! { op_set_prop_poly_miss } }
     let o: Gc<Object> = Gc.at(v.bits)
     if e.epoch != OWN {
-        if unlikely(e.epoch != vm.proto_epoch || head & WATCHED != 0) {
+        if unlikely(e.epoch != vm.proto_epoch) || unlikely(head & WATCHED != 0) {
             jump! { op_set_prop_slow }
         }
-        at_offset(o, e.at as u32 as i32 as i64).set(r.get(i.b()))
+        at_offset(o, e.at as u32 as i32 as i64).set(r.get(pc.second(i)))
         Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | e.at >> 32)
         let pc = pc.on(2)
         go! {}
@@ -684,7 +682,7 @@ pub fn op_set_prop_poly() {
 }
 
 @op
-@noinline
+@cold
 fn op_set_prop_poly_miss() {
     if recall(vm.sets, tag_of(shape_in(r.get(i.a())), Key { bits: k.get(i.c()).bits })) {
         jump! { op_set_prop_poly }
@@ -693,7 +691,7 @@ fn op_set_prop_poly_miss() {
 }
 
 @op
-@noinline
+@cold
 pub fn op_set_prop_slow() {
     slow_by! { store_past(mut vm, pc, r.get(i.a()), Key { bits: k.get(i.c()).bits }, r.get(i.b()), i.x()) }
 }
@@ -976,7 +974,7 @@ pub fn get_global_box<const COPY: usize>() {
 pub fn op_set_global_box() {
     let box = Gc<Box>.at(pc.word(0))
     if unlikely(box.value == EMPTY) { jump! { op_set_global } }
-    box.now().value = r.get(i.a())
+    box.now().value = r.get(pc.first(i))
     let pc = pc.on(1)
     if unlikely(box.cell.gc & GC_BLACK != 0) {
         let i = Ins { bits: box.bits }
@@ -1009,8 +1007,8 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 
 @op
 pub fn get_elem<const HELD: usize>() {
-    let v = if HELD == 1 { last } else { r.get(i.b()) }
-    let x = if HELD == 2 { last } else { r.get(i.c()) }
+    let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
+    let x = if HELD == 2 { last } else { r.get(pc.third(i)) }
     if v.bits & m != 0 { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     if !is_quick_array(o) { jump! { op_get_elem_other } }
@@ -1023,11 +1021,11 @@ pub fn get_elem<const HELD: usize>() {
 
 @op
 pub fn op_get_elem_i() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if v.bits & m != 0 { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     if !is_quick_array(o) { jump! { op_get_fixed_other } }
-    let n = i.c() as u32
+    let n = pc.third(i) as u32
     if n >= o.extent().len { jump! { op_get_elem_absent } }
     let e = o.element_get(n)
     if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
@@ -1054,12 +1052,12 @@ fn op_get_elem_absent() {
 @op
 @noinline
 fn op_get_elem_other() {
-    let (v, x) = (r.get(i.b()), r.get(i.c()))
+    let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if x.bits < t { jump! { op_get_elem_named } }
     let (head, n) = (word_at(v.bits), x.bits as u32)
     if is_narrow_at(head, v, n) {
         let unit = narrow_unit(head, v, n)
-        r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+        r.set(i.target(), Value { bits: vm.atoms.chars[unit as usize].bits })
         go! {}
     }
     let o: Gc<Object> = Gc.at(v.bits)
@@ -1068,12 +1066,12 @@ fn op_get_elem_other() {
     if kind == STRING {
         let unit = unit_at(v, x, t, m)
         if unit < 256 {
-            r.set(i.a(), Value { bits: vm.atoms.chars[unit as usize].bits })
+            r.set(i.target(), Value { bits: vm.atoms.chars[unit as usize].bits })
             go! {}
         }
     } else if kind >= OBJECT && !o.has(SLOW_ELEMENTS) {
         if n < o.extent().len && o.element_get(n) != EMPTY {
-            r.set(i.a(), o.element_get(n))
+            r.set(i.target(), o.element_get(n))
             go! {}
         }
         if (kind == OBJECT || kind == ARGUMENTS) && !o.is_sparse() {
@@ -1086,28 +1084,28 @@ fn op_get_elem_other() {
 @op
 @noinline
 fn op_get_elem_named() {
-    let (v, x) = (r.get(i.b()), r.get(i.c()))
+    let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let o: Gc<Object> = Gc.at(v.bits)
     let kind = o.kind()
     if x.bits & m != 0 || kind < OBJECT || !is_ready_key(x) { jump! { op_get_elem_slow } }
     let tag = tag_of(o.cell.shape, Key { bits: x.bits })
     let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag || e.epoch != OWN) { jump! { op_get_elem_far } }
-    r.set(i.a(), at_offset(o, e.at as i64).get())
+    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) { jump! { op_get_elem_far } }
+    r.set(i.target(), at_offset(o, e.at as i64).get())
     go! {}
 }
 
 @op
 @noinline
 fn op_get_elem_far() {
-    let (v, key) = (r.get(i.b()), Key { bits: r.get(i.c()).bits })
+    let (v, key) = (r.get(pc.second(i)), Key { bits: r.get(pc.third(i)).bits })
     if is_dictionary(vm, Gc.at(v.bits)) { jump! { op_get_elem_dictionary } }
     if mega_get(vm, v, key, m) is Some(slot) {
-        r.set(i.a(), slot.get())
+        r.set(i.target(), slot.get())
         go! {}
     }
     if mega_find(vm, v, key) is Some(slot) {
-        r.set(i.a(), slot.get())
+        r.set(i.target(), slot.get())
         go! {}
     }
     let tag = tag_of(shape_in(v), key)
@@ -1139,7 +1137,7 @@ pub fn is_ready_key(x: Value) -> bool {
 }
 
 @op
-@noinline
+@cold
 pub fn op_get_elem_slow() { slow_set! { get_elem_value(mut vm, i, r) } }
 
 fn get_elem_value(mut vm: Vm, i: Ins, r: Regs) -> Value
@@ -1228,18 +1226,18 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value)
 
 @op
 pub fn op_set_elem<const FIXED: bool>() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if v.bits & m != 0 { jump! { op_set_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     let head = o.to<u64>().it()
-    let x = if FIXED { Value { bits: t | i.b() as u64 } } else { r.get(i.b()) }
+    let x = if FIXED { Value { bits: t | pc.second(i) as u64 } } else { r.get(pc.second(i)) }
     if (head >> 32) as u32 & 0x1ff != ARRAY as u32 || (!FIXED && x.bits < t) {
         jump! { op_set_elem_other }
     }
     let n = x.bits as u32
     if unlikely(n >= o.extent().len) { jump! { op_set_elem_append } }
     if unlikely(o.element_get(n) == EMPTY) { jump! { op_set_elem_append } }
-    o.element_put(n, r.get(i.c()))
+    o.element_put(n, r.get(pc.third(i)))
     if unlikely(head & BLACK_BIT != 0) { jump! { op_barrier_element } }
     go! {}
 }
@@ -1271,7 +1269,7 @@ fn fixed_index(i: Ins, r: Regs) -> Value {
 @op
 @noinline
 fn op_set_elem_append() {
-    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
     let n = fixed_index(i, r).to_int() as u32
     let extent = o.extent()
     if n > extent.len ||
@@ -1281,7 +1279,7 @@ fn op_set_elem_append() {
     {
         jump! { op_set_elem_slow }
     }
-    o.element_put(n, r.get(i.c()))
+    o.element_put(n, r.get(pc.third(i)))
     extent.now().len = max(extent.len, n + 1)
     if unlikely(o.cell.gc & GC_BLACK != 0) {
         let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n).at })
@@ -1293,8 +1291,8 @@ fn op_set_elem_append() {
 @op
 @noinline
 fn op_set_elem_other() {
-    let o: Gc<Object> = Gc.at(r.get(i.a()).bits)
-    let (x, v) = (fixed_index(i, r), r.get(i.c()))
+    let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
+    let (x, v) = (fixed_index(i, r), r.get(pc.third(i)))
     if o.kind() == TYPED_ARRAY { jump! { op_set_elem_typed } }
     if o.kind() < OBJECT { jump! { op_set_elem_slow } }
     if x.bits >= t && !o.has(SLOW_ELEMENTS) {
@@ -1317,7 +1315,7 @@ fn op_set_elem_other() {
 }
 
 @op
-@noinline
+@cold
 pub fn op_set_elem_slow() { slow! { set_elem_value(mut vm, i, r) } }
 
 fn set_elem_value(mut vm: Vm, i: Ins, r: Regs)

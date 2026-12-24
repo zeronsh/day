@@ -1,5 +1,5 @@
 use calls.{
-    JOB, STEPPED, exit_code, is_at, frame_open, frame_run, op_call_native, op_unwind, stack_low
+    JOB, STEPPED, exit_code, is_at, frame_open, frame_run, op_call_instead, op_unwind, stack_low
 }
 use cursor.outcome
 use elements.nothing
@@ -218,9 +218,9 @@ pub fn async_generator_method<const KIND: u8>(mut vm: Vm, this: Value, args: [Va
 @noinline
 pub fn op_async_gen_call() {
     let c = r.above(i.b() as u64 + 4)
-    let Some(g) = c.get(0).of_kind<Generator>(ASYNC_GENERATOR) else { jump! { op_call_native } }
+    let Some(g) = c.get(0).of_kind<Generator>(ASYNC_GENERATOR) else { jump! { op_call_instead } }
     let f = c.above(4)
-    if g.state > SUSPENDED || stack_low(vm, f) { jump! { op_call_native } }
+    if g.state > SUSPENDED || stack_low(vm, f) { jump! { op_call_instead } }
     let v = if i.c() == 0 { UNDEFINED } else { c.get(1) }
     sync(mut vm, pc, r, k)
     let acc = 0.0

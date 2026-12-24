@@ -10,7 +10,7 @@ use element.store_number
 use element.number_at
 use layout.TypedArray
 use bytecode.{Ins, Op}
-use calls.{arguments_fill, op_call_native, op_unwind, stack_low}
+use calls.{arguments_fill, op_call_instead, op_unwind, stack_low}
 use frame.{Pc, Regs, table_of}
 use gc.barrier_at
 use layout.{
@@ -85,7 +85,7 @@ fn loop_step<const HOW: usize>() {
             if HOW == FILTER {
                 let out: Gc<Object> = Gc.at(s.get(OUT).bits)
                 let n = out.extent().len
-                if unlikely(n as i32 >= out.extent().cap as i32 || out.cell.gc & GC_BLACK != 0) {
+                if unlikely(n as i32 >= out.extent().cap as i32) || unlikely(out.cell.gc & GC_BLACK != 0) {
                     jump! { op_loop_slow }
                 }
                 out.element_put(n, s.get(ITEM))
@@ -105,7 +105,7 @@ fn loop_step<const HOW: usize>() {
         jump! { op_loop_finish }
     }
     let o: Gc<Object> = Gc.at(s.get(LIST).bits)
-    if unlikely(o.has(SLOW_ELEMENTS) || next.bits as u32 >= o.extent().len) {
+    if unlikely(o.has(SLOW_ELEMENTS)) || unlikely(next.bits as u32 >= o.extent().len) {
         jump! { op_loop_seek }
     }
     let item = o.element_get(next.bits as u32)
@@ -145,7 +145,7 @@ fn loop_sync(mut vm: Vm, s: Regs, r: Regs) {
 }
 
 @op
-@noinline
+@cold
 fn op_loop_slow() {
     let s = Regs { at: pc.at }
     let v = s.get(0)
@@ -405,7 +405,7 @@ pub fn op_loop_start() {
             if how == MAP || how == FLAT { jump! { loop_step<EACH> } }
             jump! { op_loop_step }
         }
-        Ok(false) => jump! { op_call_native }
+        Ok(false) => jump! { op_call_instead }
         Err(_) => jump! { op_unwind }
     }
 }

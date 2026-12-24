@@ -1,5 +1,5 @@
 use buffer.TRACKING
-use calls.op_call_native
+use calls.op_call_instead
 use element.{
     FLOAT16, FLOAT32, INT16, INT32, INT8, UINT16, UINT32, UINT8, UINT8_CLAMPED, is_near, low_bits,
     number_at, number_in, BIGINT64, shift_of
@@ -67,15 +67,15 @@ fn is_told(argc: u16, wanted: u16, v: Value) -> bool {
 pub fn op_view_get() {
     let f = r.above(i.b() as u64 + 4)
     let v = f.get(0)
-    if unlikely(i.c() == 0 || v.bits & m != 0) { jump! { op_call_native } }
+    if unlikely(i.c() == 0) || unlikely(v.bits & m != 0) { jump! { op_call_instead } }
     let view: Gc<TypedArray> = Gc.at(v.bits)
     let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_GET
     let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(2))
-    if unlikely(view.object.cell.kind != DATA_VIEW || view.marks != 0) { jump! { op_call_native } }
-    if unlikely(at >= 0x8000_0000 || at + (1 << shift) > view.len as u64) {
-        jump! { op_call_native }
+    if unlikely(view.object.cell.kind != DATA_VIEW) || unlikely(view.marks != 0) { jump! { op_call_instead } }
+    if unlikely(at >= 0x8000_0000) || unlikely(at + (1 << shift) > view.len as u64) {
+        jump! { op_call_instead }
     }
-    if unlikely(shift > 0 && !is_told(i.c(), 2, how)) { jump! { op_call_native } }
+    if unlikely(shift > 0 && !is_told(i.c(), 2, how)) { jump! { op_call_instead } }
     let place = view.data +% at
     var raw = match shift {
         0 => load<u8>(place) as u64
@@ -93,18 +93,18 @@ pub fn op_view_get() {
 pub fn op_view_set() {
     let f = r.above(i.b() as u64 + 4)
     let (v, x) = (f.get(0), f.get(2))
-    if unlikely(i.c() < 2 || v.bits & m != 0 || x.bits & t == 0) { jump! { op_call_native } }
+    if unlikely(i.c() < 2) || unlikely(v.bits & m != 0) || unlikely(x.bits & t == 0) { jump! { op_call_instead } }
     let view: Gc<TypedArray> = Gc.at(v.bits)
     let elem = Gc<NativeFunction>.at(f.link(4).bits).quick as u8 -% VIEW_SET
     let (at, shift, how) = (f.get(1).bits -% t, shift_of(elem), f.get(3))
-    if unlikely(view.object.cell.kind != DATA_VIEW || view.marks != 0 || view.writes >= 10) {
-        jump! { op_call_native }
+    if unlikely(view.object.cell.kind != DATA_VIEW) || unlikely(view.marks != 0) || unlikely(view.writes >= 10) {
+        jump! { op_call_instead }
     }
-    if unlikely(at >= 0x8000_0000 || at + (1 << shift) > view.len as u64) {
-        jump! { op_call_native }
+    if unlikely(at >= 0x8000_0000) || unlikely(at + (1 << shift) > view.len as u64) {
+        jump! { op_call_instead }
     }
-    if unlikely(shift > 0 && !is_told(i.c(), 3, how)) { jump! { op_call_native } }
-    if unlikely(elem < FLOAT16 && !is_near(number_in(x, t))) { jump! { op_call_native } }
+    if unlikely(shift > 0 && !is_told(i.c(), 3, how)) { jump! { op_call_instead } }
+    if unlikely(elem < FLOAT16 && !is_near(number_in(x, t))) { jump! { op_call_instead } }
     var raw = raw_of(x, elem, t)
     if shift > 0 && !is_little(i.c(), 3, how) {
         raw = turned(if shift == 2 { raw % 0x1_0000_0000 } else { raw }, shift)
@@ -125,16 +125,16 @@ pub fn op_view_set() {
 pub fn op_typed_at() {
     let f = r.above(i.b() as u64 + 4)
     let (v, x) = (f.get(0), f.get(1))
-    if unlikely(i.c() == 0 || v.bits & m != 0) { jump! { op_call_native } }
+    if unlikely(i.c() == 0) || unlikely(v.bits & m != 0) { jump! { op_call_instead } }
     let view: Gc<TypedArray> = Gc.at(v.bits)
-    if unlikely(view.object.cell.kind != TYPED_ARRAY || view.marks & TRACKING != 0) {
-        jump! { op_call_native }
+    if unlikely(view.object.cell.kind != TYPED_ARRAY) || unlikely(view.marks & TRACKING != 0) {
+        jump! { op_call_instead }
     }
     let elem = view.reads
-    if unlikely(elem >= BIGINT64 || x.bits < t) { jump! { op_call_native } }
+    if unlikely(elem >= BIGINT64) || unlikely(x.bits < t) { jump! { op_call_instead } }
     let from = x.bits as i32 as i64
     let at = if from < 0 { from + view.len as i64 } else { from }
-    if unlikely(at as u64 >= view.len as u64) { jump! { op_call_native } }
+    if unlikely(at as u64 >= view.len as u64) { jump! { op_call_instead } }
     r.set(i.a(), number_at(view.data +% (at as u64 << shift_of(elem)), elem, t))
     let pc = pc.on(1)
     go! {}

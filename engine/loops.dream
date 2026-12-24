@@ -45,9 +45,9 @@ fn finish(s: Regs) {
 
 @op
 pub fn op_get_iter() {
-    let v = r.get(i.b())
-    if unlikely(i.x() != 0 || v.bits & m != 0) { jump! { op_get_iter_slow } }
-    if unlikely(shape_in(v) != vm.iteration.array_shape || !vm.iteration.holds(vm.proto_epoch)) {
+    let v = r.get(pc.second(i))
+    if unlikely(i.x() != 0) || unlikely(v.bits & m != 0) { jump! { op_get_iter_slow } }
+    if unlikely(shape_in(v) != vm.iteration.array_shape) || unlikely(!vm.iteration.holds(vm.proto_epoch)) {
         jump! { op_get_iter_slow }
     }
     let s = r.above(i.a() as u64)
@@ -58,7 +58,7 @@ pub fn op_get_iter() {
 }
 
 @op
-@noinline
+@cold
 fn op_get_iter_slow() { slow! { open_loop(mut vm, i, r) } }
 
 fn open_loop(mut vm: Vm, i: Ins, r: Regs)
@@ -78,7 +78,7 @@ fn open_loop(mut vm: Vm, i: Ins, r: Regs)
 
 @op
 pub fn op_iter_next() {
-    let s = r.above(i.b() as u64)
+    let s = r.above(pc.second(i) as u64)
     if s.get(1) != EMPTY { jump! { op_iterate_other } }
     let o: Gc<Object> = Gc.at(s.get(0).bits)
     if unlikely(o.has(SLOW_ELEMENTS)) { jump! { op_iter_next_slow } }
@@ -86,7 +86,7 @@ pub fn op_iter_next() {
     if unlikely(at >= o.extent().len) { jump! { op_iter_next_slow } }
     let v = o.element_get(at)
     if unlikely(v == EMPTY) { jump! { op_iter_next_slow } }
-    r.set(i.a(), v)
+    r.set(i.target(), v)
     s.put(2, Value { bits: t | (at +% 1) as u64 })
     if i.bits & HOW != 0 { go! {} }
     let pc = pc.jump(i.far_c())
@@ -121,7 +121,7 @@ fn entry_item(mut vm: Vm, it: Gc<Cursor>, entry: Regs) -> Value {
 }
 
 @op
-@noinline
+@cold
 fn op_iterate_other() {
     let next = r.above(i.b() as u64).get(1)
     if next.bits < t { jump! { op_iterate_call } }
@@ -161,7 +161,7 @@ macro iterated(input: Tokens) -> Code {
 @op
 @noinline
 fn op_iterate_entries() {
-    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
+    let it: Gc<Cursor> = Gc.at(r.get(pc.second(i)).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
     let c: Gc<Collection> = Gc.at(it.a.bits)
     let Some(table) = c.table.get() else { jump! { op_iter_next_slow } }
@@ -178,7 +178,7 @@ fn op_iterate_entries() {
 @op
 @noinline
 fn op_iterate_text() {
-    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
+    let it: Gc<Cursor> = Gc.at(r.get(pc.second(i)).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
     let at = it.index as u64
     iterated! { it, at, text_unit(mut vm, it.a, at, t, m) }
@@ -187,7 +187,7 @@ fn op_iterate_text() {
 @op
 @noinline
 fn op_iterate_array() {
-    let it: Gc<Cursor> = Gc.at(r.get(i.b()).bits)
+    let it: Gc<Cursor> = Gc.at(r.get(pc.second(i)).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
     if Gc<Object>.at(it.a.bits).kind() == TYPED_ARRAY { jump! { op_iterate_typed } }
     let at = it.index as u64
@@ -237,7 +237,7 @@ pub fn op_iter_result() {
 }
 
 @op
-@noinline
+@cold
 fn op_iter_result_slow() { slow_by! { result_next(mut vm, i, r) } }
 
 fn result_next(mut vm: Vm, i: Ins, r: Regs) -> i64
@@ -284,7 +284,7 @@ fn result_learn(mut vm: Vm, v: Value)
 }
 
 @op
-@noinline
+@cold
 pub fn op_iter_next_slow() { slow_by! { step_loop(mut vm, i, r) } }
 
 fn step_loop(mut vm: Vm, i: Ins, r: Regs) -> i64
@@ -321,7 +321,7 @@ pub fn op_iter_close() {
 }
 
 @op
-@noinline
+@cold
 fn op_iter_close_slow() { slow! { close_loop(mut vm, i, r) } }
 
 fn close_loop(mut vm: Vm, i: Ins, r: Regs)
@@ -385,7 +385,7 @@ pub fn op_iter_rest() {
 }
 
 @op
-@noinline
+@cold
 fn op_iter_rest_slow() { slow_set! { rest_of(mut vm, r.above(i.b() as u64)) } }
 
 fn rest_of(mut vm: Vm, s: Regs) -> Value
@@ -402,9 +402,9 @@ fn rest_of(mut vm: Vm, s: Regs) -> Value
 
 @op
 pub fn op_array_spread() {
-    let v = r.get(i.b())
+    let v = r.get(pc.second(i))
     if v.bits & m != 0 || shape_in(v) != vm.iteration.array_shape { jump! { op_array_spread_slow } }
-    let (list, o): (Gc<Object>, Gc<Object>) = (Gc.at(r.get(i.a()).bits), Gc.at(v.bits))
+    let (list, o): (Gc<Object>, Gc<Object>) = (Gc.at(r.get(pc.first(i)).bits), Gc.at(v.bits))
     if !vm.iteration.holds(vm.proto_epoch) || o.has(SLOW_ELEMENTS) {
         jump! { op_array_spread_slow }
     }
@@ -415,12 +415,12 @@ pub fn op_array_spread() {
     let Some(made) = joined(mut vm, first, held, from, n, spare) else {
         jump! { op_array_spread_slow }
     }
-    r.set(i.a(), made.value())
+    r.set(i.target(), made.value())
     go! {}
 }
 
 @op
-@noinline
+@cold
 fn op_array_spread_slow() {
     slow_set! { spread_to(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) }
 }
@@ -445,7 +445,7 @@ fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
 
 @op
 pub fn op_jump_if_plain() {
-    if unlikely(vm.iteration.returns || !vm.iteration.holds(vm.proto_epoch)) {
+    if unlikely(vm.iteration.returns) || unlikely(!vm.iteration.holds(vm.proto_epoch)) {
         jump! { op_jump_if_plain_slow }
     }
     let pc = pc.jump(i.far_bc())
@@ -453,7 +453,7 @@ pub fn op_jump_if_plain() {
 }
 
 @op
-@noinline
+@cold
 fn op_jump_if_plain_slow() {
     slow_by! { plain_by(mut vm, i.far_bc()) }
 }

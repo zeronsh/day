@@ -1,5 +1,5 @@
 use bytecode.Ins
-use calls.op_call_native
+use calls.op_call_instead
 use frame.Regs
 use layout.{ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, Object, PROXY, SLOW_ELEMENTS}
 use property.op_barrier_at
@@ -18,13 +18,13 @@ const FIXED: u64 = (SLOW_ELEMENTS | NON_EXTENSIBLE | IS_PROTO) as u64 << 40
 pub fn op_array_push() {
     let f = r.above(i.b() as u64)
     let v = f.get(4)
-    if v.bits & m != 0 || i.c() != 1 { jump! { op_call_native } }
+    if v.bits & m != 0 || i.c() != 1 { jump! { op_call_instead } }
     let o: Gc<Object> = Gc.at(v.bits)
     let head = o.to<u64>().it()
-    if head & (KINDS | FIXED) != PLAIN { jump! { op_call_native } }
+    if head & (KINDS | FIXED) != PLAIN { jump! { op_call_instead } }
     let n = o.extent().len
-    if unlikely(n as i32 >= o.extent().cap as i32 || vm.shapes.indexed_protos) {
-        jump! { op_call_native }
+    if unlikely(n as i32 >= o.extent().cap as i32) || unlikely(vm.shapes.indexed_protos) {
+        jump! { op_call_instead }
     }
     let slot = o.element(n)
     slot.set(f.get(5))
@@ -41,15 +41,15 @@ pub fn op_array_push() {
 @op
 pub fn op_array_pop() {
     let v = r.above(i.b() as u64).get(4)
-    if v.bits & m != 0 { jump! { op_call_native } }
+    if v.bits & m != 0 { jump! { op_call_instead } }
     let o: Gc<Object> = Gc.at(v.bits)
-    if o.to<u64>().it() & (KINDS | FIXED) != PLAIN { jump! { op_call_native } }
+    if o.to<u64>().it() & (KINDS | FIXED) != PLAIN { jump! { op_call_instead } }
     let held = o.extent()
     let n = held.len
-    if n == 0 { jump! { op_call_native } }
+    if n == 0 { jump! { op_call_instead } }
     let slot = o.element(n - 1)
     let last = slot.get()
-    if last == EMPTY { jump! { op_call_native } }
+    if last == EMPTY { jump! { op_call_instead } }
     slot.set(EMPTY)
     held.now().len = n - 1
     r.set(i.a(), last)
@@ -60,11 +60,11 @@ pub fn op_array_pop() {
 @op
 pub fn op_is_array() {
     let v = r.above(i.b() as u64).get(5)
-    if i.bits >> 48 == 0 { jump! { op_call_native } }
+    if i.bits >> 48 == 0 { jump! { op_call_instead } }
     var yes = FALSE
     if v.bits & m == 0 {
         let kind = Gc<Object>.at(v.bits).kind()
-        if kind == PROXY { jump! { op_call_native } }
+        if kind == PROXY { jump! { op_call_instead } }
         if kind == ARRAY { yes = TRUE }
     }
     r.set(i.a(), yes)

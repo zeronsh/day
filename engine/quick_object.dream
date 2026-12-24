@@ -1,4 +1,4 @@
-use calls.op_call_native
+use calls.op_call_instead
 use key.Key
 use layout.{Gc, OBJECT, Object, PropTable, SHAPE_UNBUILT}
 use property.is_ready_key
@@ -11,11 +11,11 @@ pub fn op_has_own<const AT: u64>() {
     let f = r.above(i.b() as u64 + 4 + AT)
     let (v, x) = (f.get(0), f.get(1))
     if i.c() as u64 <= AT || (v.bits | x.bits) & m != 0 || !is_ready_key(x) {
-        jump! { op_call_native }
+        jump! { op_call_instead }
     }
     let o: Gc<Object> = Gc.at(v.bits)
     let s = vm.shape_of(o)
-    if o.kind() != OBJECT || s.has(SHAPE_UNBUILT) { jump! { op_call_native } }
+    if o.kind() != OBJECT || s.has(SHAPE_UNBUILT) { jump! { op_call_instead } }
     let held = s.count != 0 &&
         !Gc<PropTable>.at(s.table.bits).find_here(s.count, Key { bits: x.bits }).is_none()
     r.set(i.a(), Value.bool(held))

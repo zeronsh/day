@@ -3,7 +3,7 @@ use async_generator.{async_finish, async_job, async_yield}
 use bytecode.{Ins, Op}
 use calls.{
     DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, HANDLES, arguments_fill, INLINE, JOB, RESUMED_END,
-    STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_native,
+    STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_instead,
     op_unwind, place_of, stack_low, too_deep
 }
 use cursor.{outcome, outcome_open}
@@ -235,11 +235,11 @@ pub fn op_gen_iterate() {
 pub fn op_gen_call() {
     let c = r.above(i.b() as u64 + 4)
     let this = c.get(0)
-    if this.bits & m != 0 { jump! { op_call_native } }
+    if this.bits & m != 0 { jump! { op_call_instead } }
     let g: Gc<Generator> = Gc.at(this.bits)
-    if g.object.cell.kind != GENERATOR || g.state > SUSPENDED { jump! { op_call_native } }
+    if g.object.cell.kind != GENERATOR || g.state > SUSPENDED { jump! { op_call_instead } }
     let f = c.above(4)
-    if stack_low(vm, f) { jump! { op_call_native } }
+    if stack_low(vm, f) { jump! { op_call_instead } }
     if g.delegates() { jump! { op_gen_delegate } }
     let v = if i.c() == 0 { UNDEFINED } else { c.get(1) }
     link_inline(f, pc, r, INLINE)
@@ -272,7 +272,7 @@ fn op_gen_delegate() {
     let f = if called { c.above(4) } else { Regs { at: r.at +% k.link(1).bits }.above(ROOT_SLOTS) }
     let v = if called && i.c() != 0 { c.get(1) } else { UNDEFINED }
     if !delegate_enter(mut vm, root, f, pc, r, v) {
-        if called { jump! { op_call_native } }
+        if called { jump! { op_call_instead } }
         jump! { op_iter_next_slow }
     }
     let r = f
@@ -475,7 +475,7 @@ fn op_yield_collected() {
 @inline
 fn op_yield_from<const DELEGATED: bool>() {
     let g = owner_of(r)
-    if unlikely(i.has_x() || g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
+    if unlikely(i.has_x()) || unlikely(g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
     let v = r.get(i.b())
     g.save(r, pc)
     g.now().state = SUSPENDED
@@ -507,7 +507,7 @@ fn op_yield_outcome() {
 }
 
 @op
-@noinline
+@cold
 fn op_yield_outcome_slow() { slow_past! { 1, outcome(mut vm, r.get(i.a()), false) } }
 
 fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
@@ -530,7 +530,7 @@ fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
 }
 
 @op
-@noinline
+@cold
 fn op_yield_slow() { slow! { yield_out(mut vm, i, r, pc) } }
 
 @op
@@ -594,7 +594,7 @@ fn await_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
 }
 
 @op
-@noinline
+@cold
 fn op_await_slow() { slow! { await_out(mut vm, i, r, pc) } }
 
 fn finish(mut vm: Vm, r: Regs, v: Value)
@@ -641,7 +641,7 @@ pub fn op_gen_return() {
 }
 
 @op
-@noinline
+@cold
 fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(i.a())) } }
 
 pub fn unwind_async(mut vm: Vm, r: Regs) -> bool {
@@ -698,7 +698,7 @@ pub fn op_next_job() {
     let Some(job) = job_take(mut vm) else { return UNDEFINED }
     let cell = job.cell()
     r.put(0, job.arg)
-    if unlikely(cell.kind != GENERATOR || !job.is(Fulfilled)) {
+    if unlikely(cell.kind != GENERATOR) || unlikely(!job.is(Fulfilled)) {
         let i = Ins { bits: job.bits() }
         if cell.kind == INTERNAL && cell.flags == ANSWERS { jump! { op_answer } }
         jump! { op_job }
@@ -779,7 +779,7 @@ fn op_job() {
     vm.top = r.at
     let acc = 0.0
     let cell = job.cell()
-    if unlikely(cell.kind != INTERNAL || !job.settles()) { jump! { op_job_other } }
+    if unlikely(cell.kind != INTERNAL) || unlikely(!job.settles()) { jump! { op_job_other } }
     let reaction: Gc<Reaction> = cell.to()
     let run = reaction.run
     if try run(mut vm, reaction, job.arg, job.is(Rejected)) is Err(_) { return GONE }

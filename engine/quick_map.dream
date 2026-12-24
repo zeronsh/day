@@ -1,5 +1,5 @@
 use bytecode.Ins
-use calls.{op_call_native, op_call_quick, op_unwind}
+use calls.{op_call_instead, op_call_quick, op_unwind}
 use collection.{
     Found, drop_entry, entry_bytes, grow, has_pairs, hash_of, mask_of, slot_place, slot_with
 }
@@ -89,7 +89,7 @@ macro word_of(key: Tokens) -> Code {
 @noinline
 fn op_text_hash() {
     let s: Gc<Text> = Gc.at(r.pick(i.b() as u64 + 5).bits)
-    if !is_short(s) || s.cell.flags & STR_HASHED != 0 { jump! { op_call_native } }
+    if !is_short(s) || s.cell.flags & STR_HASHED != 0 { jump! { op_call_instead } }
     s.now().cell.shape = short_hash(s)
     s.now().cell.flags |= STR_HASHED
     jump! { op_call_quick }
@@ -139,7 +139,7 @@ fn op_text_known() {
 @noinline
 fn op_text_other() {
     let k = Regs { at: r.link(1).bits }
-    jump! { op_call_native }
+    jump! { op_call_instead }
 }
 
 @op
@@ -166,11 +166,11 @@ fn op_grow() {
 pub fn op_find<const KIND: u8, const WHAT: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
-    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_native } }
-    if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_native } }
+    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
+    if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_instead } }
     let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
-    if word == NATIVE { jump! { op_call_native } }
+    if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
     let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
@@ -248,11 +248,11 @@ pub fn op_store<const KIND: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
     let argc = if has_pairs(KIND) { 2 } else { 1 }
-    if i.c() < argc || !is_kind(this, m, KIND) { jump! { op_call_native } }
-    if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_native } }
+    if i.c() < argc || !is_kind(this, m, KIND) { jump! { op_call_instead } }
+    if is_weak(KIND) && !is_owner(key, m) { jump! { op_call_instead } }
     let word = if is_weak(KIND) { key.bits } else { word_of! { key } }
     if word == FRESH_TEXT { jump! { op_text_hash } }
-    if word == NATIVE { jump! { op_call_native } }
+    if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
     let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))
@@ -290,7 +290,7 @@ fn op_entry_gone() {
     let (k, t) = (Regs { at: r.link(1).bits }, TAG_INT)
     let c: Gc<Collection> = Gc.at(r.pick(i.b() as u64 + 4).bits)
     let cap = c.held().cap
-    if cap > 16 && c.size <= cap / 8 { jump! { op_call_native } }
+    if cap > 16 && c.size <= cap / 8 { jump! { op_call_instead } }
     drop_entry(c, found)
     r.set(i.a(), TRUE)
     let pc = pc.on(1)
@@ -301,10 +301,10 @@ fn op_entry_gone() {
 pub fn op_drop<const KIND: u8>() {
     let f = r.above(i.b() as u64 + 4)
     let (this, key) = (f.get(0), f.get(1))
-    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_native } }
+    if i.c() == 0 || !is_kind(this, m, KIND) { jump! { op_call_instead } }
     let word = word_of! { key }
     if word == FRESH_TEXT { jump! { op_text_hash } }
-    if word == NATIVE { jump! { op_call_native } }
+    if word == NATIVE { jump! { op_call_instead } }
     let c: Gc<Collection> = Gc.at(this.bits)
     let h = hash_of(word)
     let (t, m, mask) = (TAG_INT, NOT_CELL, mask_of(c))

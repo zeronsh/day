@@ -22,14 +22,14 @@ const PROTO: u64 = 2
 
 @op
 pub fn op_instance_of() {
-    let (v, c) = (r.get(i.b()), r.get(i.c()))
+    let (v, c) = (r.get(pc.second(i)), r.get(pc.third(i)))
     let ic = pc.word(0)
     if unlikely(c.bits & m != 0) { jump! { op_instance_of_slow } }
-    if unlikely(shape_in(c) != ic as u32 || pc.word(1) as u32 != vm.proto_epoch) {
+    if unlikely(shape_in(c) != ic as u32) || unlikely(pc.word(1) as u32 != vm.proto_epoch) {
         jump! { op_instance_of_slow }
     }
     if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT {
-        r.set(i.a(), FALSE)
+        r.set(i.target(), FALSE)
         let pc = pc.on(2)
         go! {}
     }
@@ -53,7 +53,7 @@ pub fn op_instance_of() {
 }
 
 @op
-@noinline
+@cold
 fn op_instance_of_slow() {
     slow_past! { 2, instance_asked(mut vm, pc, r.get(i.b()), r.get(i.c())) }
 }
@@ -94,7 +94,7 @@ fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> Value
 
 @op
 pub fn op_in() {
-    let (x, v) = (r.get(i.b()), r.get(i.c()))
+    let (x, v) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT { jump! { op_in_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     if x.bits >= t {
@@ -102,17 +102,17 @@ pub fn op_in() {
         if o.has(SLOW_ELEMENTS) || n >= o.extent().len || o.element_get(n) == EMPTY {
             jump! { op_in_slow }
         }
-        r.set(i.a(), TRUE)
+        r.set(i.target(), TRUE)
         go! {}
     }
     if x.bits & m != 0 || !is_ready_key(x) { jump! { op_in_slow } }
     let Some(slot) = mega_get(vm, v, Key { bits: x.bits }, m) else { jump! { op_in_slow } }
-    r.set(i.a(), Value.bool(slot.at != undefined_slot().at))
+    r.set(i.target(), Value.bool(slot.at != undefined_slot().at))
     go! {}
 }
 
 @op
-@noinline
+@cold
 fn op_in_slow() { slow_set! { is_in(mut vm, r.get(i.b()), r.get(i.c())) } }
 
 fn is_in(mut vm: Vm, x: Value, v: Value) -> Value

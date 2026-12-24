@@ -30,15 +30,15 @@ fn base_of(mut vm: Vm, r: Regs, how: u8, held: Value) -> Link<Object>
 
 @op
 pub fn op_get_super() {
-    let x = r.get(i.b())
+    let x = r.get(pc.second(i))
     if i.x() != 0 || x.bits & m != 0 || !is_ready_key(x) { jump! { op_get_super_slow } }
     let Some(home) = callee_of(r).home.get() else { jump! { op_get_super_slow } }
     let base = vm.proto_of(home)
     if base.is_none() { jump! { op_get_super_slow } }
     let tag = tag_of(shape_in(Value { bits: base.bits }), Key { bits: x.bits })
     let e = entry(vm.gets, tag)
-    if unlikely(e.tag != tag || e.epoch != OWN) { jump! { op_get_super_far } }
-    r.set(i.a(), at_offset(Gc.at(base.bits), e.at as i64).get())
+    if unlikely(e.tag != tag) || unlikely(e.epoch != OWN) { jump! { op_get_super_far } }
+    r.set(i.target(), at_offset(Gc.at(base.bits), e.at as i64).get())
     go! {}
 }
 
@@ -55,7 +55,7 @@ fn op_get_super_far() {
 }
 
 @op
-@noinline
+@cold
 fn op_get_super_slow() { slow! { get_super(mut vm, i, r) } }
 
 fn get_super(mut vm: Vm, i: Ins, r: Regs)

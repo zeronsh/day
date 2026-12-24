@@ -1,5 +1,5 @@
 use calls.{
-    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_native, op_call_slow, stack_low
+    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_instead, op_call_slow, stack_low
 }
 use frame.{Pc, Regs}
 use function.bound_args
@@ -18,7 +18,7 @@ const FORWARD_MOST: u32 = 1 << 12
 pub fn op_fn_call() {
     let f = r.above(i.b() as u64 + 4)
     let target = f.get(0)
-    if target.bits & m != 0 { jump! { op_call_native } }
+    if target.bits & m != 0 { jump! { op_call_instead } }
     if i.c() == 0 { f.put(1, UNDEFINED) }
     let argc = i.c() as u64 -| 1
     let to = f.above(1)
@@ -28,7 +28,7 @@ pub fn op_fn_call() {
     }
     let code = Gc<Function>.at(target.bits).code
     if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, to.above(argc)) {
-        jump! { op_call_native }
+        jump! { op_call_instead }
     }
     arguments_fill(to, argc, code.nparams as u64)
     to.set_link(4, target)
@@ -43,21 +43,21 @@ pub fn op_fn_call() {
 pub fn op_fn_apply() {
     let f = r.above(i.b() as u64 + 4)
     let target = f.get(0)
-    if target.bits & m != 0 || i.c() != 2 { jump! { op_call_native } }
+    if target.bits & m != 0 || i.c() != 2 { jump! { op_call_instead } }
     let to = f.above(1)
     let list = f.get(2)
     var n = 0u32
     if list != UNDEFINED && list != NULL {
-        if list.bits & m != 0 { jump! { op_call_native } }
+        if list.bits & m != 0 { jump! { op_call_instead } }
         let o: Gc<Object> = Gc.at(list.bits)
-        if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) { jump! { op_call_native } }
+        if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) { jump! { op_call_instead } }
         n = o.extent().len
-        if n > FORWARD_MOST || stack_low(vm, to.above(n as u64)) { jump! { op_call_native } }
+        if n > FORWARD_MOST || stack_low(vm, to.above(n as u64)) { jump! { op_call_instead } }
         for j in 0..n {
             let v = o.element_get(j)
             if v == EMPTY {
                 f.set(2, list)
-                jump! { op_call_native }
+                jump! { op_call_instead }
             }
             to.put(1 + j as u64, v)
         }

@@ -141,7 +141,7 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
 }
 
 @op
-@noinline
+@cold
 fn op_call_miss() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
@@ -178,11 +178,15 @@ pub fn op_call_quick() {
 }
 
 @op
+@cold
+pub fn op_call_instead() { jump! { op_call_native } }
+
+@op
 @noinline
 pub fn op_call_native() {
-    let f = r.above(i.b() as u64 + 4)
+    let f = r.above(pc.second(i) as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    let argc = i.c() as u64
+    let argc = pc.third(i) as u64
     vm.pc = pc
     vm.base = r.at
     vm.top = f.above(1 + argc).at
@@ -193,7 +197,7 @@ pub fn op_call_native() {
     let (t, m, acc, last) = (TAG_INT, NOT_CELL, 0.0, UNDEFINED)
     match out {
         Ok(v) => {
-            r.set(i.a(), v)
+            r.set(i.target(), v)
             let pc = pc.on(1)
             go! {}
         }
@@ -207,7 +211,7 @@ enum Entered {
 }
 
 @op
-@noinline
+@cold
 pub fn op_call_slow() {
     sync(mut vm, pc, r, k)
     let f = r.above(i.b() as u64 + 4)
@@ -277,7 +281,7 @@ fn frame_enter(mut vm: Vm, f: Regs, argc: u64, back: Pc, r: Regs) -> Gc<Code>
 
 @op
 pub fn op_new() {
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let f = c.above(4)
     let callee = c.get(0)
     let e: Link<Instance> = Link { bits: pc.word(0) }
@@ -286,13 +290,13 @@ pub fn op_new() {
     let function: Gc<Function> = Gc.at(callee.bits)
     if unlikely(!instance_is_current(e, function)) { jump! { op_new_other } }
     let code = function.code
-    if unlikely((i.c()) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
+    if unlikely((pc.third(i)) < code.nparams) || stack_low(vm, f) { jump! { op_new_other } }
     let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
     c.set(4, o.value())
     vm.new_target = callee
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)
-    let (pc, r) = (code.start, f)
+    let (pc, r, last) = (code.start, f, EMPTY)
     if pc.ins().op_byte() == Op.ThisSloppy as u8 {
         let pc = pc.on(1)
         go! {}
@@ -311,7 +315,7 @@ fn fresh_this(mut vm: Vm, code: Gc<Code>, pc: Pc, target: Value, m: u64) -> Valu
 }
 
 @op
-@noinline
+@cold
 fn op_new_other() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
@@ -333,7 +337,7 @@ fn op_new_other() {
 }
 
 @op
-@noinline
+@cold
 fn op_new_first() {
     let c = r.above(i.b() as u64)
     let f = c.above(4)
@@ -382,7 +386,7 @@ pub fn op_super_call() {
     } else {
         let function: Gc<Function> = Gc.at(target.bits)
         let e = instance_near(vm, function)
-        if unlikely(e.callee != target || target.is_empty() || !instance_is_current(e, function)) {
+        if unlikely(e.callee != target) || unlikely(target.is_empty()) || unlikely(!instance_is_current(e, function)) {
             jump! { op_super_first }
         }
         let Some(o) = instance_alloc(mut vm, e) else { jump! { op_call_slow } }
@@ -396,7 +400,7 @@ pub fn op_super_call() {
 }
 
 @op
-@noinline
+@cold
 fn op_super_first() {
     let target = r.get(i.b() + 4)
     if !target.is_script_function() || !instance_nearer(vm, Gc.at(target.bits)) {
@@ -429,9 +433,9 @@ fn enter_new(mut vm: Vm, i: Ins, pc: Pc, r: Regs, f: Regs, forced: bool) -> Ente
 
 @op
 pub fn op_new_result() {
-    let v = r.get(i.a())
+    let v = r.get(pc.first(i))
     if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT {
-        r.set(i.a(), r.pick(i.b() as u64 + 4))
+        r.set(i.target(), r.pick(pc.second(i) as u64 + 4))
     }
     go! {}
 }
@@ -806,7 +810,7 @@ fn closure_fill(f: Gc<Function>, code: Gc<Code>, parent: Gc<Function>, r: Regs) 
 }
 
 @op
-@noinline
+@cold
 fn op_closure_slow() {
     slow_set! { closure_value(mut vm, i, r) }
 }
