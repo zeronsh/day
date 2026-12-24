@@ -86,7 +86,9 @@ fn measured(entries: [PropEntry]) -> (u32, usize)? {
     for e in entries {
         let Some(s) = shown(e) else { continue }
         let narrow = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
-        if e.attrs & ACCESSOR != 0 || !narrow || s.len > NAME_MOST || n >= NAMES_MOST { return None }
+        if e.attrs & ACCESSOR != 0 || !narrow || s.len > NAME_MOST || n >= NAMES_MOST {
+            return None
+        }
         if e.slot > SLOT_MOST || texts > TEXTS_MOST { return None }
         let name = s.narrow(0, s.len as usize)
         if plain_end(name, 0) != name.len { return None }
@@ -150,8 +152,7 @@ impl Vm {
         fails Thrown
     {
         if plan.n == BARREN || plan.tainted == self.proto_epoch { return false }
-        let own = self.shape_find(self.shape_of(o), self.names.toJSON)?
-        let clean = own.is_none() && no_method(mut self, o)?
+        let clean = self.has_no_method(o)?
         let epoch = cache_epoch(self)
         if clean { plan.now().clean = epoch } else { plan.now().tainted = epoch }
         clean
@@ -171,6 +172,17 @@ impl Vm {
         if !no_method(mut self, o)? { return false }
         self.writers.rows = cache_epoch(self)
         true
+    }
+    pub fn has_no_method(mut self, o: Gc<Object>) -> bool
+        fails Thrown
+    {
+        if self.shape_find(self.shape_of(o), self.names.toJSON)?.get() is Some(_) { return false }
+        if self.proto_of(o).bits == self.protos.object.bits &&
+            self.writers.rows == self.proto_epoch
+        {
+            return true
+        }
+        no_method(mut self, o)?
     }
     @noinline
     fn plan_new(mut self, o: Gc<Object>) -> Gc<Plan>?

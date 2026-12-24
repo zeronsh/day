@@ -8,14 +8,15 @@ use json_revive.shown_names
 use json_text.{KNOWN, LETTERS, Letter, OTHERS, special}
 use key.Key
 use layout.{
-    ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, RAW_JSON,
-    SPARSE_CAP, STRING, STRING_OBJECT, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown, Wrapper
+    ARRAY, BIGINT_OBJECT, BOOLEAN, Cell, Gc, Link, NUMBER, OBJECT, Object, PROXY, PropEntry,
+    RAW_JSON, SHAPE_DICTIONARY, SPARSE_CAP, STRING, STRING_OBJECT, STR_LATIN1, STR_ROPE, STR_SLICE,
+    Text, Thrown, Wrapper
 }
 use raw.place as place_in
 use near.{drop_at, load_at, look, peek, put_at, room_at}
 use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
 use property.{get_index, known_slot}
-use shape.ACCESSOR
+use shape.{ACCESSOR, ENUMERABLE}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.size_of
 use std.macros.{Code, Tokens}
@@ -29,6 +30,7 @@ const DENSE: u64 = 1
 const LISTED: u64 = 2
 const ROW: u64 = 3
 const LEVEL: u64 = 4
+const ALL: u64 = 0xffff_ffff
 const MARGIN: usize = 96
 const WINDOW: u64 = 192
 const SHORT: u32 = 64
@@ -290,9 +292,13 @@ fn closed(mut vm: Vm, mut w: Writer, from: u64, kind: u64) -> u64
     w.level = w.level.below(LEVEL)
     var at = from
     if unlikely(w.pretty) || unlikely(at > w.limit) { at = ended(mut vm, mut w, at)? }
-    let filled = load_at<u8>(at -% 1) == 44
-    at -%= filled as u64
-    two(at, if kind & 1 != 0 { 93 } else { 125 }, 44)
+    shut(at, if kind & 1 != 0 { 93 } else { 125 })
+}
+
+@inline
+fn shut(from: u64, bracket: u8) -> u64 {
+    let at = from -% (load_at<u8>(from -% 1) == 44) as u64
+    two(at, bracket, 44)
     at +% 2
 }
 
@@ -374,9 +380,28 @@ fn nested(mut vm: Vm, mut w: Writer, to: u64, v: Value) -> u64
 {
     let Some(c) = v.cell() else { return 0 }
     let bracket = opened(mut vm, mut w, c)?
-    if unlikely(bracket == 0) { return 0 }
+    if unlikely(bracket == 0) { return loose(mut vm, mut w, to, c)? }
     put_at<u8>(to, bracket)
     to +% 1
+}
+
+@noinline
+fn loose(mut vm: Vm, mut w: Writer, to: u64, c: Gc<Cell>) -> u64
+    fails Thrown
+{
+    if !w.plain || w.pretty || c.kind != OBJECT { return 0 }
+    let o: Gc<Object> = c.to()
+    let s = vm.shape_of(o)
+    if !s.has(SHAPE_DICTIONARY) || !is_bare(o) || !vm.has_no_method(o)? { return 0 }
+    if stack_low(vm, w.level.above(LEVEL * 2)) || is_circle(mut w, o) { return 0 }
+    put_at<u8>(to, 123)
+    let (at, i) = entries_run(mut vm, mut w, to +% 1, o, Link.none(), 0, ALL)?
+    if i == ALL { return shut(at, 125) }
+    let names = shown_names(mut vm, o)?
+    w.careful = true
+    push(mut vm, mut w, o, names.value(), names.count() as u64, LISTED)
+    progress(w.level, i, names.count() as u64)
+    at
 }
 
 @noinline
@@ -464,7 +489,7 @@ fn run(mut vm: Vm, mut w: Writer)
                 v = items.pick(i)
             } else {
                 if w.list.is_none() && !w.pretty {
-                    (at, i) = entries_run(mut vm, mut w, at, o, plan.cell().to(), i, n)?
+                    (at, i) = entries_run(mut vm, mut w, at, o, Link { bits: plan.bits }, i, n)?
                     if i >= n || at > w.limit { continue }
                 }
                 v = listed_value(mut vm, o, plan.cell().to(), i, mut drift, w.list)?
@@ -516,27 +541,34 @@ fn run(mut vm: Vm, mut w: Writer)
     w.at = at
 }
 
+@inline
+fn is_shown(e: PropEntry) -> bool { e.attrs & ENUMERABLE != 0 && !Key { bits: e.key }.is_symbol() }
+
 @noinline
 fn entries_run(
     mut vm: Vm,
     mut w: Writer,
     from: u64,
     o: Gc<Object>,
-    names: Gc<Object>,
+    names: Link<Object>,
     start: u64,
     n: u64
 ) -> (u64, u64)
     fails Thrown
 {
     let s = vm.shape_of(o)
-    let (row, keys) = (s.entries(), Regs { at: names.it().bf as u64 })
+    let row = s.entries()
+    let keys = if names.get() is Some(list) { list.it().bf as u64 } else { 0 }
     var (at, i, place) = (from, start, start as usize)
     while i < n && at <= w.limit {
-        let key = Key { bits: keys.pick(i).bits }
-        while place < row.len && row[place].key == 0
+        while place < row.len && (row[place].key == 0 || keys == 0 && !is_shown(row[place]))
             decreases row.len - place
         {
             place += 1
+        }
+        if keys == 0 && place >= row.len { return (at, n) }
+        let key = Key {
+            bits: if keys == 0 { row[place].key } else { Regs { at: keys }.pick(i).bits }
         }
         if place >= row.len || row[place].key != key.bits {
             if key.is_index() { break }
@@ -559,7 +591,7 @@ fn entries_run(
                 let (at, close) = (to, 44u8)
                 short_quote! { s }
             } else {
-                0
+                named_word(to, v)
             }
             if end == 0 { break }
             at = end
@@ -959,9 +991,9 @@ pub fn written(mut vm: Vm, v: Value, replacer: Value, list: Link<Object>, gap: G
         gap
     }
     w.take(text, text.len as usize, 0)
-    let bracket = if v.object() is Some(o) { opened(mut vm, mut w, o.cell())? } else { 0 }
-    if bracket != 0 {
-        w.unit(bracket)
+    let begun = nested(mut vm, mut w, w.at, v)?
+    if begun != 0 {
+        w.at = begun
     } else if !member(mut vm, mut w, EMPTY, vm.names.empty, v, false)? {
         return UNDEFINED
     }
