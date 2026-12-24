@@ -5,7 +5,7 @@ use regexp_code.{
     high_half, low_half
 }
 use regexp_scan.{
-    equals_near, find, find_back, find_last_run, find_pair, find_three, find_unit, in_low,
+    equals_near, find, find_back, find_last_run, find_pair, find_set, find_three, find_unit, in_low,
     in_points, in_set, in_wide, is_lead, is_trail, members_near, point_at, same_text, splits_pair,
     unit_at
 }
@@ -295,14 +295,34 @@ fn on(h: Here, bytes: usize) -> Here
     Here { text: h.text, p: h.p + bytes }
 }
 
+const PAST: u32 = 257
+
+macro letter(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        if $(parts[1]).p < $(parts[1]).text.len &&
+            $(parts[1]).text.len - $(parts[1]).p >= $(parts[0])
+        {
+            min(unit_at<$(parts[0])>($(parts[1]).text, $(parts[1]).p), 256)
+        } else {
+            PAST
+        }
+    }
+}
+
+macro holds(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        $(parts[0])[$(parts[1]) + ($(parts[2]) / 64) as usize] >> ($(parts[2]) % 64) & 1 != 0
+    }
+}
+
 @inline
 fn fits<const W: usize>(c: [u64], x: usize, h: Here) -> bool
     requires x <= 0xffff_ffff
 {
-    if h.p >= h.text.len || h.text.len - h.p < W { return c[x + 4] & END_BIT != 0 }
-    let unit = unit_at<W>(h.text, h.p)
-    if W == 2 && unit >= 256 { return c[x + 4] & WIDE_BIT != 0 }
-    in_low(c, x, unit)
+    let unit = letter! { W, h }
+    holds! { c, x, unit }
 }
 
 @inline
@@ -594,12 +614,29 @@ fn after_points(h: Here, least: usize) -> usize
     if left > 0 { h.text.len + 1 } else { p }
 }
 
-@inline
-fn stops_near<const K: usize>(h: Here, c: [u64], operand: usize) -> u32
-    requires h.text.len - h.p >= NEAR && operand <= 0xffff_ffff
-{
-    if K == UNIT { return equals_near(h.text, h.p, operand as u32) }
-    members_near(h.text, h.p, c, operand) ^ 0xffff
+macro stops_in(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        let left = min($(parts[1]).text.len - $(parts[2]), NEAR)
+        let at = $(parts[2]) - (NEAR - left)
+        let others = if $(parts[0]) == UNIT {
+            equals_near($(parts[1]).text, at, $(parts[4]) as u32)
+        } else {
+            members_near($(parts[1]).text, at, $(parts[3]), $(parts[4])) ^ 0xffff
+        }
+        others >> (NEAR - left) as u32 | 1 << left as u32
+    }
+}
+
+macro fitting_in(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    quote {
+        let left = min($(parts[0]).text.len - $(parts[1]), NEAR)
+        let at = $(parts[1]) - (NEAR - left)
+        let ends = ($(parts[2])[$(parts[3]) + 4] / END_BIT % 2) as u32
+        members_near($(parts[0]).text, at, $(parts[2]), $(parts[3])) >> (NEAR - left) as u32 |
+            ends << left as u32
+    }
 }
 
 fn op_span_near<const K: usize>(
@@ -611,15 +648,26 @@ fn op_span_near<const K: usize>(
     top: usize,
     mut s: State
 ) -> Found {
-    if has_room(h, NEAR) {
-        let stops = stops_near<K>(h, c, high_half(i))
-        let n = min(stops.trailing_zeros(), 16) as usize
-        if stops != 0 && n <= high_half(c[pc]) {
-            if n < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
+    if h.text.len >= NEAR {
+        let operand = high_half(i)
+        var p = h.p
+        var stops = 0u32
+        loop
+            invariant h.p <= p && p <= h.text.len
+            decreases h.text.len - p
+        {
+            stops = stops_in! { K, h, p, c, operand }
+            if stops % 0x1_0000 != 0 { break }
+            if h.text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+            p += NEAR
+        }
+        let e = p + min(stops.trailing_zeros() as usize, h.text.len - p)
+        if e - h.p <= min(high_half(c[pc]), LONG_SPAN) {
+            if e - h.p < low_half(c[pc]) { become op_fail(i, c, pc, h, mut k, top, mut s) }
             if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-                k[s.base] = k[s.base] >> 32 << 32 | (h.p + n) as u64
+                k[s.base] = k[s.base] >> 32 << 32 | e as u64
             }
-            go! { c, pc + 1, on(h, n), mut k, top, mut s }
+            go! { c, pc + 1, Here { text: h.text, p: e }, mut k, top, mut s }
         }
     }
     become op_span<1>(i, c, pc, h, mut k, top, mut s)
@@ -634,21 +682,35 @@ fn op_push_near<const K: usize>(
     top: usize,
     mut s: State
 ) -> Found {
-    let least = low_half(c[pc])
-    if least <= 1 && high_half(c[pc]) == ANY_COUNT as usize && has_room(h, NEAR) && top < k.len {
-        let stops = stops_near<K>(h, c, high_half(i))
-        if stops != 0 && k.len - top >= 2 {
-            let fitting = members_near(h.text, h.p, c, high_half(c[pc + 1]))
-            let kept = (fitting & (stops ^ (stops -% 1))) >> least as u32
+    let least = (c[pc] -% ((ANY_COUNT as u64) << 32)) as usize
+    if least <= 1 && h.text.len >= NEAR && top < k.len && k.len - top >= 2 {
+        let operand = high_half(i)
+        var p = h.p
+        var stops = 0u32
+        loop
+            invariant h.p <= p && p <= h.text.len
+            decreases h.text.len - p
+        {
+            stops = stops_in! { K, h, p, c, operand }
+            if stops % 0x1_0000 != 0 { break }
+            if h.text.len - p <= NEAR || p - h.p >= LONG_SPAN { break }
+            p += NEAR
+        }
+        let upto = stops ^ (stops -% 1)
+        let past = if p == h.p { least as u32 } else { 0 }
+        let follow = high_half(c[pc + 1])
+        let fitting = fitting_in! { h, p, c, follow }
+        let kept = (fitting & upto) >> past << past
+        if p - h.p < LONG_SPAN && (kept != 0 || p == h.p) {
             if field_a(i) as u32 & LEADING != 0 && s.base < k.len {
-                k[s.base] =
-                    k[s.base] >> 32 << 32 | (h.p + min(stops.trailing_zeros(), 15) as usize) as u64
+                k[s.base] = k[s.base] >> 32 << 32 | (p + stops.trailing_zeros() as usize) as u64
             }
             if kept == 0 { become op_fail(i, c, pc, h, mut k, top, mut s) }
-            let n = min(31 -% kept.leading_zeros(), 15) as usize
-            if n == 0 { go! { c, pc + 2, on(h, least), mut k, top, mut s } }
-            let there = on(h, min(n + least, NEAR))
-            k[top] = (h.p + least) as u64
+            let e = p + min(31 -% kept.leading_zeros(), 16) as usize
+            let there = Here { text: h.text, p: min(e, h.text.len) }
+            let low = h.p + least
+            if there.p == low { go! { c, pc + 2, there, mut k, top, mut s } }
+            k[top] = low as u64
             k[top + 1] = frame(there.p, pc + 1)
             go! { c, pc + 2, there, mut k, top + 2, mut s }
         }
@@ -714,7 +776,12 @@ fn op_push<const W: usize>(
 ) -> Found {
     if top >= k.len || k.len - top < 2 { become full(i, c, pc, h, mut k, top, mut s) }
     let (count, flags) = (c[pc], field_a(i) as u32)
-    let e = span_end<W>(h, kind_of(i, Op.PushUnit), high_half(count), c, high_half(i))
+    let kind = kind_of(i, Op.PushUnit)
+    let e = if W == 1 && kind == SET && high_half(count) == ANY_COUNT as usize {
+        find_set<0>(h.text, h.p, c, high_half(i))
+    } else {
+        span_end<W>(h, kind, high_half(count), c, high_half(i))
+    }
     if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
     let least = low_half(count)
     if e - h.p >= least {
@@ -722,7 +789,14 @@ fn op_push<const W: usize>(
         if flags & LEADING != 0 { remember(mut k, s.base, e) }
         if low <= e {
             let end = Here { text: h.text, p: e }
-            if retreat<W>(end, low, c, high_half(c[pc + 1]), flags & POINTS != 0) is Some(p) {
+            let follow = high_half(c[pc + 1])
+            let unit = letter! { W, end }
+            let there = if (W == 1 || flags & POINTS == 0) && holds! { c, follow, unit } {
+                Some(e)
+            } else {
+                retreat<W>(end, low, c, follow, flags & POINTS != 0)
+            }
+            if there is Some(p) {
                 let there = Here { text: h.text, p }
                 if p == low { go! { c, pc + 2, there, mut k, top, mut s } }
                 k[top] = low as u64
@@ -779,8 +853,9 @@ fn lazy<const W: usize>(
     }
     if is_spent_on(mut s, e - h.p) { become spent(i, c, pc, h, mut k, top, mut s) }
     let there = Here { text: h.text, p: e }
-    if fits<W>(c, low_half(sets), there) {
-        if fits<W>(c, high_half(sets), there) {
+    let unit = letter! { W, there }
+    if holds! { c, low_half(sets), unit } {
+        if holds! { c, high_half(sets), unit } {
             if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
             k[top] = frame(e, pc + 1)
             go! { c, pc + 2, there, mut k, top + 1, mut s }
@@ -914,7 +989,8 @@ fn op_branch<const W: usize>(
     mut s: State
 ) -> Found {
     if high_half(c[pc]) != 0 && is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
-    let to = if fits<W>(c, low_half(c[pc]), h) { field_a(i) } else { high_half(i) }
+    let unit = letter! { W, h }
+    let to = if holds! { c, low_half(c[pc]), unit } { field_a(i) } else { high_half(i) }
     go! { c, to, h, mut k, top, mut s }
 }
 
@@ -930,14 +1006,16 @@ fn op_choose<const W: usize>(
     if top >= k.len { become full(i, c, pc, h, mut k, top, mut s) }
     if is_spent(mut s) { become spent(i, c, pc, h, mut k, top, mut s) }
     let sets = c[pc]
-    if fits<W>(c, high_half(sets), h) {
-        if fits<W>(c, low_half(sets), h) {
+    let unit = letter! { W, h }
+    let second = holds! { c, low_half(sets), unit }
+    if holds! { c, high_half(sets), unit } {
+        if second {
             k[top] = h.p as u64 | i >> 32 << 32
             go! { c, field_a(i), h, mut k, top + 1, mut s }
         }
         go! { c, high_half(i), h, mut k, top, mut s }
     }
-    if fits<W>(c, low_half(sets), h) { go! { c, field_a(i), h, mut k, top, mut s } }
+    if second { go! { c, field_a(i), h, mut k, top, mut s } }
     become op_fail(i, c, pc, h, mut k, top, mut s)
 }
 
