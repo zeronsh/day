@@ -5,10 +5,12 @@ USAGE = """usage: tools/share-tails.py OBJECT [OUTPUT]
 Makes an arm64 Mach-O object of Dream smaller. The compiler ends every failing path with its own copy
 of the exit of the function: here equal blocks of a function become one, equal ends of paths that only
 fail are kept once, and the exits of failing functions once for the whole program. A path that succeeds
-never gets an instruction more. Functions whose words are not all understood stay as they are.
+gets a jump more only where that saves the longest tails. Functions whose words are not all understood
+stay as they are.
 Prints what it did; without OUTPUT the object stays as it is."""
 
-RET, FAILED, UNSIGNED, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0, 10, 4
+RET, FAILED, DONE, UNSIGNED, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 10, 4
+WORTH, FAR_WORTH = 5, 6
 
 
 def signed(value, bits): return value - (1 << bits) if value >> (bits - 1) else value
@@ -179,7 +181,7 @@ class Function:
                     while n > 0:
                         first = b - n + 1
                         enters = first > 0 and not is_last(self.items[first - 1].word)
-                        if not enters or n > 1 and state[first]: break
+                        if not enters or n > 1 and state[first] or n >= WORTH: break
                         n -= 1
                     if n < 1: continue
                     first = b - n + 1
@@ -200,10 +202,11 @@ class Function:
 
     def exits(self):
         for i, item in enumerate(self.items):
-            if item.word != RET or i == 0 or self.items[i - 1].word != FAILED: continue
-            first = i - 1
+            if item.word != RET or i == 0: continue
+            before = self.items[i - 1].word
+            first = i - (before in (FAILED, DONE))
             while first > 0 and restores(self.items[first - 1].word): first -= 1
-            yield first, i
+            if before == FAILED or i - first + 1 >= FAR_WORTH: yield first, i
 
     def share(self, shared):
         out, last = [], 0
