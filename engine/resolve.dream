@@ -275,6 +275,7 @@ pub struct Resolver {
     pub pool: Pool = Pool {}
     pub notes: Index = Index {}
     big: Index = Index {}
+    private_names: Index = Index {}
     pub now: FnId = FnId {}
     pub env: EnvId = EnvId {}
     tick: u32 = 1
@@ -427,6 +428,7 @@ impl Resolver {
         needs Alloc
     {
         let p = PrivateId { at: self.privates.len as u32 }
+        self.private_names.put(private_spot(e, private.name), p.at)
         self.privates.push(private)
         let last = self.envs[e.at as usize].last_private
         if last.at == 0 {
@@ -2199,11 +2201,7 @@ impl Resolver {
     }
 
     pub fn private_in(self, e: EnvId, name: Name) -> PrivateId {
-        var p = self.envs[e.at as usize].privates
-        while p.at != 0 && self.privates[p.at as usize].name != name {
-            p = self.privates[p.at as usize].next
-        }
-        p
+        PrivateId { at: self.private_names.find(private_spot(e, name)) else { 0 } }
     }
 
     fn ref_private(mut self, x: Id)
@@ -2654,6 +2652,8 @@ impl Resolver {
 
 const MANY_PARAMETERS: usize = 4096
 const LAZY_NEST: u64 = 4
+fn private_spot(e: EnvId, name: Name) -> u64 { (e.at as u64) << 32 | name.at as u64 }
+
 const WORTH_KNOWING: u32 = 64
 
 @inline
