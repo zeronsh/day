@@ -57,13 +57,16 @@ fn value_end(text: [u8], i: usize) -> usize {
 fn values_in(text: [u8]) -> usize
     ensures result <= text.len + 1
 {
-    var n = 1usize
-    for i in 0..text.len
-        invariant n <= i + 1
-    {
-        n += (text[i] == b',' || text[i] | 32 == b'{') as usize
+    let first = unit(text, past(text, 0)) | 32
+    if first != b'{' as u32 { return 1 }
+    var (n, i) = (1usize, 0usize)
+    while i < text.len {
+        let units: Simd<u8, 16> = look(text, i)
+        let opened = (units | Simd.splat(32)).lanes_eq(Simd.splat(123))
+        n = n +% (units.lanes_eq(Simd.splat(44)) | opened).mask().count_ones() as usize
+        i += 16
     }
-    n
+    min(n, text.len + 1)
 }
 
 fn held(mut vm: Vm, v: Value, key: Key) -> Value
