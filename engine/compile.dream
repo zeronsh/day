@@ -126,6 +126,8 @@ fn work_claim(mut vm: Vm, source: Gc<Source>, from: u64, to: u64, own: u64 = u64
     fails Thrown
 {
     if min(own, to -| from) < CLAIMED_FROM { return }
+    let most = (to -| from) as i64 *% WORK_PER_LETTER
+    if vm.heap.total() +| vm.heap.young +| most <= vm.heap.limit { return }
     if own < (to -| from) / 4 { return room_claim(mut vm, own as i64)? }
     let text = source.told()
     var letters = 0usize

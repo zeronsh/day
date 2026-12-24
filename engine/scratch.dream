@@ -1,8 +1,6 @@
 use calls.too_deep
 use layout.Thrown
-use platform.{
-    addresses, pages_claim, pages_give_back, pages_placed, pages_reserve, pages_unmap
-}
+use platform.{addresses, pages_claim, pages_give_back, pages_placed, pages_reserve, pages_unmap}
 use raw.{held_at, items_at, room_at}
 use roots.ran_out
 use vm.Vm
@@ -10,6 +8,7 @@ use vm.Vm
 pub const PLACE: usize = 0x4000_0000
 const PLACES: usize = 32
 const SPARE: usize = PLACES
+const OFTEN: u32 = 8
 const KEPT: usize = 0x4_0000
 const SHORT_PLACE: usize = 0x40_0000
 const LEAST_PLACE: usize = 0x10_0000
@@ -27,6 +26,7 @@ pub struct Scratch {
     rooms: [Room; PLACES + 1] = [Room {}; PLACES + 1]
     used: usize = 0
     usual: usize = PLACE
+    closed: u32 = 0
 }
 
 pub struct Mark {
@@ -142,7 +142,11 @@ impl Scratch {
             self.rooms[i].bytes = usual
         }
         let bytes = min(room.bytes, usual)
-        if wide && bytes > KEPT { pages_give_back(room.at + KEPT, bytes - KEPT) }
+        if !wide || bytes <= KEPT { return }
+        self.closed +|= 1
+        if self.closed <= OFTEN || self.closed % OFTEN == 0 {
+            pages_give_back(room.at + KEPT, bytes - KEPT)
+        }
     }
 }
 
