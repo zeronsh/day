@@ -94,6 +94,14 @@ impl Gc<Object> {
     pub fn owns_elements(self) -> bool {
         self.it().bf as u64 -% self.bits == OWN_ELEMENTS && self.kind() == ARRAY
     }
+    @inline
+    pub fn advance(self, bf: u64, n: u32) {
+        let (room, before) = (Slot { at: bf -% 8 }.get().bits, Slot { at: bf -% 16 }.get().bits)
+        let (to, none) = (bf +% n as u64 *% 8, Value.int(0).bits)
+        Slot { at: to -% 8 }.set(Value { bits: room -% n as u64 *% 0x1_0000_0001 })
+        Slot { at: to -% 16 }.set(Value { bits: max(before, none) +% n as u64 })
+        self.now().bf = to as usize
+    }
     fn trimmed(self, slots: u32) -> usize {
         if self.kind() != ARRAY || slots != 0 { return 0 }
         let before = Slot { at: self.it().bf as u64 -% 16 }.get()
@@ -393,14 +401,7 @@ impl Vm {
     pub fn trim_front(mut self, o: Gc<Object>, n: u32) -> bool {
         let bf = o.it().bf as u64
         if self.shape_of(o).slots != 0 || bf -% o.bits == OWN_ELEMENTS { return false }
-        let before = Slot { at: bf -% 16 }.get()
-        let trimmed = before.is_int() && before.to_int() > 0
-        let both = Slot { at: bf -% 8 }.get().bits -% n as u64 *% 0x1_0000_0001
-        let fresh = bf +% n as u64 *% 8
-        Slot { at: fresh -% 8 }.set(Value { bits: both })
-        let front = if trimmed { before.bits } else { Value.int(0).bits }
-        Slot { at: fresh -% 16 }.set(Value { bits: front +% n as u64 })
-        o.now().bf = fresh as usize
+        o.advance(bf, n)
         true
     }
     @noinline

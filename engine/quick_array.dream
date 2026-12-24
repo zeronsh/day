@@ -1,7 +1,8 @@
+use array_change.TRIM_LEAST
 use bytecode.Ins
 use calls.op_call_instead
-use frame.{Regs, kind_and_flags}
-use layout.{Thrown, ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, Object, PROXY, SLOW_ELEMENTS}
+use frame.{Regs, Slot, kind_and_flags}
+use layout.{Thrown, ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, OWN_ELEMENTS, Object, PROXY, SLOW_ELEMENTS}
 use property.{grown_by, op_barrier_at}
 use std.cpu.unlikely
 use step
@@ -11,6 +12,7 @@ use vm.Vm
 
 const KINDS: u32 = 0x1ff
 const BLACK: u32 = 1 << 16
+const GC_BYTE: u64 = 0xff << 48
 
 const FIXED: u32 = (SLOW_ELEMENTS | NON_EXTENSIBLE | IS_PROTO) as u32 << 8
 
@@ -77,6 +79,23 @@ pub fn op_array_pop() {
     if last == EMPTY { jump! { op_call_instead } }
     slot.set(EMPTY)
     held.now().len = n - 1
+    r.set(i.target(), last)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_array_shift() {
+    let v = r.above(pc.second(i) as u64).get(4)
+    if v.bits & m != 0 { jump! { op_call_instead } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if (Gc<u64>.at(v.bits).it() ^ vm.array_header) & ~GC_BYTE != 0 { jump! { op_call_instead } }
+    let bf = o.bf as u64
+    let last = Slot { at: bf }.get()
+    if o.extent().len < TRIM_LEAST as u32 || bf -% v.bits == OWN_ELEMENTS || last == EMPTY {
+        jump! { op_call_instead }
+    }
+    o.advance(bf, 1)
     r.set(i.target(), last)
     let pc = pc.on(1)
     go! {}
