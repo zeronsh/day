@@ -17,3 +17,8 @@ for (const text of ["", "a", "ab", "\u0100b", "x".repeat(20), "x".repeat(70) + "
 let found = 0;
 for (let k = 0; k < 20; k++) if (/b/.exec(k % 2 ? "abc" : "xyz")) found++;
 print(found, /b/.exec("x") === null, /b/.exec("b") === null, !"x".match(/b/g), "x".match(/b/) == null);
+for (const unit of ["/", "\n", "\r", "\u2028", "\u2029", "[/]", "\\/", "\\\n", "z", "\u0100"]) for (const n of [3, 70]) {
+  const source = "a".repeat(n) + unit + "b".repeat(n);
+  const shown = new RegExp(source).source;
+  print(n, JSON.stringify(shown.slice(n, -n)), new RegExp(shown).test("a".repeat(n) + unit.replace(/^\\|[\[\]]/g, "") + "b".repeat(n)));
+}
