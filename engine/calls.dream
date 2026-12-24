@@ -305,7 +305,7 @@ fn op_new_other() {
     if callee.bits & m != 0 { jump! { op_new_slow } }
     let cell = callee_of(f).object.cell
     if cell.kind == NATIVE_FUNCTION && cell.flags & CONSTRUCTOR != 0 { jump! { op_new_native } }
-    if cell.kind != FUNCTION || stack_low(vm, f) { jump! { op_new_slow } }
+    if cell.kind != FUNCTION || cell.flags & CONSTRUCTOR == 0 || stack_low(vm, f) { jump! { op_new_slow } }
     let code = callee_of(f).code
     let Some(this) = fresh_this(mut vm, code, pc, callee, m) else { jump! { op_new_slow } }
     arguments_fill(f, i.c() as u64, code.nparams as u64)
