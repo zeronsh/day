@@ -1,6 +1,7 @@
 @trusted
 
-use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_ptr}
+use std.intrinsics.{int_to_ptr, mut_slice_from_raw, slice_from_raw, slice_ptr}
+use value.Value
 
 @inline
 pub fn load<T: Copy>(at: u64) -> T { int_to_ptr<T>(at as usize).load() }
@@ -18,6 +19,13 @@ pub fn place<T>(items: [T]) -> u64 { slice_ptr(items).address() as u64 }
 
 @inline
 pub fn room<T>(mut items: [T]) -> u64 { slice_ptr(items).address() as u64 }
+
+@inline
+pub fn words_of(values: [Value]) -> [u64]
+    ensures result.len == values.len
+{
+    slice_from_raw(int_to_ptr<u64>(place(values) as usize), values.len)
+}
 
 pub struct Spot { pub at: u64 }
 

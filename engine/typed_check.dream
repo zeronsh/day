@@ -1,3 +1,4 @@
+use math.{f16_bits, f16_value}
 use element.{FLOAT16, FLOAT64, UINT8_CLAMPED, load_number, shift_of, store_number}
 use raw.{place, room}
 use typed_kernels.{
@@ -37,6 +38,34 @@ fn stored(values: [Value], elem: u8) -> Vec<u8>
 
 fn seen(bytes: [u8], elem: u8, i: usize) -> Value {
     load_number(place(bytes) + ((i as u64) << shift_of(elem)), elem)
+}
+
+test "every half and the numbers around it are converted as one alone"() {
+    var halves: Vec<u16> = []
+    for i in 0..65536usize { halves.push(i as u16) }
+    var doubles: Vec<f64> = [0.0; halves.len]
+    elems_copy(room(mut doubles), FLOAT64, place(halves), FLOAT16, halves.len)
+    for i in 0..halves.len {
+        let (x, alone) = (doubles[i], f16_value(halves[i]))
+        expect x.to_bits() == alone.to_bits() || x != x && alone != alone
+    }
+    for part in 0..5u64 {
+        var near: Vec<f64> = []
+        for i in 0..halves.len {
+            let (x, next) = (f16_value(i as u16), f16_value(i as u16 +% 1))
+            let middle = x / 2.0 + next / 2.0
+            near.push(match part {
+                0 => x
+                1 => middle
+                2 => f64.from_bits(middle.to_bits() +% 1)
+                3 => f64.from_bits(middle.to_bits() -% 1)
+                _ => x * 1.7
+            })
+        }
+        var back: Vec<u16> = [0; halves.len]
+        elems_copy(room(mut back), FLOAT16, place(near), FLOAT64, halves.len)
+        for i in 0..halves.len { expect back[i] == f16_bits(near[i]) }
+    }
 }
 
 test "elements are copied as if each was read and written"(seeds: [u64]) {
