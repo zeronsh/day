@@ -1,7 +1,5 @@
-use interp.{ADD, RK, RR}
-use join.{
-    JOIN_MOST, append_int, int_len, put_ahead, put_all_before, put_before, put_int_before
-}
+use interp.{ADD, KR, RI, RK, RR}
+use join.{JOIN_MOST, append_int, int_len, put_ahead, put_all_before, put_before, put_int_before}
 use bytecode.Ins
 use frame.Regs
 use layout.{Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown}
@@ -136,43 +134,74 @@ fn added(mut vm: Vm, i: Ins, r: Regs, k: Regs) -> Value
     concat_any(mut vm, s, u)?.value()
 }
 
+macro sides(form: Tokens) -> Code {
+    let (i, r, k, pc) = (Code.ident("i"), Code.ident("r"), Code.ident("k"), Code.ident("pc"))
+    quote {
+        if $form == KR {
+            ($k.get($pc.third($i)), $r.get($pc.second($i)))
+        } else {
+            (
+                $r.get($pc.second($i)),
+                if $form == RI {
+                    Value.int($i.sc() as i32)
+                } else if $form == RK {
+                    $k.get($pc.third($i))
+                } else {
+                    $r.get($pc.third($i))
+                }
+            )
+        }
+    }
+}
+
 @op
 @noinline
 pub fn op_add_number() {
     let form = i.op_byte() as usize / 16
-    let (a, b) = (left_of(i, r, k, form), right_of(i, r, k, form))
+    let (a, b) = sides! { form }
+    if a.bits & b.bits >= t { jump! { op_arith_any } }
+    if is_text(a, m, STR_SLICE | STR_LATIN1) { jump! { op_append_number } }
     let more = piece_len(b, t, m)
-    if a.bits & b.bits >= t || more == NONE { jump! { op_arith_any } }
-    if is_text(a, m, STR_SLICE | STR_LATIN1) && more > 0 {
-        let s: Gc<Slice> = Gc.at(a.bits)
-        let held = s.parent
-        let end = s.start +% s.text.len as u64
-        if held.cell.aux != BUFFER || held.len as u64 != end || end +% 16 > held.idx as u64 {
-            jump! { op_arith_any }
-        }
-        let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_arith_any } }
-        let to = held.bits +% 16 +% end
-        if b.bits >= t {
-            append_int(to, more, b.bits as u32 as i32)
-        } else {
-            put_ahead(to, Gc.at(b.bits))
-        }
-        held.now().len = (end +% more as u64) as u32
-        put_word(cell.bits +% 8, (s.text.len +% more) as u64 | NO_INDEX as u64 << 32)
-        put_word(cell.bits +% 16, held.bits)
-        put_word(cell.bits +% 24, s.start)
-        r.set(i.target(), cell.value())
-        go! {}
-    }
     let n = piece_len(a, t, m) + more
     if n -% 2 > JOIN_MOST * 2 - 2 { jump! { op_arith_any } }
-    let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize, STRING) else {
+    let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize % 64, STRING) else {
         jump! { op_arith_any }
     }
     let end = cell.bits +% 16 +% n as u64
     put_piece(end, b, t)
     put_piece(end -% more as u64, a, t)
     narrow_head(cell.to(), n)
+    r.set(i.target(), cell.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_append_number() {
+    let form = i.op_byte() as usize / 16
+    let (a, b) = sides! { form }
+    let more = piece_len(b, t, m)
+    let s: Gc<Slice> = Gc.at(a.bits)
+    let held = s.parent
+    let end = s.start +% s.text.len as u64
+    if more -% 1 >= JOIN_MOST ||
+        held.cell.aux != BUFFER ||
+        held.len as u64 != end ||
+        end +% 16 > held.idx as u64
+    {
+        jump! { op_arith_any }
+    }
+    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_arith_any } }
+    let to = held.bits +% 16 +% end
+    if b.bits >= t {
+        append_int(to, more, b.bits as u32 as i32)
+    } else {
+        put_ahead(to, Gc.at(b.bits))
+    }
+    held.now().len = (end +% more as u64) as u32
+    put_word(cell.bits +% 8, (s.text.len +% more) as u64 | NO_INDEX as u64 << 32)
+    put_word(cell.bits +% 16, held.bits)
+    put_word(cell.bits +% 24, s.start)
     r.set(i.target(), cell.value())
     go! {}
 }
