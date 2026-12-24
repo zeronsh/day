@@ -1,0 +1,200 @@
+use gc.{alloc, alloc_leaf, barrier_cell}
+use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
+use string.text_of_bytes
+use value.EMPTY
+use vm.Vm
+
+const CELL_HEAD: usize = 8
+
+@inline
+fn more(b: u8) -> bool { b & 0xc0 == 0x80 }
+
+fn count_of(text: [u8], wanted: u8) -> usize
+    ensures result <= text.len
+{
+    var n = 0usize
+    for i in 0..text.len
+        invariant n <= i
+    {
+        if text[i] == wanted { n += 1 }
+    }
+    n
+}
+
+fn units_in(text: [u8]) -> usize
+    ensures result <= text.len
+{
+    var n = 0usize
+    for i in 0..text.len
+        invariant n <= i
+    {
+        if !more(text[i]) { n += 1 }
+    }
+    n
+}
+
+fn fill_starts(mut to: [u32], text: [u8]) {
+    var n = 0usize
+    if to.len > 0 {
+        to[0] = 0
+        n = 1
+    }
+    for i in 0..text.len {
+        if text[i] == b'\n' && n < to.len {
+            to[n] = i as u32 +% 1
+            n += 1
+        }
+    }
+}
+
+fn line_in(starts: [u32], pos: u32) -> usize
+    requires starts.len > 0
+    ensures result < starts.len
+{
+    var (low, high) = (0usize, starts.len)
+    while high - low > 1
+        invariant low < high && high <= starts.len
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2
+        if starts[middle] <= pos { low = middle } else { high = middle }
+    }
+    low
+}
+
+pub fn source_new(mut vm: Vm, name: [u8], text: [u8], starts: [u32]) -> Gc<Source>
+    fails Thrown
+{
+    let told = text_of_bytes(mut vm, name)?
+    let cell = alloc(mut vm, 56, INTERNAL)?
+    let s: Gc<Source> = cell.to()
+    s.write(Source {
+        cell: Cell { shape: 0, kind: INTERNAL, flags: 0, gc: cell.gc, aux: 0 }
+        name: told
+        text: Link.none()
+        bytes: 0
+        starts: Link.none()
+        lines: 0
+        module: EMPTY
+    })
+    if text.len > 0 {
+        let kept = alloc_leaf(mut vm, CELL_HEAD + text.len, BYTES)?
+        kept.room<u8>(CELL_HEAD, text.len).copy_from(text)
+        s.now().text = kept.link()
+        s.now().bytes = text.len as u64
+        barrier_cell(mut vm, cell)
+    } else if starts.len > 0 {
+        starts_room(mut vm, s, starts.len)?.copy_from(starts)
+    }
+    s
+}
+
+fn starts_room(mut vm: Vm, s: Gc<Source>, n: usize) -> mut [u32]
+    fails Thrown
+{
+    let kept = alloc_leaf(mut vm, CELL_HEAD + n * 4, BYTES, true)?
+    s.now().starts = kept.link()
+    s.now().lines = n as u64
+    barrier_cell(mut vm, s.cell())
+    kept.room<u32>(CELL_HEAD, n)
+}
+
+@inline
+pub fn lines_at(code: Gc<Code>) -> u64 {
+    code.k.at +%
+        (code.n_k as u64 + code.n_inner as u64 + code.n_ins as u64) *% 8 +%
+        code.n_upvals as u64 *% 4 +%
+        code.n_handlers as u64 *% 16
+}
+
+fn packed_at(lines: [u8], from: usize) -> (u32, usize)
+    ensures result.1 >= from
+{
+    var (x, scale, i) = (0u32, 0u32, from)
+    while i < lines.len && scale < 32
+        invariant i >= from
+        decreases lines.len - i
+    {
+        let b = lines[i]
+        i += 1
+        x |= (b & 0x7f) as u32 << scale
+        if b < 0x80 { break }
+        scale += 7
+    }
+    (x, i)
+}
+
+fn position_in(lines: [u8], start: u32, pc: u32) -> u32 {
+    var (pos, at, i) = (start, 0u32, 0usize)
+    while i < lines.len
+        decreases lines.len - i
+    {
+        let (step, middle) = packed_at(lines, i)
+        at = at +% step
+        if at > pc || middle == i { break }
+        let (z, end) = packed_at(lines, middle)
+        pos = pos +% (z >> 1 ^ (0 -% (z & 1)))
+        i = end
+    }
+    pos
+}
+
+pub fn code_pos(code: Gc<Code>, pc: u32) -> u32 {
+    position_in(code.items_at<u8>(lines_at(code), 0, code.n_lines as usize), code.from, pc)
+}
+
+fn starts_find(mut vm: Vm, source: Gc<Source>)
+    fails Thrown
+{
+    let n = count_of(source.told(), b'\n') + 1
+    var room = starts_room(mut vm, source, n)?
+    fill_starts(mut room, source.told())
+}
+
+pub fn place_of(mut vm: Vm, source: Gc<Source>, pos: u32) -> (u32, u32) {
+    if source.lines == 0 && source.bytes > 0 && try starts_find(mut vm, source) is Err(_) {
+        vm.exception = EMPTY
+    }
+    let text = source.told()
+    let end = if text.len > 0 { min(pos, text.len as u32) } else { pos }
+    let starts = source.line_starts()
+    if starts.len == 0 { return (0, 0) }
+    let line = line_in(starts, end)
+    let start = starts[line]
+    let column = if text.len > 0 && start <= end && end as usize <= text.len {
+        units_in(text[start as usize..end as usize]) as u32
+    } else {
+        end -% start
+    }
+    (line as u32 + 1, column + 1)
+}
+
+test "the packed table of lines is read back"(steps: [(u8, i16)], ask: u16) {
+    var lines: Vec<u8> = []
+    var (pos, at, wanted) = (100u32, 0u32, 100u32)
+    for (step, by) in steps {
+        at += step as u32
+        pos = pos +% by as i32 as u32
+        if at <= ask as u32 { wanted = pos }
+        let z = (by as i32 as u32) << 1 ^ if by < 0 { 0xffff_ffff } else { 0 }
+        for x in [step as u32, z] {
+            var x = x
+            while x >= 0x80 {
+                lines.push((x % 0x80) as u8 + 0x80)
+                x /= 0x80
+            }
+            lines.push(x as u8)
+        }
+    }
+    expect position_in(lines, 100, ask as u32) == wanted
+}
+
+test "lines and columns count from one"(bytes: [u8], ask: u16) {
+    let at = if bytes.len == 0 { 0 } else { ask as usize % (bytes.len + 1) }
+    var starts: Vec<u32> = [0; count_of(bytes, b'\n') + 1]
+    fill_starts(mut starts, bytes)
+    var (line, from) = (0usize, 0usize)
+    for i in 0..at { if bytes[i] == b'\n' { line += 1; from = i + 1 } }
+    expect line_in(starts, at as u32) == line
+    expect starts[line] as usize == from
+}

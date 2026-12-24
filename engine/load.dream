@@ -2,9 +2,10 @@ use frame.{Pc, Regs}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use image.{Image, open}
 use key.Key
-use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Template, Text, Thrown}
+use layout.{BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, Source, Template, Text, Thrown}
 use string.{new_narrow, new_wide}
 use throw.syntax_error
+use trace_lines.{lines_at, source_new}
 use unit.{CLASS_CTOR as CLASS, Constant, Function, Handler, Kind, NONE, Unit, Upvalue}
 use value.{EMPTY, Value}
 use vm.Vm
@@ -130,7 +131,7 @@ fn fill_offsets(mut to: [i32], from: [u32]) {
     for i in 0..to.len { if i + 1 < from.len { to[i] = from[i + 1] as i32 } }
 }
 
-pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Code>
+pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32, source: Gc<Source>) -> Gc<Code>
     needs Alloc
     fails Thrown
 {
@@ -142,13 +143,14 @@ pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Cod
     let (hint, registers, from, to) = (f.inline_hint, f.registers, f.start, f.end)
     let (code, constants, inner) = (f.code, f.constants, f.inner)
     let (upvalues, handlers, name) = (f.upvalues, f.handlers, f.name)
+    let lines = image.lines_of(f)
     let n_ins = code.to - code.from
     let n_k = constants.to - constants.from
     let n_inner = inner.to - inner.from
     let n_upvals = upvalues.to - upvalues.from
     let n_handlers = handlers.to - handlers.from
     let words = n_k as usize + n_inner as usize + n_ins as usize
-    let size = 16 + words * 8 + n_upvals as usize * 4 + n_handlers as usize * 16
+    let size = 16 + words * 8 + n_upvals as usize * 4 + n_handlers as usize * 16 + lines.len
 
     let c: Gc<Code> = alloc(mut vm, 104, CODE)?.to()
     let cell = c.cell
@@ -159,7 +161,7 @@ pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Cod
         entry: 0
         closure: 0
         name: EMPTY
-        source: Link.none()
+        source: source.link()
         nparams: parameters
         n_upvals: n_upvals as u16
         flags
@@ -168,7 +170,7 @@ pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Cod
         n_k: 0
         n_inner: 0
         n_handlers
-        n_lines: 0
+        n_lines: lines.len as u32
         from
         to
         body: 0
@@ -200,6 +202,7 @@ pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Cod
         ),
         unit.handlers[handlers.from as usize..handlers.to as usize]
     )
+    c.room_at<u8>(lines_at(c), lines.len).copy_from(lines)
     if name.index() != NONE {
         c.now().name = key_at(mut vm, image, name.index())?.value()
         barrier_cell(mut vm, c.cell())
@@ -210,7 +213,7 @@ pub fn load_function(mut vm: Vm, image: Image, mut unit: Unit, n: u32) -> Gc<Cod
         barrier_cell(mut vm, c.cell())
     }
     for j in 0..n_inner {
-        let child = load_function(mut vm, image, mut unit, unit.inner[(inner.from + j) as usize])?
+        let child = load_function(mut vm, image, mut unit, unit.inner[(inner.from + j) as usize], source)?
         k.put((n_k + j) as u64, child.value())
         barrier_cell(mut vm, c.cell())
     }
@@ -232,5 +235,7 @@ pub fn load_image(mut vm: Vm, bytes: [u8]) -> Gc<Code>
     }
     var unit = Unit {}
     if try image.read_root(mut unit) is Err(_) { fail syntax_error(mut vm, "a damaged image") }
-    load_function(mut vm, image, mut unit, unit.root)?
+    let starts: Vec<u32> = if image.source.len > 0 { [] } else { image.line_starts() }
+    let source = source_new(mut vm, image.name, image.source, starts)?
+    load_function(mut vm, image, mut unit, unit.root, source)?
 }

@@ -427,7 +427,7 @@ pub struct Code {
     pub entry: u64
     pub closure: u64
     pub name: Value
-    pub source: Link<Cell>
+    pub source: Link<Source>
     pub nparams: u16
     pub n_upvals: u16
     pub flags: u16
@@ -441,6 +441,24 @@ pub struct Code {
     pub to: u32
     pub body: u32
     pub hint: u8
+}
+
+@ordered
+pub struct Source {
+    pub cell: Cell
+    pub name: Gc<Text>
+    pub text: Link<Cell>
+    pub bytes: u64
+    pub starts: Link<Cell>
+    pub lines: u64
+    pub module: Value
+}
+
+impl Gc<Source> {
+    @inline
+    pub fn told(self) -> [u8] { self.items_at<u8>(self.text.bits, 8, self.bytes as usize) }
+    @inline
+    pub fn line_starts(self) -> [u32] { self.items_at<u32>(self.starts.bits, 8, self.lines as usize) }
 }
 
 @ordered
