@@ -1,4 +1,5 @@
 use calls.op_unwind
+use heap.bump_like
 use elements.nothing
 use frame.{Regs, Slot}
 use gc.{alloc, barrier_at, barrier_cell}
@@ -134,9 +135,7 @@ pub fn op_new_object_lit<const LONG: bool>() {
     if unlikely(head == 0) { jump! { op_new_object_lit_slow } }
     let pairs = head >> 57
     if !LONG && unlikely(pairs > 2) { jump! { op_new_object_lit<true> } }
-    let Some(cell) = vm.heap.bump_like(head) else { jump! { op_new_object_lit_slow } }
-    let o: Gc<Object> = cell.to()
-    o.now().bf = nothing()
+    let Some(o) = bump_like(mut vm, head) else { jump! { op_new_object_lit_slow } }
     let n = template.n as u64
     let (from, to) = (r.above(pc.second(i) as u64), Regs { at: o.bits +% 16 })
     copy_pair(from, to, 0)

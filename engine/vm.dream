@@ -1,4 +1,5 @@
 use arguments.Kit
+use elements.nothing
 use atom.{ATOMS_BYTES, Atoms}
 use calls.{NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS}
 use create.EMPTY_SHAPES
@@ -30,7 +31,7 @@ use stale.handlers_open
 use stop.Stop
 use table.TABLE
 use generator.Delegation
-use heap.{Heap, RESERVE, RESERVE_LEAST, heap_new}
+use heap.{Heap, RESERVE, RESERVE_LEAST, heap_new, runs_check}
 use jobs.Jobs
 use json_node.Nodes
 use json_plan.Writers
@@ -64,6 +65,7 @@ pub struct Vm {
     pub exception: Value = EMPTY
     pub proto_epoch: u32 = 0
     pub heap: Heap
+    pub nothing: u64
     pub atoms: Atoms
     pub names: Known = Known {}
     pub timers: Timers = Timers {}
@@ -142,6 +144,7 @@ fn vm_within(reserve: usize) -> Vm? {
     let caches = stack + STACK_BYTES
     var vm = Vm {
         heap: move heap,
+        nothing: nothing() as u64,
         atoms: Atoms.over(region),
         shapes: Shapes.over(region + ATOMS_BYTES),
         gets: Megas { at: caches as u64 },

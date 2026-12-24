@@ -1,9 +1,9 @@
 use platform.pages_claim
 use raw.here
 use platform.clock_nanos
-use raw.{load, room, store}
+use raw.{load_beside, place_of, room, store_beside}
 use gc.{Cycle, Pace, Stats, Swept}
-use layout.{Cell, Gc}
+use layout.{Cell, Gc, Object}
 use platform.{
     memory_clear, on_windows, page_size, pages_clear, pages_commit, pages_reserve, pages_unmap,
     stack_bounds
@@ -246,6 +246,27 @@ pub fn heap_new(reserve: usize) -> Heap? {
 
 fn far_bytes(reserve: usize) -> usize { reserve / BLOCK as usize * TABLES_PER_BLOCK }
 
+const RUNS_AT: u64 = 64
+
+pub fn runs_check(mut vm: Vm) {
+    let at = room(mut vm.heap.bump)
+    if at -% place_of(vm) != RUNS_AT { panic("the runs of the heap have moved") }
+}
+
+@inline
+pub fn bump_like(mut vm: Vm, head: u64) -> Gc<Object>? {
+    let more = (head >> 53 & 0x70) +% GRANULE
+    let run = place_of(vm) +% more
+    let at = load_beside<u64>(run, RUNS_AT)
+    let next = at +% more
+    if unlikely(next > load_beside<u64>(run, RUNS_AT +% 8)) { return None }
+    let elements = vm.nothing
+    store_beside(run, RUNS_AT, next)
+    put_word(at, head)
+    put_word(at +% 8, elements)
+    Some(Gc.at(at))
+}
+
 impl Heap {
     pub fn free(mut self) {
         self.spans.free()
@@ -287,17 +308,6 @@ impl Heap {
         let next = at +% units as u64 *% GRANULE
         if unlikely(next > self.bump[class].end) { return None }
         self.bump[class].cur = next
-        put_word(at, head)
-        Some(Gc.at(at))
-    }
-    @inline
-    pub fn bump_like(mut self, head: u64) -> Gc<Cell>? {
-        let more = head >> 53 & 0x70
-        let run = room(mut self.bump) +% more +% GRANULE
-        let at = load<u64>(run)
-        let next = at +% more +% GRANULE
-        if unlikely(next > load<u64>(run +% 8)) { return None }
-        store(run, next)
         put_word(at, head)
         Some(Gc.at(at))
     }
@@ -668,16 +678,19 @@ impl Heap {
         }
         false
     }
+    @inline
     pub fn card(mut self, slot: u64) -> bool {
-        let start = self.large_at(slot)
-        if start == 0 { return false }
         let off = self.offset(slot)
-        let b = (off / BLOCK) as u32
-        if self.block(start).sweep == 0 {
-            if !self.carded.push(start as u64) { return false }
-            self.block(start).sweep = 1
+        if off >= self.limit_bytes() { return false }
+        let b = off / BLOCK
+        let info = self.block(b as u32)
+        if info.state < LARGE { return false }
+        let first = if info.state == LARGE { b } else { info.link as u64 }
+        if unlikely(self.block(first as u32).sweep == 0) {
+            if !self.carded.push(first) { return false }
+            self.block(first as u32).sweep = 1
         }
-        self.block(b).dirty |= 1 << (off % BLOCK / CARD_BYTES)
+        self.block(b as u32).dirty |= 1 << (off % BLOCK / CARD_BYTES)
         true
     }
     @noinline

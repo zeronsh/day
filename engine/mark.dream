@@ -81,7 +81,7 @@ impl Marker {
         }
         to
     }
-    @inline
+    @noinline
     fn new_values(self, n: usize, from: u64, count: usize) -> usize
         requires n + count <= self.stack.len
         ensures result <= n + count
@@ -245,9 +245,16 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
                 }
                 if bf != next +% OWN_ELEMENTS { m.storage(bf -% 16) }
                 work -= (len / 8) as i64
-                count = len as usize % 8
-                from = bf +% (len - len % 8) *% 8
-                if len >= 8 { n = m.spans(n, bf, len as usize - count) }
+                count = len as usize
+                from = bf
+                while count >= 8
+                    invariant n + count <= m.stack.len
+                    decreases count
+                {
+                    if any_inside(from, m.base, m.limit) { n = m.new_values(n, from, 8) }
+                    from +%= 64
+                    count -= 8
+                }
             } else {
                 let off = next -% m.base
                 if off >= m.limit || bf -% m.base < m.limit { break next }
@@ -366,23 +373,34 @@ impl Heap {
         let off = self.offset(word)
         if off < self.limit_bytes() { self.mark_maybe(off) }
     }
-    @cold
     pub fn mark_maybe(mut self, off: u64) {
-        let b = (off / BLOCK) as u32
-        let info = self.block(b)
-        if info.state == SMALL {
+        let info = self.block((off / BLOCK) as u32)
+        if likely(info.state == SMALL) {
             let units = max(info.units as u64, 1)
             let start = cell_start(off % BLOCK / GRANULE, units)
             if start + units > BLOCK_GRANULES { return }
-            let at = self.block_at(b) + start * GRANULE
+            let place = off - off % BLOCK + start * GRANULE
+            let word = (place / WORD_BYTES) as usize
+            let (marks, bit) = (self.tables.marks, 1u64 << (place / GRANULE % 64))
+            if word >= marks.len || marks.get(word) & bit != 0 { return }
+            let at = self.base +% place
             let alive = if start < info.sweep as u64 {
                 (word_at(at) / 0x1_0000_0000) as u8 != FREE
             } else {
                 self.cycle.full && self.was_marked(at)
             }
-            if alive { self.mark(at) }
+            if !alive { return }
+            marks.put(word, marks.get(word) | bit)
+            if info.class as usize >= CLASS_LEAF { return }
+            let n = self.stack.len
+            if likely(n < self.stack.row.len) {
+                self.stack.row.put(n, at)
+                self.stack.settle(n + 1)
+            } else {
+                self.push(at)
+            }
         } else if info.state == LARGE {
-            self.mark(self.block_at(b))
+            self.mark(self.base +% (off - off % BLOCK))
         } else if info.state == TAIL {
             let start = info.link
             if off - start as u64 * BLOCK < self.block(start).bytes {
