@@ -9,7 +9,7 @@ use mark.{cards_drain, cards_forget, drain}
 use platform.{
     Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
 }
-use roots.{ran_out, roots_drop_dead, roots_mark, roots_trim, stack_mark}
+use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack_mark}
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, GRANULE, MARK_WORDS, SMALL_MOST,
     class_for, class_units, units_for
@@ -748,6 +748,7 @@ fn rest(mut vm: Vm, end: u64) -> bool {
     }
     if vm.heap.pace.trimmed { return false }
     if !vm.heap.cycle.calm || vm.heap.young > 0 {
+        roots_forget(mut vm)
         cycle_begin(mut vm, true)
         vm.heap.cycle.calm = true
         while vm.heap.cycle.phase != IDLE {

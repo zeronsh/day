@@ -1,6 +1,8 @@
 use cache.{caches_drop_dead, instances_drop_dead}
 use heap.Heap
 use jobs.jobs_mark
+use json_node.Nodes
+use json_plan.Writers
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use platform.{page_size, pages_clear}
@@ -47,6 +49,11 @@ pub fn roots_drop_dead(mut vm: Vm) {
     if !vm.heap.cycle.full { return }
     vm.shapes.drop_dead_roots(vm.heap)
     caches_drop_dead(mut vm)
+}
+
+pub fn roots_forget(mut vm: Vm) {
+    vm.nodes = Nodes {}
+    vm.writers = Writers {}
 }
 
 pub fn roots_trim(mut vm: Vm) {
