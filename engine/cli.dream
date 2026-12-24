@@ -111,9 +111,10 @@ fn missing(path: [u8]) {
     leave(2)
 }
 
-fn image_made(mut vm: Vm, w: Wishes, path: [u8])
-    needs Alloc
-{
+fn image_made(mut vm: Vm, w: Wishes, path: [u8]) {
+    let Some(mark) = vm.scratch.open() else { return leave(1) }
+    defer vm.scratch.close(false)
+    provide Alloc = Fixed { buffer: mut mark.place() }
     let Some(text) = file_read(path) else { return missing(path) }
     let keep = if w.strips_all {
         Keep.Nothing
@@ -176,9 +177,7 @@ pub fn program(args: [str])
 }
 
 @noinline
-fn begin(mut vm: Vm, w: Wishes, path: [u8])
-    needs Alloc
-{
+fn begin(mut vm: Vm, w: Wishes, path: [u8]) {
     vm.shows = Some(shown_text)
     if w.megabytes > 0 { limit_set(mut vm, w.megabytes as i64 << 20) }
     if try realm_open(mut vm, TIMERS) is Err(_) { return uncaught(mut vm) }
