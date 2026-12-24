@@ -14,6 +14,10 @@ use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
+pub const LARGEST: f64 = 1.7976931348623157e308
+pub const ENDLESS: f64 = LARGEST * 10.0
+pub const NO_NUMBER: f64 = ENDLESS - ENDLESS
+
 pub type Make = static fn(mut Vm) -> Value fails Thrown
 
 pub enum What {
@@ -194,14 +198,20 @@ pub fn unbuilt(mut vm: Vm, kind: u8, size: usize, above: Link<Object>, builder: 
 pub fn key_named(mut vm: Vm, name: str) -> Key
     fails Thrown
 {
-    if name.starts_with("@@") {
+    key_written(mut vm, name.bytes())?
+}
+
+pub fn key_written(mut vm: Vm, name: [u8]) -> Key
+    fails Thrown
+{
+    if name.starts_with(b"@@") {
         for (i, word) in WORDS[FIRST_SYMBOL..].iter().enumerate() {
-            if word.bytes()[7..] == name.bytes()[2..] {
+            if word.bytes()[7..] == name[2..] {
                 return vm.names.all().at(FIRST_SYMBOL + i) else { vm.names.empty }
             }
         }
     }
-    vm.key_of_bytes(name.bytes())?
+    vm.key_of_bytes(name)?
 }
 
 pub fn shown_name(mut vm: Vm, key: Key, before: str = "") -> Gc<Text>
@@ -230,49 +240,64 @@ pub fn members(mut vm: Vm, o: Gc<Object>, list: [Member])
     for m in list {
         let key = key_named(mut vm, m.name)?
         match m.what {
-            Method(run) => {
-                let f = function_of(mut vm, key, m.length, run, m.quick)?
-                vm.put(o, key, f, HIDDEN)?
-            }
-            Fixed(run) => {
-                let f = function_of(mut vm, key, m.length, run, m.quick)?
-                vm.put(o, key, f, CONFIGURABLE)?
-            }
-            Getter(get) => accessor_of(mut vm, o, key, get, None, m.quick)?
-            Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
-            Both(make) => {
-                let v = make(mut vm)?
-                let mask = ENUMERABLE | CONFIGURABLE
-                let d = Desc { mask, attrs: CONFIGURABLE, getter: v, setter: v }
-                vm.define_own(o, key, d, false)?
-            }
-            Real(f) => vm.put(o, key, Value.number(f), 0)?
-            Count(f) => vm.put(o, key, Value.number(f))?
-            Word(text) => {
-                let v = text_of_bytes(mut vm, text.bytes())?.value()
-                vm.put(o, key, v, HIDDEN)?
-            }
-            Tag(text) => {
-                let v = text_of_bytes(mut vm, text.bytes())?.value()
-                vm.put(o, key, v, CONFIGURABLE)?
-            }
-            Same(other) => {
-                let from = key_named(mut vm, other)?
-                let v = vm.get(o.value(), from)?
-                vm.put(o, key, v, HIDDEN)?
-            }
-            Made(make) => {
-                let v = make(mut vm)?
-                vm.put(o, key, v, HIDDEN)?
-            }
-            Kept(make) => {
-                let v = make(mut vm)?
-                vm.put(o, key, v, CONFIGURABLE)?
-            }
-            Frozen(make) => {
-                let v = make(mut vm)?
-                vm.put(o, key, v, 0)?
-            }
+            Word(text) => text_put(mut vm, o, key, text.bytes(), HIDDEN)?
+            Tag(text) => text_put(mut vm, o, key, text.bytes(), CONFIGURABLE)?
+            Same(other) => same_put(mut vm, o, key, other.bytes())?
+            _ => member(mut vm, o, key, m)?
+        }
+    }
+}
+
+pub fn text_put(mut vm: Vm, o: Gc<Object>, key: Key, text: [u8], attrs: u8)
+    fails Thrown
+{
+    let v = text_of_bytes(mut vm, text)?.value()
+    vm.put(o, key, v, attrs)?
+}
+
+pub fn same_put(mut vm: Vm, o: Gc<Object>, key: Key, other: [u8])
+    fails Thrown
+{
+    let from = key_written(mut vm, other)?
+    let v = vm.get(o.value(), from)?
+    vm.put(o, key, v, HIDDEN)?
+}
+
+@noinline
+pub fn member(mut vm: Vm, o: Gc<Object>, key: Key, m: Member)
+    fails Thrown
+{
+    match m.what {
+        Method(run) => {
+            let f = function_of(mut vm, key, m.length, run, m.quick)?
+            vm.put(o, key, f, HIDDEN)?
+        }
+        Fixed(run) => {
+            let f = function_of(mut vm, key, m.length, run, m.quick)?
+            vm.put(o, key, f, CONFIGURABLE)?
+        }
+        Getter(get) => accessor_of(mut vm, o, key, get, None, m.quick)?
+        Pair(get, set) => accessor_of(mut vm, o, key, get, Some(set))?
+        Both(make) => {
+            let v = make(mut vm)?
+            let mask = ENUMERABLE | CONFIGURABLE
+            let d = Desc { mask, attrs: CONFIGURABLE, getter: v, setter: v }
+            vm.define_own(o, key, d, false)?
+        }
+        Real(f) => vm.put(o, key, Value.number(f), 0)?
+        Count(f) => vm.put(o, key, Value.number(f))?
+        Word(_) | Tag(_) | Same(_) => {}
+        Made(make) => {
+            let v = make(mut vm)?
+            vm.put(o, key, v, HIDDEN)?
+        }
+        Kept(make) => {
+            let v = make(mut vm)?
+            vm.put(o, key, v, CONFIGURABLE)?
+        }
+        Frozen(make) => {
+            let v = make(mut vm)?
+            vm.put(o, key, v, 0)?
         }
     }
 }

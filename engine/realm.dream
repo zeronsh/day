@@ -29,6 +29,7 @@ use layout.{
     ARRAY, BOOLEAN, CALLABLE, CONSTRUCTOR, EXOTIC, FUNCTION, GLOBAL, Gc, Link, NATIVE_FUNCTION,
     NUMBER, Native, OBJECT, Object, SLOW_ELEMENTS, STRING_OBJECT, Text, Thrown, Wrapper
 }
+use member_table.{GLOBAL_LIST, SPACE_NAMES, TITLES, Title, list_put, listed}
 use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
 use protos
 use protos.PROTOS
@@ -553,7 +554,7 @@ pub const SPACES: [Space; 6] = [
 ]
 
 @noinline
-fn proto_blank(mut vm: Vm, c: Class, i: u64) -> Gc<Object>
+fn proto_blank(mut vm: Vm, c: Title, i: u64) -> Gc<Object>
     fails Thrown
 {
     let above = vm.protos.at(c.above)
@@ -582,7 +583,7 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     fails Thrown
 {
     vm.shapes.booting = true
-    for (i, c) in CLASSES.iter().enumerate() {
+    for (i, c) in TITLES.iter().enumerate() {
         let o = proto_blank(mut vm, c, i as u64)?
         vm.protos.put(i, o.link())
     }
@@ -593,7 +594,7 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
     vm.lexicals = vm.object_new(Link.none())?.link()
     let itself = vm.names.globalThis
     vm.put(global, itself, global.value(), HIDDEN)?
-    for (i, c) in CLASSES.iter().enumerate() {
+    for (i, c) in TITLES.iter().enumerate() {
         if c.name == "" { continue }
         let above = if c.ctor_above == NONE {
             vm.protos.function
@@ -616,12 +617,12 @@ pub fn realm_open(mut vm: Vm, more: [Member] = [])
             vm.put(global, key, f.value(), HIDDEN)?
         }
     }
-    for (i, s) in SPACES.iter().enumerate() {
+    for (i, name) in SPACE_NAMES.iter().enumerate() {
         let o = unbuilt(mut vm, OBJECT, 16, base, SPACES_FROM + i as u64)?
-        let key = key_named(mut vm, s.name)?
+        let key = key_named(mut vm, name)?
         vm.put(global, key, o.value(), HIDDEN)?
     }
-    members(mut vm, global, builtin_global.GLOBALS)?
+    list_put(mut vm, global, GLOBAL_LIST)?
     members(mut vm, global, more)?
     vm.shapes.booting = false
 }
@@ -630,26 +631,28 @@ pub fn build(mut vm: Vm, o: Gc<Object>, builder: u64)
     fails Thrown
 {
     if builder >= SPACES_FROM {
-        let Some(s) = SPACES.at((builder - SPACES_FROM) as usize) else { return }
-        vm.object_open(o, s.own.len)?
-        members(mut vm, o, s.own)?
+        let list = PROTOS * 2 + (builder - SPACES_FROM) as usize
+        vm.object_open(o, listed(list))?
+        list_put(mut vm, o, list)?
         return
     }
     if builder >= CTORS {
         let i = builder - CTORS
-        let Some(c) = CLASSES.at(i as usize) else { return }
-        vm.object_open(o, c.fixed.len + 3)?
+        let Some(c) = TITLES.at(i as usize) else { return }
+        let list = i as usize * 2 + 1
+        vm.object_open(o, listed(list) + 3)?
         let (length, name, prototype) = (vm.names.length, vm.names.name, vm.names.prototype)
         vm.put(o, length, Value.int(c.length as i32), CONFIGURABLE)?
         let told = key_named(mut vm, c.name)?.value()
         vm.put(o, name, told, CONFIGURABLE)?
         let p = vm.protos.at(i as u8)
         vm.put(o, prototype, Value { bits: p.bits }, 0)?
-        members(mut vm, o, c.fixed)?
+        list_put(mut vm, o, list)?
         return
     }
-    let Some(c) = CLASSES.at(builder as usize) else { return }
-    vm.object_open(o, c.own.len + 3)?
+    let Some(c) = TITLES.at(builder as usize) else { return }
+    let list = builder as usize * 2
+    vm.object_open(o, listed(list) + 3)?
     if c.kind == FUNCTION {
         let (length, name) = (vm.names.length, vm.names.name)
         vm.put(o, length, Value.int(0), CONFIGURABLE)?
@@ -661,7 +664,7 @@ pub fn build(mut vm: Vm, o: Gc<Object>, builder: u64)
         let f = vm.ctors.at(builder as u8)
         vm.put(o, constructor, Value { bits: f.bits }, HIDDEN)?
     }
-    members(mut vm, o, c.own)?
+    list_put(mut vm, o, list)?
     if builder == protos.ARRAY as u64 {
         let iterator = vm.names.Symbol_iterator
         vm.arguments.values = vm.get(o.value(), iterator)?

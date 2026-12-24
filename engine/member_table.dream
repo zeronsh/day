@@ -1,0 +1,330 @@
+use builtin_global
+use layout.{Gc, Native, Object, Thrown}
+use native.{Make, Member, What, key_written, member, nothing_much, same_put, text_put}
+use raw.{load_nth, place}
+use protos.PROTOS
+use realm.{CLASSES, Class, SPACES}
+use shape.{CONFIGURABLE, HIDDEN}
+use value.{UNDEFINED, Value}
+use vm.Vm
+
+const LISTS: usize = PROTOS * 2 + SPACES.len + 1
+
+pub const GLOBAL_LIST: usize = LISTS - 1
+
+enum Sort { Method, Fixed, Getter, Pair, Both, Real, Count, Word, Tag, Same, Made, Kept, Frozen }
+
+struct Row {
+    sort: Sort = Method
+    name: u8 = 0
+    more: u8 = 0
+    quick: u8 = 0
+}
+
+@derive(Eq, Debug)
+struct Place {
+    rows: u16 = 0
+    names: u16 = 0
+    runs: u16 = 0
+    makes: u8 = 0
+    reals: u8 = 0
+}
+
+comptime fn list_of(j: usize) -> [Member] {
+    if j == GLOBAL_LIST { return builtin_global.GLOBALS }
+    if j >= PROTOS * 2 { return SPACES[j - PROTOS * 2].own }
+    if j % 2 == 0 { CLASSES[j / 2].own } else { CLASSES[j / 2].fixed }
+}
+
+comptime fn after(p: Place, m: Member) -> Place {
+    var q = p
+    q.rows += 1
+    q.names += m.name.len as u16
+    match m.what {
+        Method(_) | Fixed(_) | Getter(_) => q.runs += 1
+        Pair(_, _) => q.runs += 2
+        Both(_) | Made(_) | Kept(_) | Frozen(_) => q.makes += 1
+        Real(_) | Count(_) => q.reals += 1
+        Word(text) | Tag(text) | Same(text) => q.names += text.len as u16
+    }
+    q
+}
+
+comptime fn places() -> [Place; LISTS + 1] {
+    var all = [Place {}; LISTS + 1]
+    for j in 0..LISTS {
+        var p = all[j]
+        for m in list_of(j) { p = after(p, m) }
+        all[j + 1] = p
+    }
+    all
+}
+
+const PLACES: [Place; LISTS + 1] = places()
+const TOTAL: Place = PLACES[LISTS]
+
+comptime fn rows() -> [Row; TOTAL.rows as usize] {
+    var all = [Row {}; TOTAL.rows as usize]
+    var at = 0usize
+    for j in 0..LISTS {
+        for m in list_of(j) {
+            let (sort, more) = match m.what {
+                Method(_) => (Sort.Method, m.length)
+                Fixed(_) => (Sort.Fixed, m.length)
+                Getter(_) => (Sort.Getter, 0)
+                Pair(_, _) => (Sort.Pair, 0)
+                Both(_) => (Sort.Both, 0)
+                Real(_) => (Sort.Real, 0)
+                Count(_) => (Sort.Count, 0)
+                Word(text) => (Sort.Word, text.len as u8)
+                Tag(text) => (Sort.Tag, text.len as u8)
+                Same(text) => (Sort.Same, text.len as u8)
+                Made(_) => (Sort.Made, 0)
+                Kept(_) => (Sort.Kept, 0)
+                Frozen(_) => (Sort.Frozen, 0)
+            }
+            all[at] = Row { sort, name: m.name.len as u8, more, quick: m.quick }
+            at += 1
+        }
+    }
+    all
+}
+
+comptime fn names() -> [u8; TOTAL.names as usize] {
+    var all = [0u8; TOTAL.names as usize]
+    var at = 0usize
+    for j in 0..LISTS {
+        for m in list_of(j) {
+            for b in m.name.bytes() {
+                all[at] = b
+                at += 1
+            }
+            let more = match m.what {
+                Word(text) | Tag(text) | Same(text) => text
+                _ => ""
+            }
+            for b in more.bytes() {
+                all[at] = b
+                at += 1
+            }
+        }
+    }
+    all
+}
+
+comptime fn runs() -> [Native; TOTAL.runs as usize] {
+    var all: [Native; TOTAL.runs as usize] = [nothing_much; TOTAL.runs as usize]
+    var at = 0usize
+    for j in 0..LISTS {
+        for m in list_of(j) {
+            match m.what {
+                Method(run) | Fixed(run) | Getter(run) => {
+                    all[at] = run
+                    at += 1
+                }
+                Pair(get, set) => {
+                    all[at] = get
+                    all[at + 1] = set
+                    at += 2
+                }
+                _ => {}
+            }
+        }
+    }
+    all
+}
+
+fn made_nothing(mut vm: Vm) -> Value
+    fails Thrown
+{
+    UNDEFINED
+}
+
+comptime fn makes() -> [Make; TOTAL.makes as usize] {
+    var all: [Make; TOTAL.makes as usize] = [made_nothing; TOTAL.makes as usize]
+    var at = 0usize
+    for j in 0..LISTS {
+        for m in list_of(j) {
+            if m.what is Both(make) | Made(make) | Kept(make) | Frozen(make) {
+                all[at] = make
+                at += 1
+            }
+        }
+    }
+    all
+}
+
+comptime fn reals() -> [f64; TOTAL.reals as usize] {
+    var all = [0.0; TOTAL.reals as usize]
+    var at = 0usize
+    for j in 0..LISTS {
+        for m in list_of(j) {
+            if m.what is Real(f) | Count(f) {
+                all[at] = f
+                at += 1
+            }
+        }
+    }
+    all
+}
+
+const ROWS: [Row; TOTAL.rows as usize] = rows()
+const NAMES: [u8; TOTAL.names as usize] = names()
+const RUNS: [Native; TOTAL.runs as usize] = runs()
+const MAKES: [Make; TOTAL.makes as usize] = makes()
+const REALS: [f64; TOTAL.reals as usize] = reals()
+
+pub struct Title {
+    pub name: str
+    pub call: Native
+    pub construct: Native
+    pub length: u8
+    pub kind: u8
+    pub above: u8
+    pub ctor_above: u8
+    pub hidden: bool
+}
+
+comptime fn titles() -> [Title; PROTOS] {
+    fn of(c: Class) -> Title {
+        Title {
+            name: c.name
+            call: c.call
+            construct: c.construct
+            length: c.length
+            kind: c.kind
+            above: c.above
+            ctor_above: c.ctor_above
+            hidden: c.hidden
+        }
+    }
+    var all = [of(CLASSES[0]); PROTOS]
+    for i in 1..PROTOS { all[i] = of(CLASSES[i]) }
+    all
+}
+
+comptime fn space_names() -> [str; SPACES.len] {
+    var all = [""; SPACES.len]
+    for i in 0..SPACES.len { all[i] = SPACES[i].name }
+    all
+}
+
+pub const SPACE_NAMES: [str; SPACES.len] = space_names()
+pub const TITLES: [Title; PROTOS] = titles()
+
+pub fn listed(j: usize) -> usize {
+    if j >= LISTS { return 0 }
+    (PLACES[j + 1].rows - PLACES[j].rows) as usize
+}
+
+pub fn list_put(mut vm: Vm, o: Gc<Object>, j: usize)
+    fails Thrown
+{
+    if j >= LISTS { return }
+    var p = PLACES[j]
+    while p.rows < PLACES[j + 1].rows {
+        let row = ROWS[p.rows as usize]
+        p.rows += 1
+        let key = key_written(mut vm, text_at(mut p, row.name))?
+        match row.sort {
+            Word => text_put(mut vm, o, key, text_at(mut p, row.more), HIDDEN)?
+            Tag => text_put(mut vm, o, key, text_at(mut p, row.more), CONFIGURABLE)?
+            Same => same_put(mut vm, o, key, text_at(mut p, row.more))?
+            _ => {
+                let what = what_at(mut p, row.sort)
+                member(mut vm, o, key, Member { name: "", length: row.more, quick: row.quick, what })?
+            }
+        }
+    }
+}
+
+fn what_at(mut p: Place, sort: Sort) -> What {
+    match sort {
+        Method => What.Method(run_at(mut p))
+        Fixed => What.Fixed(run_at(mut p))
+        Getter => What.Getter(run_at(mut p))
+        Pair => {
+            let get = run_at(mut p)
+            What.Pair(get, run_at(mut p))
+        }
+        Both => What.Both(make_at(mut p))
+        Real => What.Real(real_at(mut p))
+        Count => What.Count(real_at(mut p))
+        Made => What.Made(make_at(mut p))
+        Kept => What.Kept(make_at(mut p))
+        Frozen => What.Frozen(make_at(mut p))
+        Word | Tag | Same => What.Tag("")
+    }
+}
+
+fn text_at(mut p: Place, n: u8) -> [u8] {
+    let from = p.names as usize
+    p.names += n as u16
+    NAMES[from..from + n as usize]
+}
+
+fn run_at(mut p: Place) -> Native {
+    p.runs += 1
+    RUNS[p.runs as usize - 1]
+}
+
+fn make_at(mut p: Place) -> Make {
+    p.makes += 1
+    MAKES[p.makes as usize - 1]
+}
+
+fn real_at(mut p: Place) -> f64 {
+    p.reals += 1
+    REALS[p.reals as usize - 1]
+}
+
+fn given_list(j: usize) -> [Member] {
+    if j == GLOBAL_LIST { return builtin_global.GLOBALS }
+    if j >= PROTOS * 2 { return SPACES[j - PROTOS * 2].own }
+    if j % 2 == 0 { CLASSES[j / 2].own } else { CLASSES[j / 2].fixed }
+}
+
+test "every member is read back as it was written" {
+    fn same_run(a: Native, b: Native) -> bool {
+        let both = [a, b]
+        load_nth<u64>(place(both), 0) == load_nth<u64>(place(both), 1)
+    }
+    fn same_make(a: Make, b: Make) -> bool {
+        let both = [a, b]
+        load_nth<u64>(place(both), 0) == load_nth<u64>(place(both), 1)
+    }
+    for j in 0..LISTS {
+        let list = given_list(j)
+        expect listed(j) == list.len
+        var p = PLACES[j]
+        for m in list {
+            let row = ROWS[p.rows as usize]
+            p.rows += 1
+            expect text_at(mut p, row.name) == m.name.bytes()
+            expect row.quick == m.quick
+            match m.what {
+                Word(text) | Tag(text) | Same(text) => {
+                    expect text_at(mut p, row.more) == text.bytes()
+                    continue
+                }
+                _ => { expect row.more == m.length }
+            }
+            match (what_at(mut p, row.sort), m.what) {
+                (Method(a), Method(b)) => { expect same_run(a, b) }
+                (Fixed(a), Fixed(b)) => { expect same_run(a, b) }
+                (Getter(a), Getter(b)) => { expect same_run(a, b) }
+                (Pair(a, c), Pair(b, d)) => {
+                    expect same_run(a, b) && same_run(c, d)
+                }
+                (Both(a), Both(b)) => { expect same_make(a, b) }
+                (Made(a), Made(b)) => { expect same_make(a, b) }
+                (Kept(a), Kept(b)) => { expect same_make(a, b) }
+                (Frozen(a), Frozen(b)) => { expect same_make(a, b) }
+                (Real(a), Real(b)) => { expect a.to_bits() == b.to_bits() }
+                (Count(a), Count(b)) => { expect a.to_bits() == b.to_bits() }
+                _ => panic("{m.name} changed its kind")
+            }
+        }
+        expect p == PLACES[j + 1]
+    }
+}
