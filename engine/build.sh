@@ -33,6 +33,9 @@ case ${1:-release} in
       python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o"
     fi
     perl -pi -e 's/\0(_?)sigaction\0/\0$1own_quiet\0/g; s/\0(_?)sigaltstack\0/\0$1own_quietly\0/g' "$work/dream.o"
+    if [ "$(uname -sm)" = "Linux x86_64" ]; then
+      perl -0777 -pi -e 's/(\xb8\x01\0\0\0\x87\x45\0\x41\x89\xc5\x85\xc0)\x75/$1\xeb/g == 1 or die "the runtime sets its signal handlers in another way\n"' "$work/dream.o"
+    fi
     rm -f "$out/libday.a"
     if [ "$(uname)" = Darwin ]; then
       ld -r -exported_symbol '_day_*' "$work/dream.o" "$work/own.o" -o "$work/day.o"
