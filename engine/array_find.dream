@@ -101,20 +101,41 @@ impl Gc<Object> {
     }
 }
 
+@inline
+fn lacks_cells(xs: [u64], i: usize) -> bool
+    requires i <= xs.len && xs.len - i >= AT_ONCE
+{
+    let marks: Lanes = Simd.splat(NOT_CELL)
+    let (a, b): (Lanes, Lanes) = (Simd.load(xs[i..]), Simd.load(xs[i + 4..]))
+    let (c, d): (Lanes, Lanes) = (Simd.load(xs[i + 8..]), Simd.load(xs[i + 12..]))
+    let none: Lanes = Simd.splat(0)
+    let near = (a & marks).lanes_eq(none) | (b & marks).lanes_eq(none)
+    let far = (c & marks).lanes_eq(none) | (d & marks).lanes_eq(none)
+    !(near | far).any()
+}
+
 fn text_first(mut vm: Vm, xs: [u64], wanted: Gc<Text>) -> usize?
     fails Thrown
     ensures result is Some(i) implies i < xs.len
 {
     let plain = wanted.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 && wanted.len > 0
     let head = if plain { wanted.narrow(0, 1)[0] } else { 0 }
-    for i in 0..xs.len {
-        let v = Value { bits: xs[i] }
-        if v == wanted.value() { return Some(i) }
-        let Some(s) = v.string() else { continue }
+    var i = 0usize
+    while i < xs.len
+        decreases xs.len - i
+    {
+        let at = i
+        let v = Value { bits: xs[at] }
+        i += 1
+        if v == wanted.value() { return Some(at) }
+        let Some(s) = v.string() else {
+            if xs.len - i >= AT_ONCE && lacks_cells(xs, i) { i += AT_ONCE }
+            continue
+        }
         if s.len != wanted.len { continue }
         let flat = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
         if plain && flat && s.narrow(0, 1)[0] != head { continue }
-        if equal(mut vm, s, wanted)? { return Some(i) }
+        if equal(mut vm, s, wanted)? { return Some(at) }
     }
     None
 }
@@ -125,7 +146,10 @@ fn value_first(mut vm: Vm, xs: [u64], v: Value) -> usize?
 {
     if v.string() is Some(s) { return text_first(mut vm, xs, s)? }
     if v.is_bigint() {
-        for i in 0..xs.len { if vm.strict_equal(Value { bits: xs[i] }, v)? { return Some(i) } }
+        for i in 0..xs.len {
+            let x = Value { bits: xs[i] }
+            if x.is_cell() && vm.strict_equal(x, v)? { return Some(i) }
+        }
         return None
     }
     Wanted.like(v).first(xs)
