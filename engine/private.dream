@@ -16,7 +16,7 @@ use shape.{ACCESSOR, WRITABLE, ool_cap_for}
 use std.cpu.{likely, unlikely}
 use step
 use step.{go, jump, op, slow, slow_set, sync, slow_past, slow_by}
-use throw.type_error
+use throw.{damaged, type_error}
 use value.{EMPTY, FALSE, TRUE, Value}
 use vm.Vm
 
@@ -32,6 +32,15 @@ fn private_name(mut vm: Vm, told: Value) -> Value
     let s = new_symbol(mut vm, told)?
     s.now().cell.aux = PRIVATE_SYMBOL
     s.value()
+}
+
+@noinline
+fn named(mut vm: Vm, name: Value) -> Key
+    fails Thrown
+{
+    let key = Key { bits: name.bits }
+    if !name.is_symbol() || !key.is_private() { fail damaged(mut vm) }
+    key
 }
 
 struct Held {
@@ -72,7 +81,9 @@ fn not_there(mut vm: Vm, message: str, key: Key, v: Value) -> Thrown {
 }
 
 const NOT_READ: str = "Cannot read private member %: %v was not constructed by the declaring class"
-const NOT_WRITTEN: str = "Cannot write private member %: %v was not constructed by the declaring class"
+
+const NOT_WRITTEN: str =
+    "Cannot write private member %: %v was not constructed by the declaring class"
 
 fn learn(mut vm: Vm, pc: Pc, all: Megas, o: Gc<Object>, key: Key, offset: i64) {
     let shape = o.cell.shape
@@ -92,7 +103,10 @@ fn private_tag(v: Value, name: Value) -> u64 { tag_of(shape_in(v), Key { bits: n
 pub fn op_get_private() {
     let v = r.get(pc.second(i))
     let ic = pc.word(0)
-    if unlikely(v.bits & m != 0) || unlikely(pc.word(1) != r.get(pc.third(i)).bits) || unlikely(shape_in(v) != ic as u32) {
+    if unlikely(v.bits & m != 0) ||
+        unlikely(pc.word(1) != r.get(pc.third(i)).bits) ||
+        unlikely(shape_in(v) != ic as u32)
+    {
         jump! { op_get_private_other }
     }
     r.set(i.target(), at_offset(Gc.at(v.bits), ic as i64 >> 32).get())
@@ -118,11 +132,14 @@ fn op_get_private_other() {
 
 @op
 @cold
-fn op_get_private_slow() { slow_past! { 2, get_private(mut vm, pc, r.get(pc.second(i)), Key { bits: r.get(pc.third(i)).bits }) } }
+fn op_get_private_slow() {
+    slow_past! { 2, get_private(mut vm, pc, r.get(pc.second(i)), r.get(pc.third(i))) }
+}
 
-fn get_private(mut vm: Vm, pc: Pc, v: Value, key: Key) -> Value
+fn get_private(mut vm: Vm, pc: Pc, v: Value, name: Value) -> Value
     fails Thrown
 {
+    let key = named(mut vm, name)?
     let Some(o) = v.object() else { fail not_there(mut vm, NOT_READ, key, v) }
     let Some(held) = held_private(mut vm, o, key)? else { fail not_there(mut vm, NOT_READ, key, v) }
     if held.attrs & ACCESSOR != 0 {
@@ -174,12 +191,13 @@ fn op_set_private_other() {
 @op
 @cold
 fn op_set_private_slow() {
-    slow_by! { set_private(mut vm, pc, r.get(pc.first(i)), Key { bits: r.get(pc.second(i)).bits }, r.get(pc.third(i))) }
+    slow_by! { set_private(mut vm, pc, r.get(pc.first(i)), r.get(pc.second(i)), r.get(pc.third(i))) }
 }
 
-fn set_private(mut vm: Vm, pc: Pc, target: Value, key: Key, v: Value) -> i64
+fn set_private(mut vm: Vm, pc: Pc, target: Value, name: Value, v: Value) -> i64
     fails Thrown
 {
+    let key = named(mut vm, name)?
     let Some(o) = target.object() else { fail not_there(mut vm, NOT_WRITTEN, key, target) }
     let Some(held) = held_private(mut vm, o, key)? else {
         fail not_there(mut vm, NOT_WRITTEN, key, target)
@@ -225,17 +243,19 @@ fn op_def_private_slow() {
     slow! {
         def_private(
             mut vm,
-            Gc.at(r.get(pc.first(i)).bits),
-            Key { bits: r.get(pc.second(i)).bits },
+            r.get(pc.first(i)),
+            r.get(pc.second(i)),
             r.get(pc.third(i)),
             pc.extra(i) / 2 % 4
         )
     }
 }
 
-fn def_private(mut vm: Vm, o: Gc<Object>, key: Key, v: Value, kind: u8)
+fn def_private(mut vm: Vm, target: Value, name: Value, v: Value, kind: u8)
     fails Thrown
 {
+    let key = named(mut vm, name)?
+    let Some(o) = target.object() else { fail damaged(mut vm) }
     if held_private(mut vm, o, key)? is Some(held) {
         if held.attrs & ACCESSOR != 0 && (kind == GETTER || kind == SETTER) {
             let a: Gc<Accessor> = Gc.at(held.slot.get().bits)
@@ -297,22 +317,20 @@ pub fn op_in_private() {
 @op
 @cold
 fn op_in_private_slow() {
-    slow_set! { has_private(mut vm, r.get(pc.third(i)), Key { bits: r.get(pc.second(i)).bits }) }
+    slow_set! { has_private(mut vm, r.get(pc.third(i)), r.get(pc.second(i))) }
 }
 
-fn has_private(mut vm: Vm, v: Value, key: Key) -> Value
+fn has_private(mut vm: Vm, v: Value, name: Value) -> Value
     fails Thrown
 {
+    let key = named(mut vm, name)?
     let Some(o) = v.object() else {
-        fail type_error(
-            mut vm,
-            "Cannot use 'in' operator to search for '%v' in %v",
-            told(key),
-            v
-        )
+        fail type_error(mut vm, "Cannot use 'in' operator to search for '%v' in %v", told(key), v)
     }
     let Some(held) = held_private(mut vm, o, key)? else { return FALSE }
     let gets = vm.gets
-    if held.attrs & ACCESSOR == 0 { remember(mut vm, gets, o.cell.shape, key, held.offset as u64, OWN) }
+    if held.attrs & ACCESSOR == 0 {
+        remember(mut vm, gets, o.cell.shape, key, held.offset as u64, OWN)
+    }
     TRUE
 }

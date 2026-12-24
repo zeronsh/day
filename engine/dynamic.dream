@@ -1,9 +1,10 @@
 use property.global_lexical
-use layout.{Gc, Object, Thrown}
+use key.Key
+use layout.Thrown
 use step
 use step.{go, jump, op, slow, slow_set, sync}
 use calls.op_unwind
-use throw.reference_error
+use throw.{damaged, reference_error}
 use bytecode.Ins
 use frame.{Pc, Regs}
 use value.{FALSE, TRUE, UNDEFINED, Value}
@@ -12,8 +13,12 @@ use vm.Vm
 const VARIABLES: u8 = 1
 const STRICT: u8 = 1
 
-@inline
-fn scope(v: Value) -> Gc<Object> { Gc.at(v.bits) }
+fn has(mut vm: Vm, o: Value, key: Key) -> bool
+    fails Thrown
+{
+    let Some(o) = o.object() else { fail damaged(mut vm) }
+    vm.has_prop(o, key)?
+}
 
 fn blocked(mut vm: Vm, o: Value, name: Value) -> bool
     fails Thrown
@@ -29,7 +34,7 @@ fn holds(mut vm: Vm, o: Value, name: Value, x: u8) -> bool
     fails Thrown
 {
     let key = vm.to_key(name)?
-    if !vm.has_prop(scope(o), key)? { return false }
+    if !has(mut vm, o, key)? { return false }
     x == VARIABLES || !blocked(mut vm, o, name)?
 }
 
@@ -54,7 +59,7 @@ fn read(mut vm: Vm, o: Value, name: Value, x: u8) -> Value
     fails Thrown
 {
     let key = vm.to_key(name)?
-    if !vm.has_prop(scope(o), key)? {
+    if !has(mut vm, o, key)? {
         if x & STRICT != 0 { fail gone(mut vm, name) }
         return UNDEFINED
     }
@@ -66,7 +71,7 @@ fn write(mut vm: Vm, o: Value, name: Value, v: Value, x: u8)
 {
     let key = vm.to_key(name)?
     let strict = x & STRICT != 0
-    if !vm.has_prop(scope(o), key)? && strict { fail gone(mut vm, name) }
+    if !has(mut vm, o, key)? && strict { fail gone(mut vm, name) }
     vm.set(o, key, v, strict)?
 }
 

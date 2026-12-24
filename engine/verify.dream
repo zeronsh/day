@@ -4,7 +4,9 @@ use bytecode.{
     THIS_SLOT
 }
 use compile_expr.{ELEM_KEEPS_KEY, ELEM_KEPT_KEY, SUPER_FIXED_BASE, SUPER_TAKE_BASE}
-use compile_func.{ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, KEPT_ROOM}
+use compile_func.{
+    ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, ARGS_UNMAPPED, ARGS_UNMAPPED_CALLEE, KEPT_ROOM
+}
 use compiler.CHECK_UNBOUND_THIS
 use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in}
 use resolve.EnvKind
@@ -28,6 +30,8 @@ const USING: Held = 9
 const CONSTRUCTED: Held = 11
 const ARGUMENTS: Held = 12
 const STRING_OR_INT: Held = 13
+const THING: Held = 14
+const CLOSURE: Held = 15
 const KEPT: Held = 16
 
 const AT_ENTRY: usize = 0
@@ -42,6 +46,7 @@ const WITHIN: u32 = 0xffff_fffe
 const LEADS: u32 = 0xffff_fffd
 
 const LAST_ERROR_KIND: usize = 3
+const ITER_SHOWN: u32 = 2
 const LAST_METHOD_KIND: u32 = 3
 const ENV_WITH: u8 = EnvKind.With as u8
 const ENV_EVAL_VARS: u8 = EnvKind.EvalVars as u8
@@ -53,8 +58,9 @@ pub enum Flaw {
     ConstructorResultUnused, ArgumentsAfterCode, ExtraArguments, EvalLacksVariable,
     EvalWithoutPlace, NotAPrimitive, NotAStep, NotATable, TooLarge, UnknownKind,
     ResumedKeepsArguments, ArgumentsWithoutCall, NotDerived, FrameOutOfRange, WrongReturn,
-    NothingThrown, NotAGenerator, UnexpectedInstruction, JumpNowhere, ParametersOutOfRange, CutOff,
-    FallsOff, FusedWrongly, MarkedWrongly, HandlerOutOfRange, TooComplex
+    NothingThrown, NothingJoined, NotAGenerator, UnexpectedInstruction, JumpNowhere,
+    ParametersOutOfRange, CutOff, FallsOff, FusedWrongly, MarkedWrongly, HandlerOutOfRange,
+    TooComplex
 }
 
 struct Block {
@@ -88,14 +94,19 @@ struct Verifier {
     invariant state.len == registers + PSEUDO && thrown.len == registers + PSEUDO
 }
 
+fn is_thing(h: Held) -> bool { h == THING || h == CLOSURE }
+
+fn as_value(h: Held) -> Held { if is_thing(h) { VALUE } else { h } }
+
 fn merge(a: Held, b: Held) -> Held {
     if a == b { return a }
+    let (a, b) = (as_value(a), as_value(b))
     if max(a, b) > FRESH_ARRAY || min(a, b) == NOTHING { return NOTHING }
     if a == MAYBE || b == MAYBE { MAYBE } else { VALUE }
 }
 
 @noinline
-fn plain(op: Op) -> Op {
+pub fn plain(op: Op) -> Op {
     match op {
         MovGetProp | MovCall | MovCallThis => Mov
         IncJLt | IncJLe | IncJLtI | IncJLeI | IncJLtK | IncJLeK | IncLengthJLt => Inc
@@ -176,10 +187,14 @@ impl Verifier {
         if r >= self.registers { return self.broken(RegisterOutOfRange) }
         if self.state[r] != h { self.broken(WrongState) }
     }
+    fn thing(mut self, r: usize) {
+        if r >= self.registers { return self.broken(RegisterOutOfRange) }
+        if !is_thing(self.state[r]) { self.broken(WrongState) }
+    }
     fn use(mut self, r: usize, empty: bool = false) {
         if r >= self.registers { return self.broken(RegisterOutOfRange) }
         match self.state[r] {
-            VALUE | STRING => {}
+            VALUE | STRING | THING | CLOSURE => {}
             FRESH_ARRAY => self.def(r)
             MAYBE => if !empty { self.broken(MaybeEmpty) }
             NOTHING => self.broken(ReadBeforeWritten)
@@ -341,10 +356,21 @@ impl Verifier {
             self.constructed(next +% 1, i.a(), i.b())
         }
     }
-    fn create_arguments(mut self, next: usize, x: u32, a: usize, b: usize, fresh: bool) -> Held {
+    fn create_arguments(
+        mut self,
+        next: usize,
+        x: u32,
+        a: usize,
+        b: usize,
+        kind: u32,
+        fresh: bool
+    ) -> Held {
         if x == ARGS_COUNT {
             if !fresh { self.broken(ArgumentsAfterCode) }
             return VALUE
+        }
+        if x >= ARGS_KEEP && kind != ARGS_UNMAPPED && kind != ARGS_UNMAPPED_CALLEE {
+            self.broken(UnknownKind)
         }
         if x == ARGS_PASS {
             self.expect(b, ARGUMENTS)
@@ -398,7 +424,8 @@ impl Verifier {
             CheckTDZ => { self.use(a, true); self.def(a) }
             NewTarget => if !fresh { self.broken(ArgumentsAfterCode) }
             Concat => {
-                for r in b..b + max(c, min(x, 1) as usize) {
+                if c == 0 { self.broken(NothingJoined) }
+                for r in b..b + c {
                     if r >= self.registers || self.state[r] != STRING_OR_INT {
                         self.expect(r, STRING)
                     }
@@ -440,8 +467,12 @@ impl Verifier {
                 self.constant(c, |k| k == ObjectTemplate)
                 let n = list_of(self.unit, self.constants, c, ObjectTemplate).len
                 self.use_range(b, n)
+                result = THING
             }
-            NewObject => if b > OBJECT_CAP_HINT as usize { self.broken(TooLarge) }
+            NewObject => {
+                if b > OBJECT_CAP_HINT as usize { self.broken(TooLarge) }
+                result = THING
+            }
             GetElem => if x & ELEM_KEEPS_KEY != 0 {
                 self.def(a)
                 self.keeps = true
@@ -459,17 +490,23 @@ impl Verifier {
                 self.def(a, result)
             }
             SetSuper => if x & SUPER_FIXED_BASE != 0 { self.use(a + 1, true) }
-            SetFnName => if x > LAST_METHOD_KIND { self.broken(UnknownKind) }
-            CopyProps => self.def(a)
+            SetFnName => {
+                self.expect(a, CLOSURE)
+                if x > LAST_METHOD_KIND { self.broken(UnknownKind) }
+            }
+            SetHome => { self.expect(a, CLOSURE); self.thing(b) }
+            SetProto => self.thing(a)
+            DefMethod => { self.thing(a); self.expect(c, CLOSURE) }
+            CopyProps => { self.thing(a); self.def(a, THING) }
             RestProps => self.use_range(a + 1, c)
-            Closure => self.closure(b)
+            Closure => { self.closure(b); result = CLOSURE }
             NewClass => {
                 if x & 1 != 0 { self.use(a) }
                 self.closure(c)
-                self.def(a)
-                self.def(a + 1)
+                self.def(a, CLOSURE)
+                self.def(a + 1, THING)
             }
-            CreateArgs => result = self.create_arguments(next, x, a, b, fresh)
+            CreateArgs => result = self.create_arguments(next, x, a, b, c as u32, fresh)
             CreateRest => if x != 0 { self.use(c) } else { self.arguments_intact() }
             SuperForward => {
                 self.arguments_intact()
@@ -492,6 +529,7 @@ impl Verifier {
                 }
             }
             GetIter => {
+                if x > ITER_SHOWN { self.broken(UnknownKind) }
                 if x == 0 {
                     self.def_triple(a, ITERATOR)
                 } else {
@@ -790,8 +828,7 @@ fn sampled() -> Unit
 fn spans(op: Op, x: u32, a: usize, b: usize, c: usize) -> [(usize, usize); 4] {
     let none = (0usize, 0usize)
     match op {
-        Concat => [(b, max(c, min(x, 1) as usize)), none, none, none]
-        ArrayPush => [(b, c), none, none, none]
+        Concat | ArrayPush => [(b, c), none, none, none]
         NewArray => [(b, c), (a, 1), none, none]
         GetElem => if x & ELEM_KEEPS_KEY != 0 { [(a, 2), none, none, none] } else { [none; 4] }
         SetElem => if x & ELEM_KEPT_KEY != 0 { [(c, 2), none, none, none] } else { [none; 4] }
@@ -886,9 +923,7 @@ test "a register an accepted instruction names is one of its frame"(seed: u64) {
                     _ => false
                 }
                 if !names || shape.wide && n == c && kind == shape.c { continue }
-                let empty = n == registers &&
-                    c == 0 &&
-                    (op == Op.NewArray || op == Op.ArrayPush || op == Op.Concat)
+                let empty = n == registers && c == 0 && (op == Op.NewArray || op == Op.ArrayPush)
                 if n >= registers && !empty { panic("{op:?} {x} {a} {b} {c} in {registers}") }
             }
             for (from, n) in spans(plain(op), x as u32, a, b, c) {

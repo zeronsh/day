@@ -1,0 +1,211 @@
+use bytecode.{Ins, OPS, Op, SHAPES}
+use calls.call
+use compile.bytes_of
+use compile_source.{Compiled, Refused, compile}
+use error_trace
+use function.closure_new
+use layout.Thrown
+use load.load_made
+use native.{members, method}
+use onlooker.{ROOM, audit, onlooker_open}
+use parser.Options
+use peephole.fuse_pairs
+use platform.write_out
+use realm.realm_open
+use resolve.World
+use std.alloc.Arena
+use system.file_read
+use timers.{TIMERS, events_run}
+use trace_lines.source_new
+use unit.{Handler, Unit}
+use value.{UNDEFINED, Value}
+use verify.{flaw_of, plain}
+use vm.{Vm, vm_new}
+
+struct Dice { seed: u64 }
+
+impl Dice {
+    fn below(mut self, n: usize) -> usize {
+        self.seed = self.seed +% 0x9e37_79b9_7f4a_7c15
+        var z = self.seed
+        z = (z ^ z >> 30) *% 0xbf58_476d_1ce4_e5b9
+        z = (z ^ z >> 27) *% 0x94d0_49bb_1331_11eb
+        ((z ^ z >> 31) % max(n, 1) as u64) as usize
+    }
+}
+
+struct Fresh {}
+
+impl World for Fresh {
+    fn writes_plainly(self, name: [u8]) -> bool {
+        name != b"undefined" && name != b"NaN" && name != b"Infinity"
+    }
+    fn has_lexical(self, name: [u8]) -> bool { false }
+}
+
+fn starts_of(code: [Ins]) -> Vec<usize>
+    needs Alloc
+{
+    var out: Vec<usize> = []
+    var at = 0usize
+    while at < code.len {
+        out.push(at)
+        at += 1 + SHAPES[min(code[at].op_byte() as usize, SHAPES.len - 1)].words as usize
+    }
+    out
+}
+
+fn moved(mut dice: Dice, n: u16, other: u16) -> u16 {
+    match dice.below(5) {
+        0 => n +% 1
+        1 => n -% 1
+        2 => dice.below(12) as u16
+        3 => 0
+        _ => other
+    }
+}
+
+fn changed(mut dice: Dice, i: Ins, other: Ins) -> Ins {
+    let op = i.op() else { Nop }
+    match dice.below(8) {
+        0 | 1 => Ins.of(op, moved(mut dice, i.a(), other.a()), i.b(), i.c(), i.x())
+        2 | 3 => Ins.of(op, i.a(), moved(mut dice, i.b(), other.b()), i.c(), i.x())
+        4 | 5 => Ins.of(op, i.a(), i.b(), moved(mut dice, i.c(), other.c()), i.x())
+        6 => {
+            let x = match dice.below(3) {
+                0 => i.x() ^ 1 << dice.below(8) as u32 % 8
+                1 => dice.below(8) as u8
+                _ => other.x()
+            }
+            Ins.of(op, i.a(), i.b(), i.c(), x)
+        }
+        _ => {
+            let new = OPS[dice.below(OPS.len)]
+            let words = SHAPES[op as usize].words
+            Ins.of(
+                if SHAPES[new as usize].words == words { new } else { op },
+                i.a(),
+                i.b(),
+                i.c(),
+                i.x()
+            )
+        }
+    }
+}
+
+fn simple(mut code: [Ins])
+    needs Alloc
+{
+    for at in starts_of(code) {
+        let i = code[at]
+        let op = plain(i.op() else { Nop })
+        code[at] = Ins.of(op, i.a(), i.b(), i.c(), i.x())
+    }
+}
+
+struct Change {
+    function: usize = 0
+    at: usize = 0
+    was: Ins = Ins { bits: 0 }
+    now: Ins = Ins { bits: 0 }
+}
+
+fn mutate(mut dice: Dice, mut unit: Unit) -> Change
+    needs Alloc
+{
+    let which = dice.below(unit.functions.len)
+    let f = unit.functions[which]
+    let (from, to) = (f.code.from as usize, f.code.to as usize)
+    if dice.below(12) == 0 {
+        unit.functions[which].registers = f.registers -| dice.below(3) as u32
+        return Change { function: which }
+    }
+    if dice.below(8) == 0 && f.handlers.to > f.handlers.from {
+        let n = f.handlers.from as usize + dice.below((f.handlers.to - f.handlers.from) as usize)
+        let h = unit.handlers[n]
+        let by = dice.below(9) as u32
+        unit.handlers[n] = match dice.below(4) {
+            0 => Handler { ..h, start: h.start +% by -% 4 }
+            1 => Handler { ..h, end: h.end +% by -% 4 }
+            2 => Handler { ..h, target: h.target +% by -% 4 }
+            _ => Handler { ..h, live: h.live +% by -% 4 }
+        }
+        return Change { function: which }
+    }
+    if to <= from { return Change {} }
+    let starts = starts_of(unit.code[from..to])
+    let at = from + starts[dice.below(starts.len)]
+    let was = unit.code[at]
+    let now = changed(mut dice, was, unit.code[from + starts[dice.below(starts.len)]])
+    unit.code[at] = now
+    simple(mut unit.code[from..to])
+    fuse_pairs(mut unit.code[from..to])
+    Change { function: which, at: at - from, was, now }
+}
+
+fn is_sound(unit: Unit) -> bool
+    needs Alloc
+{
+    unit.functions.iter().all(|f| flaw_of(unit, f) == None)
+}
+
+fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    for v in args {
+        provide Alloc = Arena.sparse()
+        let text = vm.to_text(v)?
+        let _ = bytes_of(mut vm, text)?
+    }
+    UNDEFINED
+}
+
+fn runs(mut vm: Vm, c: Compiled, text: [u8])
+    needs Alloc
+    fails Thrown
+{
+    realm_open(mut vm, TIMERS)?
+    let Some(global) = vm.global.get() else { return }
+    members(mut vm, global, [method("print", 1, print)])?
+    let source = source_new(mut vm, b"mutant", text, [])?
+    let code = load_made(mut vm, c, source)?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+    events_run(mut vm, true)?
+}
+
+fn main(args: [str])
+    needs Alloc
+{
+    provide World = Fresh {}
+    let text = file_read((args.at(1) else { "" }).bytes()) else { return }
+    let seed = (args.at(2) else { "0" }).to_u64() else { 0 }
+    let shows = args.len > 4
+    var c = compile(text, Options {}, true) catch { _ => return }
+    var dice = Dice { seed }
+    var made = 0
+    let most = (args.at(3) else { "1" }).to_usize() else { 1 }
+    for _ in 0..400 {
+        let kept = (c.unit.code.clone(), c.unit.handlers.clone(), c.unit.functions.clone())
+        let change = mutate(mut dice, mut c.unit)
+        if is_sound(c.unit) {
+            made += 1
+            if shows {
+                write_out(
+                    "{change.function} at {change.at}: {change.was.bits:x} {change.now.bits:x} {change.now.op():?}\n".bytes()
+                )
+            }
+            if made == most { break }
+        } else {
+            (c.unit.code, c.unit.handlers, c.unit.functions) = move kept
+        }
+    }
+    if made == 0 { return write_out(b"none\n") }
+    var vm = vm_new() else { return }
+    vm.heap.stress = if seed % 5 == 0 { 7 } else { 0 }
+    var room: Vec<u64> = [0; ROOM]
+    let _ = onlooker_open(mut vm, mut room)
+    let done = try runs(mut vm, c, text)
+    let _ = audit(vm)
+    write_out(if done is Ok(_) { b"ran\n" } else { b"threw\n" })
+}

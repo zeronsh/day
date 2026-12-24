@@ -15,6 +15,7 @@ use shape.{ACCESSOR, HIDDEN}
 use std.cpu.{likely, unlikely}
 use step
 use step.{callee_of, go, jump, op, slow, slow_set, sync}
+use throw.damaged
 use value.{EMPTY, Value}
 use vm.Vm
 
@@ -47,11 +48,7 @@ fn shape_with(mut vm: Vm, last: u8) -> Gc<Shape>
 {
     let base = vm.protos.object
     var s = vm.shape_root(base, ARGUMENTS, NAMED_SLOTS)?
-    let (length, iterator, callee) = (
-        vm.names.length,
-        vm.names.Symbol_iterator,
-        vm.names.callee
-    )
+    let (length, iterator, callee) = (vm.names.length, vm.names.Symbol_iterator, vm.names.callee)
     s = vm.shape_extend(s, length, HIDDEN)? else { s }
     s = vm.shape_extend(s, iterator, HIDDEN)? else { s }
     vm.shape_extend(s, callee, last)? else { s }
@@ -126,7 +123,9 @@ fn op_arguments_object() {
     let kind = pc.extra(i)
     let n = vm.argc
     let head = vm.arguments.heads[(kind != UNMAPPED) as usize]
-    if unlikely(kind == MAPPED) || unlikely(head == 0) || unlikely(n > DIRECT) { jump! { op_create_args_slow } }
+    if unlikely(kind == MAPPED) || unlikely(head == 0) || unlikely(n > DIRECT) {
+        jump! { op_create_args_slow }
+    }
     let units = units_after(BARE, n)
     let Some(cell) = vm.heap.bump_run(units, units, head) else { jump! { op_create_args_slow } }
     arguments_write(vm, cell.to(), callee_of(r).value(), kind, n, 0)
@@ -212,7 +211,9 @@ fn op_pass_arguments<const FAR: bool>() {
     let kept = r.get(pc.second(i))
     let site = r.above(pc.first(i) as u64 -% (LINKS + 2))
     let (apply, target) = (site.get(0), site.get(4))
-    if unlikely(kept.bits < t) || unlikely((apply.bits | target.bits) & m != 0) { jump! { op_pass_object } }
+    if unlikely(kept.bits < t) || unlikely((apply.bits | target.bits) & m != 0) {
+        jump! { op_pass_object }
+    }
     let native: Gc<NativeFunction> = Gc.at(apply.bits)
     if unlikely(native.cell().kind != NATIVE_FUNCTION) || unlikely(native.quick != quick.FN_APPLY as u16) {
         jump! { op_pass_object }
@@ -221,13 +222,17 @@ fn op_pass_arguments<const FAR: bool>() {
     let n = kept.bits as u32 as u64
     let c = Regs { at: r.at +% k.link(1).bits }
     let f = c.above(LINKS)
-    if unlikely(kind_and_flags(function.to()) & CALLED != FUNCTION as u32) || stack_low(vm, f.above(n)) {
+    if unlikely(kind_and_flags(function.to()) & CALLED != FUNCTION as u32) ||
+        stack_low(vm, f.above(n))
+    {
         jump! { op_pass_object }
     }
     c.set(0, target)
     c.set(4, site.get(5))
     let code = function.code
-    if !FAR && (unlikely(n > KEPT_ROOM) || unlikely(n < code.nparams as u64)) { jump! { op_pass_arguments<true> } }
+    if !FAR && (unlikely(n > KEPT_ROOM) || unlikely(n < code.nparams as u64)) {
+        jump! { op_pass_arguments<true> }
+    }
     if FAR {
         copy_values(kept_arguments(callee_of(r).code, r, n), f.above(1), n)
         arguments_fill(f, n, code.nparams as u64)
@@ -287,7 +292,8 @@ fn create_rest(mut vm: Vm, i: Ins, r: Regs) -> Value
     let from = i.b() as u64
     var (all, n) = (r.above(1), 0u64)
     if i.x() != 0 {
-        let list: Gc<Object> = Gc.at(r.get(i.c()).bits)
+        let list = r.get(i.c()).of_kind<Object>(ARGUMENTS) else { fail damaged(mut vm) }
+        if list.is_sparse() { fail damaged(mut vm) }
         all = Regs { at: list.element(0).at }
         n = list.extent().len as u64
     } else {

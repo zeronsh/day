@@ -11,7 +11,7 @@ use object.Desc
 use shape.{CONFIGURABLE, ENUMERABLE, HIDDEN, PLAIN, WRITABLE}
 use step
 use step.{go, op, slow, sync}
-use throw.type_error
+use throw.{damaged, type_error}
 use value.{EMPTY, NULL, Value}
 use vm.Vm
 
@@ -70,19 +70,22 @@ fn def_method(mut vm: Vm, i: Ins, r: Regs)
 @op
 @noinline
 pub fn op_def_elem() {
-    slow! { def_elem(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b()), r.get(i.c())) }
+    slow! { def_elem(mut vm, r.get(i.a()), r.get(i.b()), r.get(i.c())) }
 }
 
-fn def_elem(mut vm: Vm, o: Gc<Object>, name: Value, v: Value)
+fn def_elem(mut vm: Vm, target: Value, name: Value, v: Value)
     fails Thrown
 {
+    let Some(o) = target.object() else { fail damaged(mut vm) }
     let key = vm.to_key(name)?
     vm.create_data(o, key, v)?
 }
 
 @op
 @noinline
-pub fn op_set_proto() { slow! { set_literal_proto(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) } }
+pub fn op_set_proto() {
+    slow! { set_literal_proto(mut vm, Gc.at(r.get(i.a()).bits), r.get(i.b())) }
+}
 
 fn set_literal_proto(mut vm: Vm, o: Gc<Object>, v: Value)
     fails Thrown
@@ -129,11 +132,7 @@ fn new_class(mut vm: Vm, i: Ins, r: Regs)
         above = Link.none()
     } else if !heritage.is_empty() {
         if !is_constructor(heritage) {
-            fail type_error(
-                mut vm,
-                "Class extends value %v is not a constructor or null",
-                heritage
-            )
+            fail type_error(mut vm, "Class extends value %v is not a constructor or null", heritage)
         }
         let p = vm.get(heritage, prototype)?
         if p != NULL && !p.is_object() {
