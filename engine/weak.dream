@@ -4,7 +4,7 @@ use mark.{TAG_VALUES, drain, resume}
 use platform.clock_nanos
 use jobs.registry_ready
 use roots.shape_drop_dead
-use sizes.{CLASS_SHAPE, GRANULE}
+use sizes.{CLASS_SHAPE, GRANULE, MARK_WORDS}
 use space.{List, put_word, word_at}
 use trace.trace_cell
 use value.{EMPTY, UNDEFINED, Value}
@@ -19,6 +19,7 @@ const FINAL_CELLS_AT: u64 = 16
 const FINAL_CELL_BYTES: u64 = 40
 const HASH: u64 = 0x9e37_79b9_7f4a_7c15
 const FEWEST: usize = 1024
+const SHAPE_STARTS: u64 = 0x1111_1111_1111_1111
 
 pub fn purge(mut vm: Vm) -> bool {
     loop {
@@ -69,12 +70,18 @@ fn next_part(mut h: Heap, at: usize, end: usize, next: usize) {
 fn drop_children(vm: Vm, b: u32) {
     let block = vm.heap.block(b)
     if block.class as usize != CLASS_SHAPE && block.state != MIXED { return }
-    var at = vm.heap.next_marked(b, 0)
-    while at != 0 {
-        if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE {
-            shape_drop_dead(vm.heap, Gc.at(at))
+    let (first, start) = (b as usize *% MARK_WORDS as usize, vm.heap.block_at(b))
+    for i in 0..MARK_WORDS {
+        var bits = vm.heap.tables.marks.read(first +% i as usize) & SHAPE_STARTS
+        while bits != 0
+            decreases bits
+        {
+            let at = start +% (i * 64 + bits.trailing_zeros() as u64) * GRANULE
+            bits &= bits - 1
+            if (word_at(at) / 0x1_0000_0000 % 256) as u8 == SHAPE {
+                shape_drop_dead(vm.heap, Gc.at(at))
+            }
         }
-        at = vm.heap.next_marked(b, (at - vm.heap.block_at(b)) / GRANULE + 1)
     }
 }
 

@@ -2,7 +2,8 @@ use atom.Atoms
 use cache.caches_worn
 use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
-    MIXED, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span, Tables
+    MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STEP_BYTES, SWEEP, Span,
+    Tables
 }
 use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
 use layout.{
@@ -538,7 +539,8 @@ pub fn alloc_slow(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
     fails Thrown
 {
     let units = units_for(min(size, SMALL_MOST))
-    if units -% 1 < DIRECT_UNITS && vm.heap.refill_quick(units) &&
+    if units -% 1 < DIRECT_UNITS &&
+        vm.heap.refill_quick(units) &&
         vm.heap.bump_run(units, units, kind as u64 << 32) is Some(cell)
     {
         return cell
@@ -552,7 +554,8 @@ pub fn alloc_slow_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool) -> Gc<Ce
     fails Thrown
 {
     let units = units_for(min(size, SMALL_MOST))
-    if units -% 1 < DIRECT_UNITS && vm.heap.refill_quick(CLASS_LEAF - 1 + units) &&
+    if units -% 1 < DIRECT_UNITS &&
+        vm.heap.refill_quick(CLASS_LEAF - 1 + units) &&
         vm.heap.bump_run(CLASS_LEAF - 1 + units, units, kind as u64 << 32) is Some(cell)
     {
         return cell
@@ -1030,6 +1033,60 @@ test "a cell behind the sweep of its block is kept, given out or free"(picks: [u
     vm.close()
 }
 
+test "holes between cells of all sizes take new cells and leave the others as they are"(
+    sizes: [u8],
+    keep: u8,
+    stress: bool
+) {
+    var vm = test_vm()
+    vm.heap.disabled = 1
+    if stress { vm.heap.stress = 4 }
+    var (held, seed) = (Vec<(u64, u64)>.new(), 1u64)
+    for i in 0..1500usize {
+        let size = if sizes.len == 0 { 7 } else { sizes[i % sizes.len] as usize }
+        let bytes = 16 + size * 3
+        let cell = alloc(mut vm, bytes, BYTES) catch { _ => panic("no memory") }
+        put_word(cell.bits + 8, cell.bits)
+        held.push((cell.bits, bytes as u64))
+    }
+    let blocks = vm.heap.count
+    var filled = false
+    for _ in 0..4 {
+        var left: Vec<(u64, u64)> = Vec.new()
+        for (at, bytes) in held {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407
+            if seed >> 40 & 0xff > keep as u64 { continue }
+            left.push((at, bytes))
+            vm.heap.kept.push(at)
+        }
+        vm.heap.disabled = 0
+        collect(mut vm)
+        vm.heap.disabled = 1
+        vm.heap.kept.cut(0)
+        held = move left
+        for i in 0..300usize {
+            let bytes = 16 + i % 9 * 16
+            let cell = alloc(mut vm, bytes, BYTES) catch { _ => panic("no memory") }
+            expect word_at(cell.bits + 8) == 0
+            put_word(cell.bits + 8, cell.bits)
+            held.push((cell.bits, bytes as u64))
+        }
+        for b in 1..vm.heap.count {
+            let block = vm.heap.block(b)
+            if block.state == MIXED && vm.heap.filled(b) > MIXED_HEAD { filled = true }
+        }
+        var ends: Vec<(u64, u64)> = Vec.new()
+        for (at, bytes) in held {
+            expect word_at(at + 8) == at && vm.heap.storage_at(at + bytes - 8) == at
+            ends.push((at, at + bytes))
+        }
+        ends.sort()
+        for i in 1..ends.len { expect ends[i - 1].1 <= ends[i].0 }
+    }
+    expect filled || keep == 255 && vm.heap.count >= blocks || blocks < 2
+    vm.close()
+}
+
 test "carved cells of all sizes are apart, zero and found from any address in them"(
     sizes: [u16],
     keeps: [u8],
@@ -1066,6 +1123,16 @@ test "carved cells of all sizes are apart, zero and found from any address in th
             left.push((at, bytes))
         }
         expect vm.heap.total() >= kept as i64
+        for b in 1..vm.heap.count {
+            if vm.heap.block(b).state != MIXED { continue }
+            var (sum, from) = (0u64, vm.heap.next_start(b, 0))
+            while from < vm.heap.block(b).sweep as u64 && from < BLOCK / GRANULE {
+                let at = vm.heap.block_at(b) + from * GRANULE
+                if vm.heap.is_marked(at) { sum += vm.heap.cell_bytes(at) }
+                from = vm.heap.next_start(b, from)
+            }
+            expect vm.heap.mixed_bytes(b, vm.heap.tables.marks, None) == sum as i64
+        }
         cells = move left
         for i in 0..50 {
             let cell = alloc(mut vm, 16 + i * 40, BYTES) catch { _ => panic("no memory") }

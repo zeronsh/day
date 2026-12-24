@@ -483,12 +483,13 @@ impl Heap {
     }
     @noinline
     fn mark_mixed(mut self, off: u64) {
+        if self.is_marked(self.base +% off) { return }
         let info = self.block((off / BLOCK) as u32)
         let start = self.mixed_start(off)
         if start < MIXED_HEAD || off % BLOCK / GRANULE >= info.sweep as u64 { return }
         let at = self.base +% off - off % BLOCK +% start * GRANULE
         if self.is_marked(at) { return }
-        let alive = if start >= info.link as u64 {
+        let alive = if start >= info.link as u64 || start < info.dirty {
             (word_at(at) / 0x1_0000_0000) as u8 != FREE
         } else {
             self.cycle.full && self.was_marked(at) || self.was_passing(at)

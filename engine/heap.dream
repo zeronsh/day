@@ -44,6 +44,8 @@ const MIXED_BLOCKS: u32 = 12
 const CARVED_LEAST: u64 = 8
 pub const MIXED_HEAD: u64 = 16
 const STEPS_MOST: u8 = 4
+const HOLE_LEAST: u64 = 32
+const ALONE_MOST: u8 = 64
 
 const EACH: [u64; DIRECT_UNITS + 1] = [
     0, 0xffff_ffff_ffff_ffff, 0x5555_5555_5555_5555, 0x9249_2492_4924_9249, 0x1111_1111_1111_1111,
@@ -119,6 +121,7 @@ pub struct Heap {
     pub tails: [u32; CLASSES] = [0; CLASSES]
     steps: [u8; CLASSES] = [0; CLASSES]
     mixed: u32 = 0
+    holes: u32 = MIXED_BLOCKS + 1
     pub spans: List<Span>
     pub remembered: List<u64>
     pub numbers: u64 = 0
@@ -523,34 +526,91 @@ impl Heap {
         block.link = MIXED_HEAD as u32
         block.next = 0
         block.bytes = 0
-        block.dirty = 0
+        block.dirty = MIXED_HEAD
         self.mixed = b
         true
+    }
+    @inline
+    pub fn filled(self, b: u32) -> u64 { self.block(b).dirty }
+    fn fill_to(mut self, b: u32, at: u64) { self.block(b).dirty = at }
+    fn hole_from(self, b: u32, from: u64) -> Holes {
+        let (taken, first) = (self.taken(), b as usize *% MARK_WORDS as usize)
+        let (starts, link) = (self.block_at(b), self.block(b).link as u64)
+        var (word, least) = (from / 64, u64.MAX << (from % 64))
+        while word < MARK_WORDS
+            decreases MARK_WORDS - word
+        {
+            let held = taken.read(first +% word as usize)
+            let bits = word_at(starts +% word *% 8) & ~held & least
+            if bits != 0 {
+                let at = (word * 64 + bits.trailing_zeros() as u64) % BLOCK_GRANULES
+                if at >= link { break }
+                return Holes { from: at, to: max(min(self.next_start(b, at), link), at + 1) }
+            }
+            word += 1
+            least = u64.MAX
+        }
+        Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
+    }
+    fn hole_for(mut self, units: u64, apart: u64) -> Holes? {
+        while self.holes <= MIXED_BLOCKS && self.holes < self.count {
+            let b = self.holes
+            if self.block(b).state == MIXED {
+                let hole = self.hole_from(b, self.filled(b))
+                if hole.from < BLOCK_GRANULES {
+                    if hole.from +% max(apart +% units, HOLE_LEAST) <= hole.to { return Some(hole) }
+                    if units > DIRECT_UNITS as u64 { return None }
+                    put_word(self.block_at(b) +% hole.from *% GRANULE, 0)
+                    self.fill_to(b, hole.to)
+                    continue
+                }
+                self.fill_to(b, self.block(b).link as u64)
+            }
+            self.holes = b +| 1
+        }
+        None
     }
     @noinline
     pub fn carve(mut self, class: usize, units: u64) -> u64
         requires class < CLASSES
         requires units >= 1 && units <= SMALL_UNITS as u64
     {
-        if self.cycle.phase > MARK { return 0 }
-        let held = self.mixed
+        let step = self.steps[class]
+        if self.cycle.phase > MARK || step >= ALONE_MOST { return 0 }
         let apart = if class == CLASS_SHAPE { 3 } else { 0 }
-        if held == 0 || self.block(held).sweep as u64 + apart + units > BLOCK_GRANULES {
-            if !self.open_mixed() { return 0 }
+        let hole = self.hole_for(units, apart)
+        if hole is None &&
+            (self.mixed == 0 ||
+                self.block(self.mixed).sweep as u64 + apart + units > BLOCK_GRANULES) &&
+            !self.open_mixed()
+        {
+            return 0
         }
-        let b = self.mixed
-        let from = (self.block(b).sweep as u64 + apart) & ~apart
-        if from + units > BLOCK_GRANULES { return 0 }
+        let b = if hole is Some(_) { self.holes } else { self.mixed }
+        let room = hole else { Holes { from: self.block(b).sweep as u64, to: BLOCK_GRANULES } }
+        let from = (room.from +% apart) & ~apart
+        if room.to > BLOCK_GRANULES || from >= room.to || units > room.to - from { return 0 }
         var cells = 1u64
         if units <= DIRECT_UNITS as u64 && self.stress == 0 {
-            let step = self.steps[class]
             if step < STEPS_MOST { self.steps[class] = step + 1 }
-            cells = min(carved_cells(step, units), (BLOCK_GRANULES - from) / units)
+            let most = (room.to - from) / units
+            cells = if hole is Some(_) { most } else { min(carved_cells(step, units), most) }
+        } else {
+            self.steps[class] = step + 1
         }
         let start = self.block_at(b)
         starts_put(start, from, units, cells)
         let end = from +% units *% cells
-        self.block(b).sweep = end as u16
+        if hole is Some(_) {
+            clear_run(start +% room.from *% GRANULE, start +% end *% GRANULE)
+            if end < room.to {
+                start_put(start, end)
+                put_word(start +% end *% GRANULE, 0)
+            }
+            self.fill_to(b, end)
+        } else {
+            self.block(b).sweep = end as u16
+        }
         self.young += (units *% cells *% GRANULE) as i64
         let at = start +% from *% GRANULE
         if cells > 1 {
@@ -558,6 +618,19 @@ impl Heap {
             self.bump[class] = Run { cur: at +% units *% GRANULE, end: start +% end *% GRANULE }
         }
         at
+    }
+    fn starts_join(self, b: u32) {
+        let (marks, first) = (self.tables.marks, b as usize *% MARK_WORDS as usize)
+        let starts = self.block_at(b)
+        var held = 0u64
+        for i in 0..MARK_WORDS {
+            let word = starts +% i *% 8
+            let marked = marks.read(first +% i as usize)
+            let owned = owned_by(marked, word_at(word), held)
+            put_word(word, marked | (owned << 1 | held) & ~owned)
+            held = owned >> 63
+        }
+        put_word(starts, word_at(starts) | 1 << MIXED_HEAD as u32)
     }
     @noinline
     pub fn mixed_start(self, off: u64) -> u64
@@ -577,20 +650,18 @@ impl Heap {
     {
         start_above(self.block_at(b), from, min(self.block(b).sweep as u64, BLOCK_GRANULES))
     }
-    fn mixed_bytes(self, b: u32, row: Row<u64>, but: Row<u64>?) -> i64 {
+    pub fn mixed_bytes(self, b: u32, row: Row<u64>, but: Row<u64>?) -> i64 {
         let first = b as usize * MARK_WORDS as usize
-        var sum = 0u64
+        let starts = self.block_at(b)
+        var (sum, held) = (0u64, 0u64)
         for i in 0..MARK_WORDS {
             var bits = row.read(first + i as usize)
             if but is Some(old) { bits &= ~old.read(first + i as usize) }
-            while bits != 0
-                decreases bits
-            {
-                let start = (i * 64 + bits.trailing_zeros() as u64) % BLOCK_GRANULES
-                bits &= bits - 1
-                sum +%= self.mixed_end(b, start) - start
-            }
+            let owned = owned_by(bits, word_at(starts +% i as u64 *% 8), held)
+            held = owned >> 63
+            sum +%= owned.count_ones() as u64
         }
+        if held != 0 { sum -%= BLOCK_GRANULES -% self.block(b).sweep as u64 }
         (sum *% GRANULE) as i64
     }
     @noinline
@@ -611,7 +682,10 @@ impl Heap {
             self.block(b).bytes = self.mixed_bytes(b, marks, None) as u64
             self.block(b).next = count
         }
+        self.starts_join(b)
         self.block(b).link = self.block(b).sweep as u32
+        self.fill_to(b, MIXED_HEAD)
+        self.holes = min(self.holes, b)
         self.swept.live += self.block(b).bytes as i64
         if self.stress != 0 { self.poison_mixed(b) }
     }
@@ -1037,6 +1111,13 @@ impl Heap {
 }
 
 @inline
+@inline
+fn owned_by(marked: u64, starts: u64, before: u64) -> u64 {
+    let rest = ~starts
+    let first = (marked << 1 | before) & rest
+    marked | (rest +% first ^ rest) & rest
+}
+
 fn carved_cells(step: u8, units: u64) -> u64
     requires units >= 1
     ensures result >= 1
@@ -1048,11 +1129,26 @@ fn starts_put(block: u64, from: u64, units: u64, cells: u64)
     requires units >= 1 && units <= BLOCK_GRANULES && cells <= BLOCK_GRANULES
     requires from <= BLOCK_GRANULES
 {
-    for i in 0..cells {
-        let start = from + i * units
-        let word = block +% start / 64 *% 8
-        put_word(word, word_at(word) | 1 << (start % 64))
+    let end = from + units * cells
+    if units > DIRECT_UNITS as u64 {
+        for i in 0..cells { start_put(block, from + i * units) }
+        return
     }
+    var at = from
+    while at < end
+        decreases end - at
+    {
+        let (word, left) = (block +% at / 64 *% 8, end - at / 64 * 64)
+        let bits =
+            EACH[units as usize] << (at % 64) & if left < 64 { (1 << left) - 1 } else { u64.MAX }
+        put_word(word, word_at(word) | bits)
+        at += max(units * bits.count_ones() as u64, 1)
+    }
+}
+
+fn start_put(block: u64, start: u64) {
+    let word = block +% start / 64 *% 8
+    put_word(word, word_at(word) | 1 << (start % 64))
 }
 
 pub fn start_below(block: u64, granule: u64) -> u64
@@ -1190,6 +1286,36 @@ fn capped(from: u64, to: u64, units: u64) -> u64
 
 @inline
 fn fresh_to(offset: u64) -> u8 { ((offset + FRESH_BYTES - 1) / FRESH_BYTES) as u8 }
+
+test "granules belong to the start below them"(words: [(u64, u64)]) {
+    var (owner, before) = (false, 0u64)
+    for (some, starts) in words {
+        let marked = some & starts
+        let owned = owned_by(marked, starts, before)
+        for i in 0..64u64 {
+            if starts >> i & 1 != 0 { owner = marked >> i & 1 != 0 }
+            expect (owned >> i & 1 != 0) == owner
+        }
+        before = owned >> 63
+    }
+}
+
+test "starts of a run are put a word at a time"(runs: [(u16, u8, u8)]) {
+    let Some(fast) = row_new<u64>(MARK_WORDS as usize) else { return }
+    var slow = [0u64; MARK_WORDS as usize]
+    for i in 0..slow.len { fast.write(i, 0) }
+    for (at, size, count) in runs {
+        let (from, units) = (at as u64 % BLOCK_GRANULES, 1 + size as u64 % 12)
+        let cells = min(count as u64, (BLOCK_GRANULES - from) / units)
+        starts_put(fast.at as u64, from, units, cells)
+        for i in 0..cells {
+            let start = from + i * units
+            slow[(start / 64) as usize] |= 1 << (start % 64)
+        }
+    }
+    for (i, word) in slow.iter().enumerate() { expect fast.read(i) == word }
+    row_free(fast)
+}
 
 test "a short hole lies between marked cells"(kept: [u8], from: u16) {
     let Some(marks) = row_new<u64>(MARK_WORDS as usize) else { return }
