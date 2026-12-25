@@ -20,7 +20,7 @@ pub struct Compiled {
     pub done: usize
     pub unit: Unit
     pub names: Names
-    pub rest: Resolver? = None
+    pub rest: Compiler? = None
     pub first: usize = 0
     pub last: usize = 0
 }
@@ -36,7 +36,7 @@ impl Compiled {
     }
 
     pub fn weight(self) -> usize {
-        if self.rest is Some(r) { r.tree.nodes.len * NODE_WEIGHT } else { 0 }
+        if self.rest is Some(c) { c.r.tree.nodes.len * NODE_WEIGHT } else { 0 }
     }
 
     @noinline
@@ -44,15 +44,20 @@ impl Compiled {
         needs Alloc
         fails Refused
     {
-        let Some(r) = replace(mut self.rest, None) else { fail Refused { pos: 0, message: [] } }
-        var c = Compiler { r: move r, unit: replace(mut self.unit, Unit {}) }
-        swap(mut c.r.tree.names, mut self.names)
-        c.r.floor = here() -| stack
-        c.one_more(FnId { at: f })
-        if c.refused is Some(e) { fail Refused { pos: e.pos, message: e.message.bytes().to_vec() } }
-        swap(mut c.r.tree.names, mut self.names)
-        self.unit = move c.unit
-        self.rest = Some(move c.r)
+        match mut self.rest {
+            Some(c) => {
+                swap(mut c.unit, mut self.unit)
+                swap(mut c.r.tree.names, mut self.names)
+                c.r.floor = here() -| stack
+                c.one_more(FnId { at: f })
+                swap(mut c.r.tree.names, mut self.names)
+                swap(mut c.unit, mut self.unit)
+                if c.refused is Some(e) {
+                    fail Refused { pos: e.pos, message: e.message.bytes().to_vec() }
+                }
+            }
+            None => {}
+        }
     }
 }
 
@@ -76,14 +81,16 @@ fn close(move c: Compiler) -> Compiled
         c.last
     }
     let names = replace(mut c.r.tree.names, Names.new([]))
+    let unit = replace(mut c.unit, Unit {})
+    if waits { c.begin_anew() }
     Compiled {
-        unit: move c.unit
+        unit: move unit
         names: move names
         from
         done
         first
         last
-        rest: if waits { Some(move c.r) } else { None }
+        rest: if waits { Some(move c) } else { None }
     }
 }
 
