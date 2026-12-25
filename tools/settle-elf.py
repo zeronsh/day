@@ -629,7 +629,8 @@ class Object:
             place, file, line, traps = start, 0, 0, []
             while True:
                 word = varint()
-                if word & 15 == 0: break
+                if word == 0: break
+                if word & 15 == 0: raise Odd("another end of the traps")
                 if word & 15 == 15:
                     file = word >> 4
                     continue
