@@ -3,7 +3,7 @@ use heap.units_like
 use create.copy_values
 use closing.closure_fill
 use exotic.{call_proxy, construct_proxy}
-use frame.{Pc, Regs, table_of}
+use frame.{Pc, Regs, Table, table_of}
 use generator.{handler_threw, unwind_async}
 use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use raw.{Spot, here}
@@ -14,6 +14,7 @@ use layout.{
     BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
     Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
 }
+use platform.on_arm
 use quick.QUICK
 use quick_function.op_call_bound
 use std.cpu.{likely, unlikely}
@@ -39,19 +40,25 @@ pub const CODE_ENTRY_CLASS: u64 = 0x4000_0000_0000_0000
 pub const FORETOLD_MOST: u64 = 0x10_0000_0000
 
 @inline
-pub fn entry_at(entry: u64) -> u64
-    ensures result == entry % 0x1_0000_0000 * 16
-{
-    entry % 0x1_0000_0000 * 16
+fn entered(d: Table<Handler>, pc: Pc, entry: u64) -> Pc {
+    if on_arm() { return Pc { at: d.at +% entry % 0x1_0000_0000 * 16 } }
+    Pc { at: Regs { at: d.at }.above(pc.half() as u64).at }.back(1)
+}
+
+@inline
+fn first_word(d: Table<Handler>, pc: Pc, to: Pc) -> Ins {
+    if on_arm() { return to.ins() }
+    Ins { bits: Regs { at: d.at }.pick(pc.half() as u64 -% 1).bits }
 }
 
 pub fn entry_word(offset: u64, nparams: u16) -> u64
-    requires offset % 16 == 0 && offset < 0x10_0000_0000
-    ensures result % 0x1_0000_0000 * 16 == offset && result / 0x1_0000_0000 == nparams as u64
-    ensures nparams < 16 implies result < FORETOLD_MOST
-    ensures result < CODE_ENTRY_CLASS
+    ensures nparams < 16 implies result < FORETOLD_MOST || result == CODE_ENTRY_CLASS
+    ensures result <= CODE_ENTRY_CLASS
 {
-    offset / 16 + nparams as u64 * 0x1_0000_0000
+    if offset % 16 != 0 || offset >= 0x10_0000_0000 { return CODE_ENTRY_CLASS }
+    let units = if on_arm() { offset / 16 } else { offset / 8 + 1 }
+    if units >= 0x1_0000_0000 { return CODE_ENTRY_CLASS }
+    units + nparams as u64 * 0x1_0000_0000
 }
 
 pub const NEXT_JOB: u8 = 254
@@ -132,7 +139,7 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     if MOVES { r.set(i.target(), r.get(pc.second(i))) }
     let pc = if MOVES { pc.on(1) } else { pc }
     let i = if MOVES { pc.site() } else { i }
-    let c = r.above(i.b() as u64)
+    let c = r.above(pc.second(i) as u64)
     let callee = c.get(0)
     if unlikely(callee.bits & m != 0) {
         if !THIS { c.set(4, UNDEFINED) }
@@ -156,8 +163,8 @@ pub fn op_call<const THIS: bool, const MOVES: bool>() {
     let k = code.k
     c.set(1, Value { bits: pc.at })
     c.set(2, Value { bits: r.at })
-    let to = Pc { at: d.at +% entry_at(entry) }
-    let n = to.ins()
+    let to = entered(d, pc, entry)
+    let n = first_word(d, pc, to)
     c.set(3, Value { bits: k.at })
     if !THIS { c.set(4, UNDEFINED) }
     let r = c.above(4)

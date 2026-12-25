@@ -435,9 +435,8 @@ fn block(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], s: Sizes)
 }
 
 fn entry_of(vm: Vm, c: Gc<Code>, ins: Pc) -> u64 {
-    let offset = ins.at -% vm.handlers.at
-    if offset % 16 != 0 || offset >= 0x10_0000_0000 { panic("code lies at no place for calls") }
-    entry_word(offset, c.nparams) + if c.flags & CLASS != 0 { CODE_ENTRY_CLASS } else { 0 }
+    if c.flags & CLASS != 0 { return CODE_ENTRY_CLASS }
+    entry_word(ins.at -% vm.handlers.at, c.nparams)
 }
 
 fn unloaded(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], k: usize)
