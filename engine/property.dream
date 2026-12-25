@@ -5,7 +5,7 @@ use layout.CLASS_CTOR
 use buffer.TRACKING
 use element.shift_of
 use layout.TypedArray
-use quick.{MAP_SIZE, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
+use quick.{MAP_SIZE, REGEXP_FLAG, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
@@ -19,9 +19,9 @@ use key.{Key, NONE}
 use layout.{
     ARGUMENTS, ARRAY, AUX, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
     FUNCTION, Function, GC_BLACK, GC_CELLS, Gc, IS_PROTO, Link, MAP, Mega, NATIVE_FUNCTION,
-    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH,
-    SHAPE_UNBUILT, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1, STR_ROPE, STR_SLICE,
-    SYMBOL, TYPED_ARRAY, Text, Thrown, PropEntry, PropTable
+    NON_EXTENSIBLE, NUMBER, OBJECT, Object, PROTO_CACHED, REGEXP, RegExp, SHAPE_DICTIONARY,
+    SHAPE_FIXED_LENGTH, SHAPE_UNBUILT, SLOW_ELEMENTS, STRING, STRING_OBJECT, STR_ATOM, STR_LATIN1,
+    STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown, PropEntry, PropTable
 }
 use object.{box_new, box_store}
 use quick_string.{char_at, is_narrow_at, narrow_unit}
@@ -731,13 +731,19 @@ pub fn op_get_prop_getter() {
 }
 
 @inline
-fn tells_count(v: Value, getter: Value) -> Value? {
+fn told_at_once(v: Value, getter: Value) -> Value? {
     let f: Gc<NativeFunction> = Gc.at(getter.bits)
     if !getter.is_cell() || f.cell().kind != NATIVE_FUNCTION { return None }
     if f.quick == MAP_SIZE as u16 || f.quick == SET_SIZE as u16 {
         let c: Gc<Collection> = Gc.at(v.bits)
         if c.cell().kind as u16 != MAP as u16 +% f.quick -% MAP_SIZE as u16 { return None }
         return Some(Value.int(c.size as i32))
+    }
+    let flag = f.quick -% REGEXP_FLAG as u16
+    if flag < 8 {
+        let re: Gc<RegExp> = Gc.at(v.bits)
+        if re.cell().kind != REGEXP { return None }
+        return Some(Value.bool(re.pattern.flags >> flag as u32 & 1 != 0))
     }
     if f.quick != TYPED_LENGTH as u16 && f.quick != TYPED_BYTES as u16 { return None }
     let view: Gc<TypedArray> = Gc.at(v.bits)
@@ -751,7 +757,7 @@ fn tells_count(v: Value, getter: Value) -> Value? {
 fn op_call_getter() {
     let v = r.get(pc.second(i))
     let getter = accessor_at(Gc.at(v.bits), pc.word(1)).getter
-    if tells_count(v, getter) is Some(n) {
+    if told_at_once(v, getter) is Some(n) {
         r.set(i.target(), n)
         let pc = pc.on(2)
         go! {}
@@ -2041,7 +2047,9 @@ test "what is remembered is found under its tag alone"(steps: [u16], group: u8) 
     let key = Key { bits: 0x10_0000_0000 }
     var crowd: Vec<u32> = []
     for shape in 0x1000..0x4000 {
-        if crowd.len < 7 && index_of(tag_of(shape, key)) / PLACES == group as usize { crowd.push(shape) }
+        if crowd.len < 7 && index_of(tag_of(shape, key)) / PLACES == group as usize {
+            crowd.push(shape)
+        }
     }
     expect crowd.len == 7
     var known: Vec<u64> = []
