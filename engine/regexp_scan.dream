@@ -730,7 +730,7 @@ fn skip_ranges<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
 }
 
 @noinline
-pub fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+pub fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words, leads: bool) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
@@ -748,7 +748,7 @@ pub fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words) -> usi
             if text.len - p < 2 { return text.len }
         }
         let unit = unit_at<2>(text, p)
-        if in_set(set, unit) == (WANT == 1) { return p }
+        if in_set(set, unit) == (WANT == 1) || leads && is_lead(unit) { return p }
         p += 2
     }
     text.len
@@ -799,7 +799,7 @@ pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Wor
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if W == 2 && is_vague(set) { return find_vague<WANT>(text, from, set) }
+    if W == 2 && is_vague(set) { return find_vague<WANT>(text, from, set, false) }
     find_set<W, WANT>(text, from, set)
 }
 
@@ -1149,6 +1149,6 @@ test "a wide window tells what its units tell alone"(
     if inside.any() { expect inside.last<2>(2 * LANES) == last * 2 }
     expect find_set<2, 1>(text[..32], 0, set) == first * 2
     expect find_set<2, 0>(text[..32], 0, set) == stop * 2
-    expect find_vague<1>(text[..32], 0, set) == first * 2
-    expect find_vague<0>(text[..32], 0, set) == stop * 2
+    expect find_vague<1>(text[..32], 0, set, false) == first * 2
+    expect find_vague<0>(text[..32], 0, set, false) == stop * 2
 }

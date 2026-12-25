@@ -2,11 +2,11 @@ use bounds.Bounds
 use raw.{items_at, place, put_new, room_at}
 use std.intrinsics.size_of
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, OPENS_BODY, MOST_CODE,
-    NOT_BOUNDARY, Op, ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND, PEEK_NOT,
-    POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY,
-    RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS, UNSET, apart, both, ins,
-    register
+    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, LEAD_STOPS, MARKS_BODY, OPENS_BODY,
+    MOST_CODE, NOT_BOUNDARY, Op, ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND,
+    PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE,
+    RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS, UNSET, apart,
+    both, ins, register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -389,19 +389,6 @@ fn lone_gap(edges: [u32]) -> u32 {
         }
     }
     NONE
-}
-
-fn lead_of(c: u32) -> u32 { 0xd800 + (c -| 0x1_0000) / 1024 }
-
-fn first_units(set: Set) -> Set
-    needs Alloc
-{
-    var leads = Set.new()
-    for pair in joined(set.view(), [0x1_0000, LIMIT], Both).view().chunks(2) {
-        if pair is [low, end] { leads.add(lead_of(low), lead_of(end - 1)) }
-    }
-    leads.unite(joined(set.view(), [0, 0x1_0000], Both).view())
-    leads
 }
 
 fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
@@ -2217,12 +2204,16 @@ impl Builder {
             let set = h.sets[0]
             var exact = Set.new()
             if self.wide && set.edge & WIDE_BIT != 0 {
-                exact = if self.starting(root, mut exact) { Set.new() } else { first_units(exact) }
+                if self.starting(root, mut exact) { exact = Set.new() }
             }
-            let lone = single_of(exact.view())
+            var units = joined(exact.view(), [0, 0x1_0000], Both)
+            let leads =
+                points != 0 && !joined(exact.view(), [0x1_0000, LIMIT], Both).view().is_empty()
+            if leads { units.unite([0xd800, 0xdc00]) }
+            let lone = single_of(units.view())
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
             let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT }) &&
-                (exact.view().len == 0 || exact.view() == [0, 0x1_0000])
+                (units.view().len == 0 || units.view() == [0, 0x1_0000])
             if full {
                 self.wide_op(Op.ScanAll, points, 0)
             } else if lone != NONE {
@@ -2242,8 +2233,12 @@ impl Builder {
                 let two = self.keep(words)
                 self.op_to(Op.ScanBoth, 0, two)
             } else {
-                let class = if exact.view().len > 0 {
+                let shares = leads && units.view().len > 20
+                let points = if shares { points | LEAD_STOPS } else { points }
+                let class = if shares {
                     self.class(exact)
+                } else if units.view().len > 0 {
+                    self.class(units)
                 } else if self.wide {
                     self.class(set.edges())
                 } else {

@@ -2,10 +2,10 @@ use frame.{Table, table_of}
 use raw.{load, place_of, store_lanes}
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, LAST, MISS,
-    Program, REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY,
-    OPENS_BODY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
-    REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, UNSET, Words, both, field_a, high_half,
-    low_half
+    Program, REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, LEAD_STOPS, MARKS_BODY,
+    NOT_BOUNDARY, OPENS_BODY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED,
+    REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, UNSET, Words, both,
+    field_a, high_half, low_half
 }
 use regexp_parse.STICKY
 use near.ahead
@@ -786,18 +786,22 @@ fn op_scan_near<const W: usize, const K: usize>() {
 
 @op
 fn op_scan_vague() {
-    let (text, set) = (h.text, pc.high(i))
-    if !is_full(s, top) && h.p < text.len && has_room(h, 2) {
-        let p = find_vague<1>(text, h.p, set)
+    if is_full(s, top) { to! { full } }
+    let (text, set, flags) = (h.text, pc.high(i), field_a(i) as u32)
+    var p = h.p
+    loop
+        invariant p <= text.len
+        decreases text.len - p
+    {
+        p = find_vague<1>(text, p, set, flags & LEAD_STOPS != 0)
         if text.len - p < low_half(pc.word(0)) { return MISS }
-        if field_a(i) as u32 & POINTS == 0 || !splits_pair(text, p) {
-            s.first().put(0, p as u64)
-            let top = top.push(p as u64, pc.on(1))
-            let (pc, h) = (pc.on(2), Here { text, p })
-            go! {}
-        }
+        if flags & POINTS == 0 || !splits_pair(text, p) { break }
+        p += 2
     }
-    to! { op_scan<2> }
+    s.first().put(0, p as u64)
+    let top = top.push(p as u64, pc.on(1))
+    let (pc, h) = (pc.on(2), Here { text, p })
+    go! {}
 }
 
 @op
@@ -1781,7 +1785,7 @@ fn find_start<const W: usize>(kind: usize, h: Here, from: usize, i: u64, pc: Wor
     ensures from <= result && result <= h.text.len
 {
     if kind == UNIT { return find_unit<W>(h.text, from, high_half(i) as u32) }
-    if kind == SET { return find<W, 1>(h.text, from, pc.high(i)) }
+    if kind == SET { return find_set<W, 1>(h.text, from, pc.high(i)) }
     if kind == SCAN_PAIR { return find_pair<W>(h.text, from, pc.high(i)) }
     if kind == SCAN_BOTH {
         return find_three(h.text, from, pc.high(i))
