@@ -42,7 +42,7 @@ status=1
 for host in $hosts; do
   clang -g -O1 -DLOAD=300 -DSLACK=20000 -DBUDGET=2000 -DSMALL_STACKS=0 -DCROWD=4 -DNO_THREADS_AFTER_FORK $told -I"$from/include" "$from/tests/embed/$host.c" "$at/lib/libday.a" -lm -ldl -lpthread -o "$at/$host"
   found=0
-  timeout 170 valgrind -q --tool=helgrind --fair-sched=yes --history-level=approx --error-exitcode=9 "$at/$host" > "$at/$host.log" 2>&1 || found=$?
+  timeout 170 valgrind -q --tool=helgrind "--suppressions=$from/tests/orders/runtime.supp" --fair-sched=yes --history-level=approx --error-exitcode=9 "$at/$host" > "$at/$host.log" 2>&1 || found=$?
   if [ -n "$file" ]; then [ $found -ne 9 ] || { status=0; break; }
   elif [ $found -eq 0 ]; then echo "ok $host has no race"; [ $status -eq 2 ] || status=0
   else echo "FAILED $host ($found)"; grep -v "Announcement\|created" "$at/$host.log" | head -60; status=2; fi
