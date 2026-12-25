@@ -124,12 +124,12 @@ pub fn mov<const HELD: usize>() {
 }
 
 @op
-pub fn load_k() {
+pub fn load_k<const COPY: usize>() {
     give! { k.pick(i.bits >> 32) }
 }
 
 @op
-pub fn load_int() {
+pub fn load_int<const COPY: usize>() {
     give! { Value { bits: t | (i.bits >> 32) } }
 }
 
@@ -295,7 +295,7 @@ fn mixed<const A: usize, const F: usize>() {
 
 @op
 pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
-    let a = if HELD == 1 {
+    let a = if HELD == 1 || F == RI && HELD % 2 == 1 {
         last
     } else if F == KR {
         k.get(pc.third(i))

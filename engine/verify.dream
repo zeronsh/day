@@ -8,7 +8,7 @@ use compile_func.{
     ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, ARGS_UNMAPPED, ARGS_UNMAPPED_CALLEE, KEPT_ROOM
 }
 use compiler.CHECK_UNBOUND_THIS
-use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in}
+use peephole.{NOBODY, Turns, fused_op, given_by, mark_in, mark_of, shift_in}
 use resolve.EnvKind
 use unit
 use unit.{
@@ -633,7 +633,7 @@ impl Verifier {
         let n = code.len
         self.lead(0)
         var at = 0usize
-        var (given, turn) = (NOBODY, 0u32)
+        var (given, turns) = (NOBODY, Turns {})
         while at < n && self.flaw == None
             decreases n - at
         {
@@ -652,9 +652,11 @@ impl Verifier {
             let simple = plain(op)
             if simple != op && fused_op(code, at, simple) != op { self.broken(FusedWrongly) }
             let n = if at + 1 < n { code[at + 1] } else { Ins { bits: 0 } }
-            if mark_in(i) != mark_of(i, simple, given, turn, n) { self.broken(MarkedWrongly) }
-            given = i.a() as u32
-            if simple == GetProp { turn = turn +% 1 }
+            if mark_in(i) != mark_of(i, simple, given, turns.of(simple), n) {
+                self.broken(MarkedWrongly)
+            }
+            given = given_by(i, simple)
+            turns.pass(simple)
             if op == CreateArgs && i.x() as u32 == ARGS_KEEP {
                 self.kept_to = self.parameters + KEPT_ROOM as usize
             }

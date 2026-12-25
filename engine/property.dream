@@ -29,7 +29,7 @@ use shape.{probe, ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
-use step.{callee_of, give, go, jump, op, slow, slow_set, sync, slow_past, slow_by}
+use step.{callee_of, give, given, go, jump, op, slow, slow_set, sync, slow_past, slow_by}
 use string.{NO_INDEX, text_of_int}
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
@@ -887,7 +887,7 @@ pub fn op_set_prop_inline() {
         let i = Ins { bits: v.bits }
         jump! { op_barrier }
     }
-    go! {}
+    given! { v }
 }
 
 @op
@@ -904,7 +904,7 @@ pub fn op_set_prop_ool() {
         let i = Ins { bits: v.bits }
         jump! { op_barrier }
     }
-    go! {}
+    given! { v }
 }
 
 @op
@@ -920,7 +920,7 @@ pub fn op_set_prop_add() {
     Gc<u64>.at(v.bits).write(head & ~0xffff_ffff | one >> 32)
     Slot { at: base +% two as u32 as i32 as i64 as u64 }.set(r.get(pc.second(i)))
     let pc = pc.on(2)
-    go! {}
+    given! { v }
 }
 
 @op
@@ -1365,7 +1365,7 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 @op
 pub fn get_elem<const HELD: usize>() {
     let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
-    let x = if HELD == 2 { last } else { r.get(pc.third(i)) }
+    let x = if HELD >= 2 { last } else { r.get(pc.third(i)) }
     if v.bits & m != 0 { jump! { op_get_elem_primitive } }
     let o: Gc<Object> = Gc.at(v.bits)
     if !is_quick_array(o) { jump! { op_get_elem_other } }
@@ -1746,7 +1746,7 @@ pub fn op_set_elem<const FIXED: bool>() {
     if unlikely(elements.pick(n) == EMPTY) { jump! { op_set_elem_append } }
     elements.put(n, r.get(pc.third(i)))
     if unlikely(head & (GC_BLACK as u32) << 16 != 0) { jump! { op_barrier_element } }
-    go! {}
+    given! { v }
 }
 
 @op

@@ -11,8 +11,8 @@ comptime fn traits_of(op: Op) -> u8 {
     match op {
         Mul => IS_MARKED | HOLDS_FLOATS
         Mov | Inc | Add | Sub | AddL | AddR | SubL | SubR | MulL | MulR | GetElem | AddI | SubI |
-            BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength =>
-                IS_MARKED
+            BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength |
+            LoadInt | LoadK => IS_MARKED
         ScaleK | Div | KSub | KDiv | AddK | SubK | MulK | DivK => HOLDS_FLOATS
         _ => 0
     }
@@ -298,15 +298,61 @@ pub fn trusts_either(op: Op) -> bool {
 
 pub fn trusts_first(op: Op) -> bool {
     match op {
-        AddI | SubI | BitAndI | ShrI | ShlI | GetLength => true
+        BitAndI | ShrI | ShlI | GetLength => true
+        _ => false
+    }
+}
+
+fn runs_two(op: Op) -> bool {
+    match op {
+        Add | BitAndI => true
         _ => false
     }
 }
 
 pub fn takes_turns(op: Op) -> bool {
     match op {
-        Mov | GetProp => true
+        Mov | GetProp | AddI | SubI => true
         _ => false
+    }
+}
+
+pub fn reads_elements(op: Op) -> bool {
+    match op {
+        GetElem => true
+        _ => false
+    }
+}
+
+pub struct Turns { counts: [u32; 9] = [0; 9] }
+
+@inline
+fn turn_of(op: Op) -> usize
+    ensures result < 9
+{
+    match op {
+        GetProp => 1
+        AddI => 2
+        SubI => 3
+        GetElem => 4
+        LoadInt => 5
+        LoadK => 6
+        Mul => 7
+        Sub => 8
+        _ => 0
+    }
+}
+
+@inline
+pub fn given_by(i: Ins, op: Op) -> u32 { if op == SetUp { NOBODY } else { i.a() as u32 } }
+
+impl Turns {
+    @inline
+    pub fn of(self, op: Op) -> u32 { self.counts[turn_of(op)] }
+    @inline
+    pub fn pass(mut self, op: Op) {
+        let at = turn_of(op)
+        self.counts[at] = self.counts[at] +% 1
     }
 }
 
@@ -320,6 +366,16 @@ fn in_turn(i: Ins, given: u32, turn: u32) -> u64
 }
 
 @inline
+fn element_mark(i: Ins, given: u32, turn: u32) -> u64
+    ensures result < 4
+    ensures result == FROM_LEFT implies i.b() as u32 == given
+    ensures result == FROM_RIGHT || result == PAIRED implies i.c() as u32 == given
+{
+    if i.b() as u32 == given { return FROM_LEFT }
+    if i.c() as u32 == given { FROM_RIGHT + (turn % 2) as u64 } else { 0 }
+}
+
+@inline
 pub fn mark_in(i: Ins) -> u64
     ensures result == i.bits / 0x100 % 4
 {
@@ -327,7 +383,9 @@ pub fn mark_in(i: Ins) -> u64
 }
 
 @inline
-pub fn is_paired(i: Ins, op: Op, n: Ins) -> bool {
+pub fn is_paired(i: Ins, op: Op, n: Ins) -> bool
+    ensures reads_elements(op) implies !result
+{
     match op {
         Add => n.op_byte() == Op.BitOrI as u8 && n.b() == i.a()
         BitAndI => n.op_byte() == Op.GetElem as u8 && n.c() == i.a() && n.b() != i.a()
@@ -340,15 +398,20 @@ pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32, n: Ins) -> u64
     ensures result < 4
     ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_either(op) && result == FROM_RIGHT implies i.c() as u32 == given
-    ensures result == PAIRED && !takes_turns(op) && (trusts_either(op) || trusts_first(op)) implies
-        is_paired(i, op, n)
+    ensures result == PAIRED && runs_two(op) implies is_paired(i, op, n)
+    ensures result == PAIRED && trusts_first(op) implies runs_two(op)
+    ensures reads_elements(op) implies result == element_mark(i, given, turn)
     ensures trusts_first(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_first(op) implies result != FROM_RIGHT
     ensures takes_turns(op) && result % 2 == FROM_LEFT implies i.b() as u32 == given
 {
     if is_paired(i, op, n) { return PAIRED }
     match op {
-        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
+        Sub | Mul => {
+            let held = element_mark(i, given, 0)
+            if held == 0 && turn % 2 == 1 { PAIRED } else { held }
+        }
+        Add | AddL | AddR | SubL | SubR | MulL | MulR => {
             if i.b() as u32 == given {
                 FROM_LEFT
             } else if i.c() as u32 == given {
@@ -357,8 +420,10 @@ pub fn mark_of(i: Ins, op: Op, given: u32, turn: u32, n: Ins) -> u64
                 0
             }
         }
-        AddI | SubI | BitAndI | ShrI | ShlI => if i.b() as u32 == given { FROM_LEFT } else { 0 }
-        GetProp => in_turn(i, given, turn)
+        GetElem => element_mark(i, given, turn)
+        BitAndI | ShrI | ShlI => if i.b() as u32 == given { FROM_LEFT } else { 0 }
+        GetProp | AddI | SubI => in_turn(i, given, turn)
+        LoadInt | LoadK => (turn % 4) as u64
         Mov => in_turn(i, given, i.a() as u32)
         GetUp | GetUpVal | GetBox => (i.b() % 4) as u64
         GetGlobal => (i.a() % 4) as u64
@@ -383,7 +448,7 @@ fn marked(i: Ins, mark: u64) -> Ins
 pub fn fuse_pairs(mut code: [Ins]) -> u32
     ensures forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
 {
-    var (given, turn, own) = (NOBODY, 0u32, 0u32)
+    var (given, turns, own) = (NOBODY, Turns {}, 0u32)
     var at = 0usize
     while at < code.len
         invariant forall j in 0..code.len: code[j].bits / 0x400 == old(code)[j].bits / 0x400
@@ -391,7 +456,7 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
     {
         let was = op_at(code, at)
         if TRAITS[was as usize] & IS_MARKED == 0 {
-            given = code[at].a() as u32
+            given = given_by(code[at], was)
             if was == SetProp && given == 0 { own = own +% 1 }
             at += 1 + SHAPES[was as usize].words as usize
             continue
@@ -399,9 +464,9 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
         let op = if was == Mov || was == Mul || was == Inc { fused_op(code, at, was) } else { was }
         let i = code[at]
         let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
-        code[at] = renamed(marked(i, mark_of(i, was, given, turn, n)), op)
-        given = i.a() as u32
-        if was == GetProp { turn = turn +% 1 }
+        code[at] = renamed(marked(i, mark_of(i, was, given, turns.of(was), n)), op)
+        given = given_by(i, was)
+        turns.pass(was)
         at += 1 + SHAPES[op as usize].words as usize
     }
     own

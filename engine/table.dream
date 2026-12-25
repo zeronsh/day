@@ -79,8 +79,8 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.CallEval as usize] = Handler { run: op_call_eval }
     t[Op.Nop as usize] = Handler { run: op_nop }
     t[Op.Mov as usize] = Handler { run: mov<0> }
-    t[Op.LoadK as usize] = Handler { run: load_k }
-    t[Op.LoadInt as usize] = Handler { run: load_int }
+    t[Op.LoadK as usize] = Handler { run: load_k<0> }
+    t[Op.LoadInt as usize] = Handler { run: load_int<0> }
     t[Op.LoadPrim as usize] = Handler { run: op_load_prim }
     t[Op.ThisSloppy as usize] = Handler { run: op_this_sloppy }
     t[Op.LoadCallee as usize] = Handler { run: op_load_callee }
@@ -338,14 +338,23 @@ comptime fn given<const HELD: usize>(mut t: [Handler; HANDLERS]) {
 }
 
 comptime fn given_first(mut t: [Handler; HANDLERS]) {
-    t[256 + Op.AddI as usize] = Handler { run: arith<ADD, RI, 1> }
-    t[256 + Op.SubI as usize] = Handler { run: arith<SUB, RI, 1> }
     t[256 + Op.BitAndI as usize] = Handler { run: arith<AND, RI, 1> }
     t[256 + Op.ShrI as usize] = Handler { run: arith<SHR, RI, 1> }
     t[256 + Op.ShlI as usize] = Handler { run: arith<SHL, RI, 1> }
     t[256 + Op.GetPropInline as usize] = Handler { run: get_prop_inline<1> }
     t[256 + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<1> }
     t[256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<1> }
+}
+
+comptime fn number_copies<const C: usize>(mut t: [Handler; HANDLERS]) {
+    t[C * 256 + Op.LoadInt as usize] = Handler { run: load_int<C> }
+    t[C * 256 + Op.LoadK as usize] = Handler { run: load_k<C> }
+    t[C * 256 + Op.AddI as usize] = Handler { run: arith<ADD, RI, C> }
+    t[C * 256 + Op.SubI as usize] = Handler { run: arith<SUB, RI, C> }
+    if C != 3 { return }
+    t[C * 256 + Op.Mul as usize] = Handler { run: arith<MUL, RR, C> }
+    t[C * 256 + Op.Sub as usize] = Handler { run: arith<SUB, RR, C> }
+    t[C * 256 + Op.GetElem as usize] = Handler { run: get_elem<C> }
 }
 
 comptime fn paired(mut t: [Handler; HANDLERS]) {
@@ -374,6 +383,9 @@ comptime fn spread() -> [Handler; HANDLERS] {
     given<1>(mut t)
     given<2>(mut t)
     given_first(mut t)
+    number_copies<1>(mut t)
+    number_copies<2>(mut t)
+    number_copies<3>(mut t)
     paired(mut t)
     copies<1>(mut t)
     copies<2>(mut t)
@@ -387,7 +399,7 @@ pub const TABLE: [Handler; HANDLERS] = spread()
 
 fn copies_only(op: Op) -> bool {
     match op {
-        GetUp | GetUpVal | GetBox | GetGlobalBox => true
+        GetUp | GetUpVal | GetBox | GetGlobalBox | LoadInt | LoadK => true
         _ => false
     }
 }
@@ -404,7 +416,9 @@ fn runs_two(op: Op, mark: usize) -> bool {
 }
 
 fn reads_last(op: Op, mark: usize) -> bool {
-    trusts_either(op) && mark < 3 || trusts_first(op) && mark == 1 || takes_turns(written_as(op))
+    trusts_either(op) && (mark < 3 || op == GetElem || op == Mul || op == Sub) ||
+        trusts_first(op) && mark == 1 ||
+        takes_turns(written_as(op))
 }
 
 test "a marked row differs from the plain one only where the mark is proven" {
@@ -417,7 +431,9 @@ test "a marked row differs from the plain one only where the mark is proven" {
             let at = byte + mark * 256
             if table.word(at as u64) == plain { continue }
             let Some(op) = OPS.at(byte) else { panic("{byte} is no instruction") }
-            if !copies_only(op) && !reads_last(op, mark) && !runs_two(op, mark) { panic("{op:?} under {mark}") }
+            if !copies_only(op) && !reads_last(op, mark) && !runs_two(op, mark) {
+                panic("{op:?} under {mark}")
+            }
         }
         if OPS.at(byte) is Some(op) && plain == missing && op != Tier { panic("{op:?} is missing") }
     }
