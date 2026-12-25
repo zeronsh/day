@@ -105,7 +105,11 @@ fn laid(mut vm: Vm, o: Gc<Object>, len: u32, between: Gc<Text>, most: usize) -> 
             }
             at = at +% gap as u64
         }
-        let v = if o.kind() == ARRAY { o.element_get(i) } else { typed_value(o.to(), i as i64) }
+        let v = if o.kind() == TYPED_ARRAY {
+            typed_value(o.to(), i as i64)
+        } else {
+            o.element_get(i)
+        }
         if v.is_int() {
             at = at +% i32_write(mut room_at<u8>(at, INT_ROOM), v.to_int()) as u64
         } else if v.is_double() {
