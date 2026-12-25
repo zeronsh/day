@@ -3,8 +3,8 @@ use std.cpu.unlikely
 use bytecode.Ins
 use layout.{Gc, Object}
 use raw.{
-    atom_store_nth, items_at, load, load_beside, load_lanes, load_nth, nth_place, place, store,
-    store_beside, store_lanes, store_nth
+    atom_store_nth, items_at, load, load_beside, load_lanes, load_nth, load_nth_apart, nth_place,
+    place, store, store_beside, store_lanes, store_nth
 }
 use std.intrinsics.size_of
 use value.Value
@@ -20,6 +20,10 @@ impl Regs {
     pub fn set(self, n: u16, v: Value) {
         store_nth<Value>(self.at, n as u64, v)
     }
+    @inline
+    pub fn sealed(self, n: u16) -> f64 { load_nth_apart<f64>(self.at, n as u64) }
+    @inline
+    pub fn seal(self, n: u16, f: f64) { store_nth<f64>(self.at, n as u64, f) }
     @inline
     pub fn above(self, n: u64) -> Regs {
         Regs { at: nth_place<Value>(self.at, n) }

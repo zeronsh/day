@@ -1,3 +1,4 @@
+use platform.on_arm
 use bytecode.Ins
 use calls.op_unwind
 use frame.{Pc, Regs, Table}
@@ -103,6 +104,40 @@ pub macro give(input: Tokens) -> Code {
     quote {
         let $last: Value = $input
         $(Code.ident("r")).set($(Code.ident("i")).target(), $last)
+        $done
+    }
+}
+
+@inline
+fn both_lanes(f: f64) -> Simd<u64, 2> { Simd<f64, 2>.splat(f).view_as() }
+
+@inline
+fn first_lane(x: Simd<u64, 2>) -> f64 {
+    let lanes: Simd<f64, 2> = x.view_as()
+    lanes.lane(0)
+}
+
+@inline
+pub fn sealed(f: f64, t: u64) -> f64 { first_lane(both_lanes(f) - Simd.splat(t)) }
+
+@inline
+pub fn unsealed(f: f64, t: u64) -> f64 { first_lane(both_lanes(f) + Simd.splat(t)) }
+
+pub macro give_double(input: Tokens) -> Code {
+    let (r, i, t) = (Code.ident("r"), Code.ident("i"), Code.ident("t"))
+    let (last, acc) = (Code.ident("last"), Code.ident("acc"))
+    let done = tail(quote { next_given })
+    quote {
+        let $acc: f64 = $input
+        let $last: Value = if on_arm() {
+            let shut = sealed($acc, $t)
+            $r.seal($i.target(), shut)
+            Value { bits: shut.to_bits() }
+        } else {
+            let shut = Value { bits: $acc.to_bits() -% $t }
+            $r.set($i.target(), shut)
+            shut
+        }
         $done
     }
 }

@@ -12,7 +12,7 @@ use slow.{
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use platform.on_arm
-use step.{give, given, go, jump, op}
+use step.{give, give_double, given, go, jump, op, unsealed}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -290,7 +290,7 @@ fn mixed<const A: usize, const F: usize>() {
     }
     if !both_numbers(a, b, t) { jump! { op_arith_slow<A, F> } }
     let acc = real<A>(as_number(a, t), as_number(b, t))
-    give! { from_double(acc, t) }
+    give_double! { acc }
 }
 
 @op
@@ -333,16 +333,34 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
         if F == RI {
             if a.bits & t == 0 { jump! { op_arith_slow<A, F> } }
             let f = if likely(acc.to_bits() == a.bits +% t) { acc } else { as_number(a, t) }
-            let acc = real<A>(f, y as f64)
-            give! { from_double(acc, t) }
+            give_double! { real<A>(f, y as f64) }
         }
         if A == DIV && ints {
             let acc = low(a) as f64 / y as f64
             give! { narrowed(acc, t) }
         }
         if both_doubles(a, b, t) {
-            let acc = real<A>(as_double(a, t), as_double(b, t))
-            give! { from_double(acc, t) }
+            let (f, g) = if on_arm() {
+                (
+                    unsealed(
+                        if F == KR { k.sealed(pc.third(i)) } else { r.sealed(pc.second(i)) },
+                        t
+                    ),
+                    unsealed(
+                        if F == RK {
+                            k.sealed(pc.third(i))
+                        } else if F == KR {
+                            r.sealed(pc.second(i))
+                        } else {
+                            r.sealed(pc.third(i))
+                        },
+                        t
+                    )
+                )
+            } else {
+                (as_double(a, t), as_double(b, t))
+            }
+            give_double! { real<A>(f, g) }
         }
         jump! { mixed<A, F> }
     }
@@ -370,15 +388,13 @@ pub fn op_scale() {
             if x & ((1i32 << shift) -% 1) == 0 {
                 give! { boxed(t, x >> shift) }
             }
-            let acc = x as f64 * factor
-            give! { from_double(acc, t) }
+            give_double! { x as f64 * factor }
         }
         let acc = x as f64 * factor
         give! { narrowed(acc, t) }
     }
     if unlikely(a.bits & t == 0) { jump! { op_arith_slow<MUL, RK> } }
-    let acc = as_double(a, t) * factor
-    give! { from_double(acc, t) }
+    give_double! { as_double(a, t) * factor }
 }
 
 @op
@@ -409,9 +425,12 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize
     }
     if likely(acc.to_bits() == kept.bits +% t) {
         if F == RR && unlikely(other.bits & t == 0) { jump! { op_arith_slow<A, F> } }
-        let g = as_number(other, t)
-        let acc = if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) }
-        give! { from_double(acc, t) }
+        let g = if on_arm() && F == RR && other.bits < t {
+            unsealed(r.sealed(if RIGHT { pc.second(i) } else { pc.third(i) }), t)
+        } else {
+            as_number(other, t)
+        }
+        give_double! { if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) } }
     }
     jump! { arith<A, F, 0> }
 }
@@ -456,7 +475,7 @@ pub fn unary<const U: usize>() {
         give! { boxed(t, ~f64_to_int32(f)) }
     }
     let acc = if U == NEG { -f } else if U == INC { f + 1.0 } else { f - 1.0 }
-    give! { from_double(acc, t) }
+    give_double! { acc }
 }
 
 @op
