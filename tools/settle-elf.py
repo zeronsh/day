@@ -736,7 +736,7 @@ def settle(obj, fixed):
     code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
     first, names, trap_rows = obj.trap_table()
     traps = {at: ("trap",) + what for _, rows in trap_rows for at, what in rows}
-    head, functions, rare = obj.starts[0][0], [], rare_names()
+    head, functions, reached, rare = obj.starts[0][0], [], set(), rare_names()
     doors = {obj.in_text(s, add) for i, (_, rows) in obj.relocations.items() if i != obj.text for _, _, s, add in rows} - {None} - obj.starts.keys()
     for start in obj.order[1:]:
         end, at, items = start + obj.starts[start][0], start, []
@@ -746,13 +746,17 @@ def settle(obj, fixed):
             items.append(item)
         if items[-1].kind not in ENDS: raise Odd(f"{obj.starts[start][1]} does not end")
         f = Function(start, items)
-        f.held = frozenset(a for a in doors if start < a < end)
-        f.landings |= f.held
         f.rare = plain_name(obj.starts[start][1]) in rare or obj.starts[start][1].partition(".")[0] in rare
-        if not f.held <= f.known: raise Odd(f"an address inside an instruction of {obj.starts[start][1]}")
         for item in items:
-            if item.aim is not None and item.aim not in obj.starts and (item.kind == CALL or item.aim not in f.known): raise Odd(f"{obj.starts[start][1]} reaches into a function")
+            if item.aim is None or item.aim in obj.starts or item.kind != CALL and item.aim in f.known: continue
+            if item.kind not in (BRANCH, JUMP) or item.aim < head: raise Odd(f"{obj.starts[start][1]} reaches into a function")
+            reached.add(item.aim)
         functions.append(f)
+    doors |= reached
+    for f in functions:
+        f.held = frozenset(a for a in doors if f.start < a < f.start + obj.starts[f.start][0])
+        f.landings |= f.held
+        if not f.held <= f.known: raise Odd(f"an address inside an instruction of {obj.starts[f.start][1]}")
     ends = {at + n for f in functions for i in f.items if i.tie and i.kind != TRAP for at, n in ((i.old, i.tie[0]),)}
     if any(at >= head and at not in ends for at in ties): raise Odd("a relocation of no field")
     if traps.keys() - {i.old for f in functions for i in f.items if i.kind == TRAP}: raise Odd("a trap of no instruction")
@@ -760,7 +764,7 @@ def settle(obj, fixed):
         for f in functions:
             for item in f.items:
                 register = leads_to(item.text)
-                if register is None or item.kind not in (PLAIN, PLACE): continue
+                if register is None or item.kind not in (PLAIN, PLACE) or item.tie[1:2] == (PLT32,): continue
                 item.text = (b"\x41" if register > 7 else b"") + bytes((0xB8 | register & 7,)) + bytes(4)
                 field = len(item.text) - 4
                 item.tie = (field, ABS32, item.tie[2], item.tie[3] + 4) if item.kind == PLAIN else (field, ABS32)

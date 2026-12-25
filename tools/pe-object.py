@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import collections, importlib.util, os, struct, sys
+import bisect, collections, importlib.util, os, struct, sys
 
 USAGE = """usage: tools/pe-object.py open PROGRAM OBJECT [IMPORTS] [--library]
        tools/pe-object.py close OBJECT COFF
@@ -16,7 +16,7 @@ spec.loader.exec_module(settle)
 Odd, ABS64, ABS32, PC32, PLT32 = settle.Odd, settle.ABS64, settle.ABS32, settle.PC32, settle.PLT32
 
 FIRST_IMPORTS = "VirtualAlloc", "VirtualQuery", "AddVectoredExceptionHandler", "SetThreadStackGuarantee", "GetStdHandle", "WriteFile", "TerminateProcess"
-PARAMETERS, NEEDS, OWN, ENTRY = 32, 384, "day_own.dll", ".called"
+PARAMETERS, OWN, ENTRY = 32, "day_own.dll", ".called"
 REGISTERS = "rax", "rcx", "rdx", "rbx", None, "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
 PAUSES = {4: "0f1f4000", 5: "0f1f440000", 6: "660f1f440000", 7: "0f1f8000000000", 8: "0f1f840000000000"}
 WRITES, USED, RUNS = 1, 2, 4
@@ -82,7 +82,7 @@ class Program:
     def home(self, address):
         for name in (".text", ".rdata", ".data", ".bss"):
             start, size = self.sections[name]
-            if start <= address < start + max(size, 1): return name, address - start
+            if start <= address < start + max(size, 1) or name == ".bss" and address == start + size: return name, address - start
         raise Odd(f"the address {address:#x} of nothing")
 
 
@@ -152,7 +152,8 @@ def take_apart(program, is_library):
     at = code.rfind(b"fatal: exception 0x\0", 0, head)
     if at < 0: raise Odd("the start of the program")
     parameters = (at + 27) // 8 * 8
-    if parameters + PARAMETERS + NEEDS > head or code[parameters + PARAMETERS + NEEDS:head].strip(b"\xcc") and code[parameters + PARAMETERS + NEEDS:head].strip(b"\0"): raise Odd("the start of the program")
+    told = code.find(b"\0\xff\0", parameters + PARAMETERS, head) + 3
+    if told < 3 or code[told:head].strip(b"\0").strip(b"\xcc"): raise Odd("the start of the program")
     _, _, entry, traps, names, imports, words = struct.unpack_from("<Q6i", code, parameters)
     known = [name for name, _ in (program.slots.get(text + imports + 8 * i, (None, None))[::-1] for i in range(len(FIRST_IMPORTS)))]
     if tuple(known) != FIRST_IMPORTS or entry not in sizes: raise Odd("what the start of the program is told")
@@ -197,14 +198,20 @@ def take_apart(program, is_library):
                 aim = stop + settle.number(code, field, stop - field if goes else 4)
                 if goes or 0 <= aim < len(code):
                     if aim in starts: reaches[start].add(aim)
-                    elif not start <= aim < end: raise Odd("a jump into another function")
+                    elif not start <= aim < end:
+                        if kind == settle.CALL or not goes or aim < head: raise Odd("a jump into another function")
+                        reaches[start].add(order[bisect.bisect_right(order, aim) - 1])
                     aims.add(aim)
                 else:
                     name, add = target(text + aim)
                     if name.startswith("__imp_") and program.slots[text + aim][0] == OWN:
-                        if code[at:stop - 4] != b"\xff\x15": raise Odd("a use of an own function")
-                        code[at:stop] = b"\xe8\0\0\0\0\x90"
-                        rows.append((at + 1, PLT32, name[6:], -4))
+                        if code[at:stop - 4] == b"\xff\x15":
+                            code[at:stop] = b"\xe8\0\0\0\0\x90"
+                            rows.append((at + 1, PLT32, name[6:], -4))
+                        elif stop - at == 7 and code[at] & 0xFB == 0x48 and code[at + 1] == 0x8B:
+                            code[at + 1], code[field:stop] = 0x8D, bytes(4)
+                            rows.append((field, PC32, name[6:], -4))
+                        else: raise Odd("a use of an own function")
                     else:
                         rows.append((field, PC32, name, add - (stop - field)))
                         code[field:field + 4] = bytes(4)
