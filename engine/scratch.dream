@@ -265,13 +265,15 @@ impl Scratch {
             pages_unmap(room.at + usual, room.bytes - usual)
             self.rooms[i].bytes = usual
         }
+        var spent = false
         if room.at != 0 && room.at == self.ground {
+            spent = Ground.is_spent(room.at)
             Mark.of(room).narrow()
             self.ground = 0
         }
         let bytes = min(room.bytes, usual)
         if !wide || bytes <= KEPT { return }
-        if self.gives_back() || used > MODEST && self.closed <= OFTEN {
+        if spent || self.gives_back() || used > MODEST && self.closed <= OFTEN {
             pages_give_back(room.at + KEPT, bytes - KEPT)
         }
     }

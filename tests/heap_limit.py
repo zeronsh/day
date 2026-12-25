@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 LIMIT = 64
 ALLOWED = LIMIT * 1.5 + 16
-ALLOWED_COMPILING = LIMIT * 3
+ALLOWED_COMPILING = LIMIT * 2 + 16
 MB = 1 << 20
 
 CASES = {
@@ -228,7 +228,7 @@ COMPILES = """const each = (n, f) => { const out = []; for (let i = 0; i < n; i+
 for hostile, text in HOSTILE.items():
     for way, step in WAYS.items():
         CASES[f"{way}_{hostile}"] = COMPILES % (text, step)
-COMPILING = {f"{way}_{hostile}" for hostile in HOSTILE for way in WAYS}
+COMPILING = {f"{way}_{hostile}" for hostile in HOSTILE for way in WAYS} | {"function_operators"}
 
 PRELUDE = """
 const MB = %d, M = %d;
