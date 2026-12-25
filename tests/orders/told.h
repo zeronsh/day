@@ -21,6 +21,13 @@ __attribute__((weak)) void own_after(uint64_t at, uint32_t order) {
 	told_after((void *)at, orders[order]);
 }
 
+extern char **environ;
+__attribute__((unused)) static void told_block_of_the_runtime(const void *block) {
+	size_t words = 262;
+	for (char **one = environ; one && *one; one++) words++;
+	VALGRIND_HG_DISABLE_CHECKING(block, words * 8);
+}
+
 #define TOLD(at, given, taken, act) __extension__({ \
 	__auto_type told_at = (at); \
 	told_before(told_at, sizeof *told_at, given); \

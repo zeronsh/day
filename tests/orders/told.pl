@@ -24,3 +24,4 @@ changed("stop.dream", sub {
 	s/, atomic_load, atomic_store\}/}/;
 	$_ .= "\nfn atomic_load<T: Int + Copy>(at: ptr<T>) -> T { atom_load<T>(at.address() as u64) }\nfn atomic_store<T: Int + Copy>(at: ptr<T>, x: T) { atom_store<T>(at.address() as u64, x) }\n";
 });
+changed("older.c", sub { s/(int own_called_at_thread_end\([^\n]*\{\n)/$1\ttold_block_of_the_runtime(block);\n/ });
