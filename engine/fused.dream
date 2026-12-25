@@ -8,7 +8,7 @@ use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
 use value.Value
 
-const MISSES: u8 = 32
+const MISSES: u64 = 32
 
 @op
 pub fn inc_jump<const C: usize, const F: usize>() {
@@ -95,11 +95,11 @@ pub fn op_mul_add() {
 fn op_unfuse() {
     let times = i.op_byte() == Op.MulAdd as u8
     let plain = if times { Op.Mul as u64 } else { Op.Inc as u64 }
-    let missed = pc.extra(i) +% 1
+    let missed = i.bits / 0x400 % 0x40 + 1
     pc.back(1).put(0, if missed < MISSES {
-        i.bits & ~0xff00 | missed as u64 << 8
+        i.bits & ~0xfc00 | missed << 10
     } else {
-        i.bits & ~0xffff | plain
+        i.bits & ~0xfcff | plain
     })
     let i = Ins { bits: i.bits & ~0xffff | plain }
     if times { jump! { arith<MUL, RR, 0> } }
