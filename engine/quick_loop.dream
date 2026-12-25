@@ -340,10 +340,11 @@ fn begun(mut vm: Vm, i: Ins, pc: Pc, r: Regs, top: Regs, how: usize, typed: bool
 {
     let f = r.above(i.b() as u64 + 4)
     let (argc, this) = (i.c(), if i.c() > 1 { f.get(2) } else { UNDEFINED })
+    if argc == 0 { return false }
     let Some(o) = f.get(0).object() else { return false }
     let Some(callee) = f.get(1).of_kind<Object>(FUNCTION) else { return false }
     let len = length_for(o, typed)
-    if argc == 0 || len <= 0 || len > LONGEST || callee.has(CLASS_CTOR) { return false }
+    if len <= 0 || len > LONGEST || callee.has(CLASS_CTOR) { return false }
     let s = top.above(HEAD)
     let frame = s.above(FRAME as u64)
     if stack_low(vm, frame) { return false }
