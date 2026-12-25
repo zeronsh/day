@@ -13,7 +13,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/program" "$work/library" "$work/engine" "$work/outside"
 cp -R "$root"/engine/[!.]* "$work/engine"
-perl -pi -e "s/const IS_SEEN: bool = true/const IS_SEEN: bool = false/" "$work/engine/step.dream"
+perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
 flags="/nologo /machine:x64 /nodefaultlib /highentropyva:no /dynamicbase /nxcompat /opt:noref /Brepro"
 
 compiled() { "$dream" build $3 -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }

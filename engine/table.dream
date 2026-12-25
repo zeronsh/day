@@ -47,7 +47,7 @@ use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul
 use frame.{Table, table_of}
 use peephole.{TURNS, takes_turns, trusts_either, trusts_first}
 use raw.{atom_put_nth, place}
-use step.{HANDLERS, Handler, IS_SEEN, NOTES, REALS_AT, Run, op, sync, jump}
+use step.{HANDLERS, Handler, KEEPS_ROW, NOTES, REALS_AT, Run, op, sync, jump}
 use throw.{op_throw_error, type_error}
 
 @op
@@ -492,7 +492,7 @@ const PLACES: [u16; APART] = places()
 @noinline
 pub fn spread_to(to: Table<Handler>) {
     let (shared, own) = (table_of(REALS), table_of(OWN))
-    if IS_SEEN { atom_put_nth<u64>(to.at, REALS_AT, shared.at) }
+    if KEEPS_ROW { atom_put_nth<u64>(to.at, REALS_AT, shared.at) }
     for i in 0..HANDLERS as u64 { atom_put_nth<u64>(to.at, i, shared.word(i)) }
     for i in 0..APART { atom_put_nth<u64>(to.at, PLACES[i] as u64, own.word(i as u64)) }
 }

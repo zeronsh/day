@@ -39,7 +39,7 @@ cp -R "$root"/engine/[!.]* "$work/engine"
 cd "$work/engine"
 [ "$kind" != lib-stress ] || perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream
 ! grep -q "pub stress: u32 = 0$" heap.dream || perl -pi -e "s/const STRESSES: bool = true/const STRESSES: bool = false/" heap.dream
-perl -pi -e "s/const IS_SEEN: bool = true/const IS_SEEN: bool = false/" step.dream
+case $target in x86_64-*) perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" step.dream ;; esac
 case $target in aarch64-*) perl -pi -e "s/const TURNS: bool = false/const TURNS: bool = true/" peephole.dream ;; esac
 c older.c "$work/older.o"
 case $kind in
