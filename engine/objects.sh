@@ -34,7 +34,11 @@ settled() {
   esac
 }
 
-cd "$root/engine"
+mkdir "$work/engine"
+cp -R "$root"/engine/[!.]* "$work/engine"
+cd "$work/engine"
+[ "$kind" != lib-stress ] || perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream
+! grep -q "pub stress: u32 = 0$" heap.dream || perl -pi -e "s/const STRESSES: bool = true/const STRESSES: bool = false/" heap.dream
 c older.c "$work/older.o"
 case $kind in
   day)
@@ -45,10 +49,6 @@ case $kind in
     cp "$work/dream.o" "$out/day.o"
     cp "$work/older.o" "$out" ;;
   lib|lib-stress)
-    mkdir "$work/engine"
-    cp -R ./[!.]* "$work/engine"
-    cd "$work/engine"
-    [ "$kind" = lib ] || perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream
     c outside.c "$work/own.o"
     case $target in *-macos) stub=libday_own.dylib ;; *) stub=libday_own.so ;; esac
     shared -O2 -fPIC outside.c older.c -o "$work/$stub"

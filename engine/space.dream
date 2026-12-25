@@ -90,22 +90,19 @@ pub struct List<T> {
     invariant len <= row.len
 }
 
-@inline
-fn twice(mapped: usize) -> usize { if mapped == 0 { FIRST_BYTES } else { mapped +| mapped } }
-
 @cold
 @noinline
-fn moved(from: usize, used: usize, mapped: usize) -> usize {
-    let bytes = twice(mapped)
-    if mapped > 1 << 40 || bytes <= used { return 0 }
+fn moved(from: usize, used: usize, mapped: usize) -> (usize, usize) {
+    let bytes = max(mapped +| mapped, FIRST_BYTES)
+    if mapped > 1 << 40 || bytes <= used { return (0, 0) }
     let at = pages_map(bytes)
-    if at == 0 { return 0 }
+    if at == 0 { return (0, 0) }
     move_bytes(at as u64, from as u64, used)
     if mapped != 0 { outgrown(from, mapped) }
     if LATE != 0 && mapped == 0 {
         for i in 0..used as u64 / 8 { put_word(from as u64 + i * 8, POISON) }
     }
-    at
+    (at, bytes)
 }
 
 impl<T: Copy> List<T> {
@@ -179,6 +176,12 @@ impl<T: Copy> List<T> {
         self.len = 0
         self.row = Row.over(8, 0)
     }
+    @noinline
+    pub fn back_to(mut self, address: usize, room: usize) {
+        self.free()
+        self.len = 0
+        self.row = Row.over(address, room)
+    }
     pub fn drop_first(mut self, count: usize) {
         let gone = min(count, self.len)
         for i in gone..self.len { self.row.put(i - gone, self.row.get(i)) }
@@ -187,19 +190,20 @@ impl<T: Copy> List<T> {
     @inline
     pub fn items(self) -> [T] { items_at<T>(self.row.at as u64, self.len) }
     @cold
+    @noinline
     fn grow(mut self) -> bool
         ensures self.len == old(self.len)
     {
         if self.fixed { return false }
         let used = self.len *% size_of<T>()
-        let at = moved(self.row.at, used, self.mapped)
-        if at == 0 { return false }
-        self.mapped = twice(self.mapped)
-        let room = self.mapped / size_of<T>()
-        if room < self.len { return false }
+        let (at, bytes) = moved(self.row.at, used, self.mapped)
+        let room = bytes / size_of<T>()
+        if bytes == 0 || room < self.len { return false }
+        self.mapped = bytes
         self.row = Row<T>.over(at, room)
         true
     }
+    @noinline
     pub fn free(mut self)
         ensures self.len == old(self.len) && self.row.len == old(self.row).len
     {

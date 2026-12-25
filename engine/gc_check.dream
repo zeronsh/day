@@ -660,6 +660,23 @@ test "idle time ends the work and gives pages back"(seed: u64) {
     close(mut vm)
 }
 
+test "cells stay as they are when tables move or go back at rest"(seed: u64, sizes: [u8]) {
+    var (vm, m) = open(seed)
+    for size in sizes[..min(sizes.len(), 6)] {
+        grow(mut vm, mut m, 400)
+        let bytes = (size as usize % 5 + 1) * 0x90_0000 >> size as usize % 12
+        let _ = buffer_new(mut vm, bytes, BYTES, false) else { return }
+        for i in 0..size / 64 { if i % 2 == 0 { collect(mut vm) } else { collect_young(mut vm) } }
+        trim(mut vm)
+        grow(mut vm, mut m, 300)
+        let _ = check(m)
+    }
+    grow(mut vm, mut m, 1500)
+    collect(mut vm)
+    let _ = check(m)
+    close(mut vm)
+}
+
 test "what caches learn goes to the own ones, whatever was read before" {
     var (vm, _) = open(1)
     let blank = vm.stack + 0x10_0000

@@ -1,9 +1,9 @@
-use atom.{CHARS, COUNTED_BYTES, NUMBERS, SMALL}
+use atom.{CHARS, COUNTED_BYTES, NUMBERS, SMALL, YOUNG_BYTES, YOUNG_FIRST}
 use cache.{caches_drop_dead, instances_drop_dead}
 use embed.embed_mark
 use function.FunctionShapes
-use heap.Heap
-use jobs.jobs_mark
+use heap.{Heap, NEAR_BYTES}
+use jobs.{jobs_mark, jobs_rest}
 use json_node.Nodes
 use json_plan.Writers
 use known.Known
@@ -11,7 +11,7 @@ use protos.Protos
 use later.{later_age, later_drop}
 use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
-use platform.{memory_clear, page_size, pages_clear, pages_give_back, stack_wipe}
+use platform.{pages_empty, page_size, pages_give_back, stack_wipe}
 use seen_code.SeenCode
 use sizes.Words
 use space.{bytes_of, place_of, put_word, word_at}
@@ -19,7 +19,7 @@ use halting.stop_throw
 use throw.range_error
 use value.UNDEFINED
 use regexp_room.shared_trim
-use vm.{CACHE_BYTES, STACK_BYTES, Vm}
+use vm.{CACHE_BYTES, DROPPED_BYTES, STACK_BYTES, Vm}
 
 const CHUNK: u64 = 4096
 
@@ -107,14 +107,15 @@ pub fn roots_forget(mut vm: Vm) {
 }
 
 pub fn roots_trim(mut vm: Vm) {
-    if vm.atoms.young.len == 0 { vm.atoms.young.empty() }
-    let page = page_size()
-    span_clear(vm.top as usize, vm.stack as usize + STACK_BYTES, page)
-    let marked = vm.heap.stack.row
-    if vm.heap.stack.len == 0 { span_clear(marked.at, marked.at + marked.len * 8, page) }
-    if vm.cached && !pages_clear(vm.megas as usize, CACHE_BYTES) {
-        memory_clear(vm.megas as usize, CACHE_BYTES)
-    }
+    let caches = vm.megas as usize
+    let young = vm.near + NEAR_BYTES
+    if vm.atoms.young.len == 0 { vm.atoms.young.back_to(young, YOUNG_FIRST) }
+    vm.heap.rest(vm.near, young + YOUNG_BYTES, caches + CACHE_BYTES)
+    jobs_rest(mut vm, 1)
+    let used = if vm.top == vm.stack { vm.instances.at } else { vm.top }
+    span_clear(used as usize, caches, page_size())
+    pages_empty(caches, DROPPED_BYTES)
+    vm.atoms.counted = false
     vm.cached = false
     vm.caches_blank()
     vm.regexps.room.trim()

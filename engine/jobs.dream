@@ -108,8 +108,8 @@ impl Jobs {
         if unlikely(self.marked != 0) { self.marked -= 1 }
         Some(job)
     }
-    fn rest(mut self) -> usize {
-        if self.count != 0 || self.ring.len < KEPT { return 0 }
+    fn rest(mut self, least: usize) -> usize {
+        if self.count != 0 || self.ring.len < least { return 0 }
         let bytes = self.ring.len * JOB_BYTES
         row_free(self.ring)
         self.ring = Row.over(8, 0)
@@ -172,8 +172,9 @@ fn job_grow(mut vm: Vm, job: Job) -> bool {
 @inline
 pub fn job_take(mut vm: Vm) -> Job? { vm.jobs.take() }
 
-pub fn jobs_rest(mut vm: Vm) {
-    let bytes = vm.jobs.rest()
+@noinline
+pub fn jobs_rest(mut vm: Vm, least: usize = KEPT) {
+    let bytes = vm.jobs.rest(least)
     external(mut vm, -(bytes as i64))
 }
 

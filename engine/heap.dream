@@ -23,6 +23,7 @@ pub const MIXED: u8 = 2
 pub const LARGE: u8 = 3
 pub const TAIL: u8 = 4
 
+const STRESSES: bool = true
 pub const IDLE: u8 = 0
 pub const MARK: u8 = 1
 pub const PURGE: u8 = 2
@@ -34,6 +35,8 @@ pub const RESERVE_STEP: usize = 0x10_0000
 const LOWEST: u64 = 0x1_0000_0000
 const TABLES_PER_BLOCK: usize = 544
 const NEAR_BLOCKS: usize = 32
+const MID_BLOCKS: usize = 1024
+pub const MID_BYTES: usize = MID_BLOCKS * TABLES_PER_BLOCK
 const COMMIT_BLOCKS: u32 = 4
 const CAREFUL_BLOCKS: u32 = 64
 const FIRST_BLOCKS: u32 = 4096
@@ -59,12 +62,12 @@ const EACH: [u64; DIRECT_UNITS + 1] = [
 ]
 
 const BLOCKS_BYTES: usize = NEAR_BLOCKS * 32
-const REMEMBERED: usize = 256
+const REMEMBERED: usize = 128
 const LISTS_BYTES: usize = 4096
 pub const STACK_ROOM: usize = 1024
-pub const NEAR_BYTES: usize = BLOCKS_BYTES + REMEMBERED * 8
+pub const NEAR_BYTES: usize = BLOCKS_BYTES + LISTS_BYTES + REMEMBERED * 8
 pub const MARKS_BYTES: usize = NEAR_BLOCKS * 256
-pub const LATE_BYTES: usize = MARKS_BYTES + LISTS_BYTES + STACK_ROOM * 8
+pub const LATE_BYTES: usize = MARKS_BYTES + STACK_ROOM * 8
 
 pub const NURSERY_MIN: i64 = 0x7_0000
 pub const NURSERY_CALM: i64 = 0x2_0000
@@ -164,7 +167,7 @@ pub struct Heap {
     pub stressed: u32 = 0
     pub slice_most: i64 = 0
     pub taken_last: bool = false
-    pub last_used: u32 = NEAR_BLOCKS as u32
+    pub last_used: u32 = 0
     pub wanted: bool = false
     pub starved: bool = false
     pub refusing: bool = false
@@ -179,6 +182,8 @@ pub struct Heap {
     pub stats: Stats = Stats {}
     pub passing: Passing = Passing {}
 }
+
+fn up_to(at: usize) -> usize { (at +| 0x3fff) / 0x4000 * 0x4000 }
 
 impl Tables {
     fn over(at: usize, marks: usize, last: usize, blocks: usize) -> Tables
@@ -273,7 +278,7 @@ pub fn heap_over(space: Space, near: usize, marks: usize, late: usize) -> Heap {
     let (reserve, placed) = (space.reserve, space.placed)
     let most = (reserve / BLOCK as usize) as u32
     let limit = min(LIMIT_USUAL, (reserve / 4 * 3) as i64)
-    let lists = late + MARKS_BYTES
+    let lists = near + BLOCKS_BYTES
     Heap {
         limit,
         limit_at: limit,
@@ -292,14 +297,14 @@ pub fn heap_over(space: Space, near: usize, marks: usize, late: usize) -> Heap {
         placed,
         front: space.front,
         spans: List.over(lists, 128),
-        remembered: List.over(near + BLOCKS_BYTES, REMEMBERED),
+        remembered: List.over(lists + LISTS_BYTES, REMEMBERED),
         carded: List.over(lists + 1024, 64),
         finals: List.over(lists + 1536, 64),
         weak: List.over(lists + 2560, 64),
         codes: List.over(lists + 3072, 64),
         kept: List.over(lists + 3584, 32),
         ready: List.over(lists + 3840, 32),
-        stack: List.over(lists + LISTS_BYTES, STACK_ROOM),
+        stack: List.over(late + MARKS_BYTES, STACK_ROOM),
         stack_base: 0,
         stack_from: 0,
         reserved: reserve + far_bytes(reserve)
@@ -348,6 +353,8 @@ fn clear_run(from: u64, to: u64) {
 }
 
 impl Heap {
+    @inline
+    pub fn is_stressed(self) -> bool { STRESSES && self.stress != 0 }
     pub fn free(mut self) {
         self.spans.free()
         self.remembered.free()
@@ -361,7 +368,7 @@ impl Heap {
         let base = self.base as usize
         let front = self.front
         if !self.placed { return pages_unmap(base - front, front + self.reserved) }
-        if self.tables.held > NEAR_BLOCKS {
+        if self.tables.held > MID_BLOCKS {
             let far = base + self.most as usize * BLOCK as usize
             pages_unmap(far, self.tables.held * TABLES_PER_BLOCK)
         }
@@ -440,7 +447,7 @@ impl Heap {
     pub fn refill_quick(mut self, class: usize) -> bool
         requires class < CLASSES
     {
-        if self.young >= self.young_limit || self.stress != 0 { return false }
+        if self.young >= self.young_limit || self.is_stressed() { return false }
         let marks = self.taken().at as u64
         loop {
             let b = self.avail[class]
@@ -477,7 +484,7 @@ impl Heap {
             if found.end > found.cur {
                 let units = self.block(b).units as u64
                 var end = found.end
-                if self.stress != 0 {
+                if self.is_stressed() {
                     self.block(b).sweep -= ((end -% found.cur) / GRANULE -% units) as u16
                     end = found.cur + units * GRANULE
                 }
@@ -623,7 +630,7 @@ impl Heap {
         if room.to > BLOCK_GRANULES || from >= room.to || units > room.to - from { return 0 }
         var cells = 1u64
         self.steps[class] = min(step, ALONE_MOST) + 1
-        if units <= DIRECT_UNITS as u64 && self.stress == 0 {
+        if units <= DIRECT_UNITS as u64 && !self.is_stressed() {
             let most = (room.to - from) / units
             cells = if hole is Some(_) {
                 most
@@ -723,7 +730,7 @@ impl Heap {
         self.block(b).link = self.block(b).sweep as u32
         self.fill_to(b, MIXED_HEAD)
         self.swept.live += self.block(b).bytes as i64
-        if self.stress != 0 || LATE != 0 { self.poison_mixed(b) }
+        if self.is_stressed() || LATE != 0 { self.poison_mixed(b) }
     }
     @cold
     fn graves_check(self, b: u32) {
@@ -855,6 +862,10 @@ impl Heap {
         let most = self.most as usize
         let near = self.tables.held
         if most > 0x10_0000 || most < near { return false }
+        let mid = self.base as usize - MID_BYTES
+        if to as usize <= MID_BLOCKS && most >= MID_BLOCKS {
+            return pages_commit(mid, MID_BYTES) && self.tables_move(mid, MID_BLOCKS, MID_BLOCKS)
+        }
         let at = self.base as usize + most * BLOCK as usize
         if on_windows() {
             let held = min(most, max(to as usize, near) * 2)
@@ -862,20 +873,37 @@ impl Heap {
                 pages_commit(at + most * 32, held * 256) &&
                 pages_commit(at + most * 288, held * 256)
             if !is_ready { return false }
-            if near != NEAR_BLOCKS {
+            if near > MID_BLOCKS {
                 self.tables = self.tables.longer(held)
-            } else {
-                let far = Tables.over(at, most * 32, most * 288, held)
-                self.tables.copy_to(far, near)
-                self.tables = far
+                return to as usize <= held
             }
-            return to as usize <= held
+            return self.tables_move(at, most, held)
         }
-        if !self.claim(at, most * TABLES_PER_BLOCK) { return false }
-        let far = Tables.over(at, most * 32, most * 288, most)
-        self.tables.copy_to(far, near)
-        self.tables = far
+        self.claim(at, most * TABLES_PER_BLOCK) && self.tables_move(at, most, most)
+    }
+    fn tables_move(mut self, at: usize, most: usize, held: usize) -> bool {
+        let old = self.tables
+        if most > 0x10_0000 || held > most || old.held > held { return false }
+        self.tables = Tables.over(at, most * 32, most * 288, held)
+        old.copy_to(self.tables, old.held)
+        if old.held == MID_BLOCKS { pages_clear(old.blocks.at, MID_BYTES) }
         true
+    }
+    @cold
+    pub fn rest(mut self, near: usize, marks: usize, late: usize) {
+        if self.remembered.len == 0 {
+            self.remembered.back_to(near + BLOCKS_BYTES + LISTS_BYTES, REMEMBERED)
+        }
+        if self.stack.len == 0 { self.stack.back_to(late + MARKS_BYTES, STACK_ROOM) }
+        let t = self.tables
+        if t.marks.at == late {
+            t.marks.copy_to(t.last, min(self.count as usize * 32, t.marks.len))
+            self.tables = Tables { marks: t.last, last: t.marks, blocks: t.blocks, held: t.held }
+        } else if t.held != NEAR_BLOCKS {
+            pages_clear(marks, up_to(marks + MARKS_BYTES) - marks)
+            if !pages_clear(t.last.at, up_to(self.count as usize * 256)) { return }
+        }
+        self.last_used = 0
     }
     @noinline
     pub fn take_large(mut self, size: usize, zeroed: bool) -> u64 {
@@ -1078,7 +1106,7 @@ impl Heap {
         let first = b as usize * MARK_WORDS as usize
         let starts = self.block_at(b)
         let end = self.block(b).sweep as u64 * GRANULE
-        var (at, free, held, bits) = (0u64, 0u64, 0u64, 0u64)
+        var (held, bits) = (0u64, 0u64)
         for i in 0..MARK_WORDS {
             let owned = owned_by(
                 self.tables.marks.read(first + i as usize),
@@ -1089,16 +1117,11 @@ impl Heap {
             bits |= owned
             let to = (i + 1) * WORD_BYTES
             if to % page != 0 { continue }
-            if bits == 0 && at != 0 && at < end {
-                free += to - at
-            } else if free != 0 {
-                pages_clear((starts +% (at -% free)) as usize, free as usize)
-                free = 0
+            if bits == 0 && to > page && to - page < end {
+                pages_clear((starts +% (to - page)) as usize, page as usize)
             }
-            at = to
             bits = 0
         }
-        if free != 0 { pages_clear((starts +% (at -% free)) as usize, free as usize) }
     }
     @cold
     pub fn poison(mut self, b: u32) {

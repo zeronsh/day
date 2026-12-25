@@ -39,8 +39,8 @@ use stop.Stop
 use table.TABLE
 use generator.Delegation
 use heap.{
-    Heap, LATE_BYTES, MARKS_BYTES, NEAR_BYTES, RESERVE, RESERVE_LEAST, RESERVE_STEP, Space,
-    heap_over, runs_check, space_new
+    Heap, LATE_BYTES, MARKS_BYTES, MID_BYTES, NEAR_BYTES, RESERVE, RESERVE_LEAST, RESERVE_STEP,
+    Space, heap_over, runs_check, space_new
 }
 use jobs.Jobs
 use json_node.Nodes
@@ -63,9 +63,11 @@ const HANDLER_BYTES: usize = (HANDLERS + NOTES) * 8
 pub const STACK_BYTES: usize = STACK_SLOTS as usize * 8
 const STACK_FIRST: usize = 0x4000
 pub const CACHE_BYTES: usize = MEGA_BYTES * 2
-const INSTANCES_BYTES: usize = 0x400
+
+pub const DROPPED_BYTES: usize =
+    (CACHE_BYTES + LATE_BYTES + COUNTED_BYTES + LOW_BITS - 1) / LOW_BITS * LOW_BITS
+
 const LINE: usize = 0x40
-const PAGE: usize = 0x1000
 const LOW_BITS: usize = 0x4000
 const BEHIND_FIELDS: usize = 0x440
 
@@ -141,6 +143,7 @@ pub struct Vm {
     pub functions: FunctionShapes = FunctionShapes {}
     pub above: Above = Above {}
     pub held: usize
+    pub near: usize
 }
 
 pub fn vm_new() -> Vm? {
@@ -153,15 +156,15 @@ struct Places {
     atoms: usize
     roots: usize
     handlers: usize
-    near: usize
     held: usize
+    near: usize
     young: usize
     marks: usize
-    counted: usize
     instances: usize
     stack: usize
     caches: usize
     late: usize
+    counted: usize
     spare: usize
     end: usize
 }
@@ -186,43 +189,42 @@ fn places(more: usize) -> Places
     requires more <= MORE_MOST
     ensures result.atoms + SLOTS_BYTES <= result.roots &&
         result.roots + ROOTS_BYTES <= result.handlers
-    ensures result.handlers + HANDLER_BYTES <= result.near &&
-        result.near + NEAR_BYTES <= result.held
-    ensures result.held + more <= result.young && result.young + YOUNG_BYTES <= result.marks
-    ensures result.marks + MARKS_BYTES <= result.counted &&
-        result.counted + COUNTED_BYTES <= result.instances
-    ensures result.instances + INSTANCES_BYTES <= result.stack
+    ensures result.handlers + HANDLER_BYTES <= result.held && result.held + more <= result.near
+    ensures result.near + NEAR_BYTES == result.young && result.young + YOUNG_BYTES == result.marks
+    ensures result.marks + MARKS_BYTES <= result.instances
+    ensures result.instances + BEHIND_FIELDS == result.stack
     ensures result.stack + STACK_BYTES <= result.caches
-    ensures result.caches + CACHE_BYTES <= result.late && result.late + LATE_BYTES <= result.spare
-    ensures result.spare + SPARE_BYTES <= result.end && result.end % BLOCK as usize == 0
+    ensures result.caches + CACHE_BYTES <= result.late && result.late + LATE_BYTES <= result.counted
+    ensures result.caches + DROPPED_BYTES <= result.spare
+    ensures result.spare + SPARE_BYTES + MID_BYTES <= result.end && result.end % BLOCK as usize == 0
 {
     let atoms = atoms_at()
     let roots = atoms + SLOTS_BYTES
     let handlers = roots + ROOTS_BYTES
-    let near = rounded(handlers + HANDLER_BYTES, LINE)
-    let held = near + NEAR_BYTES
-    let young = rounded(held + more, LINE)
+    let held = handlers + HANDLER_BYTES
+    let near = rounded(held + more, LINE)
+    let young = near + NEAR_BYTES
     let marks = young + YOUNG_BYTES
-    let counted = marks + MARKS_BYTES
-    let instances = counted + COUNTED_BYTES
-    let stack = rounded(instances + INSTANCES_BYTES, LOW_BITS) + BEHIND_FIELDS
-    let caches = stack + STACK_BYTES
-    let late = rounded(caches + CACHE_BYTES, PAGE)
-    let spare = rounded(late + LATE_BYTES, PAGE)
-    let end = rounded(spare + SPARE_BYTES, BLOCK as usize)
+    let instances = rounded(marks + MARKS_BYTES, LOW_BITS)
+    let stack = instances + BEHIND_FIELDS
+    let caches = rounded(stack + STACK_BYTES, LOW_BITS)
+    let late = caches + CACHE_BYTES
+    let counted = late + LATE_BYTES
+    let spare = rounded(counted + COUNTED_BYTES, LOW_BITS)
+    let end = rounded(spare + SPARE_BYTES + MID_BYTES, BLOCK as usize)
     Places {
         atoms,
         roots,
         handlers,
-        near,
         held,
+        near,
         young,
         marks,
-        counted,
         instances,
         stack,
         caches,
         late,
+        counted,
         spare,
         end
     }
@@ -287,6 +289,7 @@ impl Vm {
         self.atoms = Atoms.over(home + p.atoms, home + p.counted, home + p.young)
         self.shapes = Shapes.over(home + p.roots)
         self.held = home + p.held
+        self.near = home + p.near
         self.nothing = nothing() as u64
         self.work = no_work
         self.proto_epoch = 1
@@ -352,7 +355,8 @@ fn differences(mut found: [u64]) {
         instances: Instances { at: 0 },
         scratch: scratch_over(home + p.spare, home, addresses()),
         handlers: table_of(TABLE),
-        held: 0
+        held: 0,
+        near: 0
     }
     told.fields_open(home, p)
     let (a, b) = (place_of(made), place_of(told))

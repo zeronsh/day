@@ -149,7 +149,13 @@ pub fn memory_clear(at: usize, bytes: usize) { clear_bytes(at as u64, bytes) }
 
 @noinline
 pub fn memory_renew(at: usize, bytes: usize) {
-    if bytes < CLEAR_BY_PAGES || !pages_clear(at, bytes) { memory_clear(at, bytes) }
+    if bytes < CLEAR_BY_PAGES { return memory_clear(at, bytes) }
+    pages_empty(at, bytes)
+}
+
+@noinline
+pub fn pages_empty(at: usize, bytes: usize) {
+    if !pages_clear(at, bytes) { memory_clear(at, bytes) }
 }
 
 @inline

@@ -162,7 +162,7 @@ fn finals_few(h: Heap) -> bool { finals_weight(h) <= h.total() / FINALS_FEW }
 
 pub fn poll(mut vm: Vm, pending: i64) -> bool {
     var forced = false
-    if vm.heap.stress != 0 {
+    if vm.heap.is_stressed() {
         vm.heap.stressed += 1
         forced = vm.heap.stressed >= vm.heap.stress
         if forced && vm.heap.disabled == 0 { vm.heap.stressed = 0 }
@@ -463,7 +463,7 @@ fn sweep_blocks(mut h: Heap, most: u32) {
                 if (if LATE != 0 { ahead } else { count < cells - cells / 8 }) {
                     h.offer(b, info.class as usize)
                 }
-                if h.stress != 0 && LATE == 0 { h.poison(b) }
+                if h.is_stressed() && LATE == 0 { h.poison(b) }
             }
         } else if info.state == MIXED {
             h.sweep_mixed(b)
@@ -630,7 +630,7 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
     let whole = class_units(class)
     if vm.heap.bump_run(class, whole, 0) is Some(cell) { return cell.bits }
-    let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
+    let calm = vm.heap.young < vm.heap.young_limit && !vm.heap.is_stressed()
     if vm.heap.avail[class] == 0 && calm {
         let at = vm.heap.carve(class, units as u64)
         if at != 0 { return at }
@@ -648,7 +648,7 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
         return at
     }
     if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
-    let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
+    let calm = vm.heap.young < vm.heap.young_limit && !vm.heap.is_stressed()
     if !calm && !poll(mut vm, 0) { fail ran_out(mut vm) }
     var tried = false
     loop {
