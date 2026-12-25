@@ -222,6 +222,10 @@ static const step sequences[][6] = {
 		{"const get = new A().get(); let SOON = 1; get() + A.read()", "2"},
 		{"SOON = 5; get() + A.read()", "10"},
 	},
+	{
+		{"function outer(x) { function small() { const twice = LIMIT * 2; const half = twice / 2; return half + twice - twice; } function tiny(y) { let sum = 0; for (const each of [y, LIMIT]) sum += each * LIMIT; return sum + small(); } return [small(), tiny(x), small() + tiny(1)].join(); } String(1); const LIMIT = 5; outer(3)", "5,45,40"},
+		{"outer(4)", "5,50,40"},
+	},
 };
 
 static bool told(day_vm *vm, day_value v, const char *expected) {
@@ -232,12 +236,12 @@ static bool told(day_vm *vm, day_value v, const char *expected) {
 }
 
 static void one_after_another(void) {
-	static char source[8192];
+	static char source[200000];
 	for (size_t i = 0; i < sizeof sequences / sizeof *sequences; i++) {
-		for (unsigned way = 0; way < 4; way++) {
+		for (unsigned way = 0; way < 6; way++) {
 			day_vm *vm = day_new();
 			for (const step *s = sequences[i]; s < sequences[i] + 6 && s->source; s++) {
-				snprintf(source, sizeof source, "%s\n//%*s", s->source, way & 1 ? 5000 : 1, "");
+				snprintf(source, sizeof source, "%*s%s\n//%*s", way & 4 ? 150000 : 0, "", s->source, way & 1 ? 5000 : 1, "");
 				if (way & 2) {
 					image saved = compile("step.js", source, false, 0);
 					CHECK(told(vm, run(vm, saved, 0), s->expected));

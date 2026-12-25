@@ -1339,8 +1339,9 @@ impl Resolver {
     @noinline
     fn may_wait(self, f: FnId) -> bool {
         let made = self.fn_at(f)
-        if made.apart || self.only_late && !made.late { return false }
         let func = self.func_of(f)
+        if func.known != 0 { return true }
+        if made.apart || self.only_late && !made.late { return false }
         let size = func.end - func.pos
         if self.mostly_called && !made.late {
             if size < WORTH_WAITING || made.waiting as u64 * LAZY_NEST > size as u64 {
