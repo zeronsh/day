@@ -706,6 +706,26 @@ test "what caches learn goes to the own ones, whatever was read before" {
     close(mut vm)
 }
 
+test "runs are closed by memory of the host once and again when one was opened" {
+    var vm = vm_new() else { panic("no memory") }
+    vm.heap.young_limit = vm.heap.young + 0x10_0000
+    let _ = made(try alloc(mut vm, 32, INTERNAL))
+    external(mut vm, 1)
+    expect vm.heap.young_used() < vm.heap.young
+    vm.heap.young_limit = 0
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    vm.heap.young_limit = i64.MAX
+    let _ = made(try alloc(mut vm, 32, INTERNAL))
+    expect vm.heap.young_used() < vm.heap.young
+    vm.heap.young_limit = 0
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    vm.close()
+}
+
 test "what dies during a collection goes in idle time"(seed: u64) {
     var (vm, m) = open(seed)
     grow(mut vm, mut m, 3000)

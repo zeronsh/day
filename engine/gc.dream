@@ -634,7 +634,7 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
     let whole = class_units(class)
     if vm.heap.bump_run(class, whole, 0) is Some(cell) { return cell.bits }
-    let calm = vm.heap.young < vm.heap.young_limit && !vm.heap.is_stressed()
+    let calm = vm.heap.is_calm()
     if vm.heap.avail[class] == 0 && calm {
         let at = vm.heap.carve(class, units as u64)
         if at != 0 { return at }
@@ -652,7 +652,7 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
         return at
     }
     if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
-    let calm = vm.heap.young < vm.heap.young_limit && !vm.heap.is_stressed()
+    let calm = vm.heap.is_calm()
     if !calm && !poll(mut vm, 0) { fail ran_out(mut vm) }
     var tried = false
     loop {
@@ -844,8 +844,11 @@ pub fn gc_remember(mut vm: Vm, owner: Gc<Cell>) {
 pub fn external(mut vm: Vm, bytes: i64) {
     vm.heap.outside = outside_after(vm.heap.outside, bytes)
     if bytes <= 0 { return }
+    let stays_closed = vm.heap.young == vm.heap.young_closed
     vm.heap.young = min(vm.heap.young +| bytes, OUTSIDE_MOST)
-    if vm.heap.young >= vm.heap.young_limit { vm.heap.runs_close() }
+    if vm.heap.young < vm.heap.young_limit { return }
+    if !stays_closed { vm.heap.runs_close() }
+    vm.heap.young_closed = vm.heap.young
 }
 
 @inline

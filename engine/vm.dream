@@ -20,7 +20,7 @@ use error_trace.{Errors, Prepared}
 use object
 use onlooker.NOTES
 use layout.{Link, NativeFunction, Object}
-use platform.{addresses, clock_nanos, pages_commit, stack_bounds}
+use platform.{addresses, clock_nanos, pages_commit, pages_touched, stack_bounds}
 use promise.Promises
 use regexps.Regexps
 use later.Later
@@ -70,6 +70,8 @@ pub const DROPPED_BYTES: usize =
 const LINE: usize = 0x40
 const LOW_BITS: usize = 0x4000
 const BEHIND_FIELDS: usize = 0x440
+const NEW_FIELDS: usize = 0xc000
+const NEW_CELLS: usize = 0xa000
 
 @ordered
 pub struct Vm {
@@ -251,6 +253,8 @@ pub fn vm_home(more: usize, sharing: Sharing = alone()) -> usize {
     let p = places(more)
     let all = addresses()
     let space = space_found(p, all, sharing.taken(HOME).at) else { return 0 }
+    pages_touched(space.at, NEW_FIELDS)
+    pages_touched(space.at + p.end + BLOCK as usize, NEW_CELLS)
     var vm = vm_at(space.at)
     vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late)
     vm.scratch = scratch_over(space.at + p.spare, if space.placed { space.at } else { 0 }, all)

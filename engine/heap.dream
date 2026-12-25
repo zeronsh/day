@@ -156,6 +156,7 @@ pub struct Heap {
     placed: bool
     pub young: i64 = 0
     pub young_limit: i64 = NURSERY_CALM
+    pub young_closed: i64 = 0
     pub live: i64 = 0
     pub outside: i64 = 0
     pub limit: i64 = LIMIT_USUAL
@@ -367,6 +368,8 @@ fn clear_run(from: u64, to: u64) {
 }
 
 impl Heap {
+    @inline
+    pub fn is_calm(self) -> bool { self.young < self.young_limit && !self.is_stressed() }
     @inline
     pub fn is_stressed(self) -> bool { STRESSES && self.stress != 0 }
     pub fn free(mut self) {
