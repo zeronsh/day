@@ -1,0 +1,84 @@
+use compile.{bytes_of, script_run}
+use gc.{collect, collect_young}
+use layout.{Box, Gc, Thrown}
+use platform.stack_wipe
+use realm.realm_open
+use space.{put_word, word_at}
+use std.alloc.Arena
+use value.Value
+use vm.{Vm, vm_new}
+
+const HIDING: u64 = 0x5555_0000_0000_0000
+
+const FIRST: str = r"
+    var seen = '';
+    const read = new Function('return typeof given');
+    Object.defineProperty(globalThis, 'given', { value: 7, configurable: true, writable: true });
+    seen += read() + read();
+"
+
+const LAST: str = "seen += read() + read()"
+
+const CHANGES: [str; 3] = [
+    "delete globalThis.given",
+    r"Object.defineProperty(globalThis, 'given', { get() { return 'text' }, configurable: true })",
+    "let given = 'text'"
+]
+
+const WANTED: [str; 3] = [
+    "numbernumberundefinedundefined",
+    "numbernumberstringstring",
+    "numbernumberstringstring"
+]
+
+fn global_slot(mut vm: Vm, name: [u8]) -> u64
+    fails Thrown
+{
+    let Some(global) = vm.global.get() else { panic("no global object") }
+    let key = vm.key_of_bytes(name)?
+    let Some(found) = vm.slot_find(global, key)? else { panic("the name is not there") }
+    found.at.get().bits
+}
+
+@noinline
+fn hidden_box(mut vm: Vm) -> u64
+    fails Thrown
+{
+    global_slot(mut vm, b"given")? ^ HIDING
+}
+
+@noinline
+fn turn(mut vm: Vm, full: bool) {
+    let _ = stack_wipe<512>()
+    if full { collect(mut vm) } else { collect_young(mut vm) }
+}
+
+fn played(mut vm: Vm, change: usize)
+    fails Thrown
+{
+    realm_open(mut vm)?
+    script_run(mut vm, b"first.js", FIRST.bytes())?
+    let hidden = hidden_box(mut vm)?
+    script_run(mut vm, b"change.js", CHANGES[change].bytes())?
+    let was = vm.top
+    vm.top = vm.stack + 8
+    put_word(vm.stack, hidden ^ HIDING)
+    turn(mut vm, true)
+    put_word(vm.stack, 0)
+    turn(mut vm, false)
+    vm.top = was
+    expect !vm.heap.is_live(hidden ^ HIDING)
+    put_word((hidden ^ HIDING) + 8, Value.int(1).bits)
+    script_run(mut vm, b"last.js", LAST.bytes())?
+    let seen = Gc<Box>.at(global_slot(mut vm, b"seen")?).value
+    let text = vm.to_text(seen)?
+    provide Alloc = Arena.sparse()
+    let bytes = bytes_of(mut vm, text)?
+    expect bytes[..] == WANTED[change].bytes()
+}
+
+test "no place reads the cell of a global that is gone"(change: u8) {
+    var vm = vm_new() else { panic("no memory") }
+    if try played(mut vm, change as usize % 3) is Err(_) { panic("the script failed") }
+    vm.close()
+}
