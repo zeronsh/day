@@ -61,7 +61,6 @@ impl Marker {
         off < self.limit &&
             self.marks.get((off / WORD_BYTES) as usize) >> off / GRANULE % 64 & 1 == 0
     }
-    @inline
     fn value(self, n: usize, word: u64) -> usize
         requires n < self.stack.len
         ensures result <= n + 1
@@ -69,7 +68,6 @@ impl Marker {
         let off = word -% self.base
         if off < self.limit { self.push(n, off) } else { n }
     }
-    @inline
     fn values(self, n: usize, from: u64, count: usize) -> usize
         requires n + count <= self.stack.len
         ensures result <= n + count
@@ -570,7 +568,6 @@ impl Heap {
             self.push(word)
         }
     }
-    @inline
     pub fn mark_only(self, off: u64) -> bool {
         let word = (off / WORD_BYTES) as usize
         let old = self.tables.marks.read(word)
@@ -644,7 +641,6 @@ impl Heap {
             }
         }
     }
-    @noinline
     fn mark_mixed(mut self, off: u64) {
         if self.is_marked(self.base +% off) { return }
         let info = self.block((off / BLOCK) as u32)

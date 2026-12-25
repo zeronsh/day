@@ -139,7 +139,6 @@ pub fn padded(bytes: [u8]) -> Simd<u8, 16>
     Simd<u64, 2>.load([low, high]).view_as<u8, 16>()
 }
 
-@inline
 fn short_halves(bytes: [u8]) -> (u64, u64)
     requires bytes.len <= SHORT
 {
@@ -285,7 +284,6 @@ impl Names {
     pub fn lies_before(self, at: usize) -> bool {
         all_before(at, [place(self.kept), place(self.entries), place(self.slots)])
     }
-    @inline
     pub fn bytes(self, name: Name) -> [u8] {
         if name.at < FIRST_OWN { return spelling(name.at as usize) }
         self.own(self.entries[(name.at - FIRST_OWN) as usize].text)
@@ -397,7 +395,6 @@ impl Names {
         if from + SHORT > self.source.len { return self.same(own, text) }
         key.lanes_eq(Simd.load(self.source[from..from + SHORT]) & cover).all()
     }
-    @inline
     fn find(self, bytes: [u8], hash: u32) -> Name?
         ensures result is Some(name) implies self.bytes(name) == bytes
     {

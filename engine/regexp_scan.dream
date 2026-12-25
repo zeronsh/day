@@ -364,7 +364,6 @@ impl Sought {
 }
 
 impl Window {
-    @inline
     pub fn chances<const W: usize>(self, set: Words) -> Hits {
         if W == 1 { return Table.of(set).inside(self.v.low()) }
         let large: Simd<u16, 16> = Simd.splat(0u16 -% (set.word(4) & WIDE_BIT) as u16)
@@ -586,7 +585,6 @@ pub fn sweep<const K: usize>(
     Swept { p, n, inside }
 }
 
-@inline
 pub fn put_hits(mut spans: [u64], n: usize, p: usize, word: u64, more: u64) -> usize
     requires n <= spans.len && spans.len - n >= WORD
     ensures n <= result && result <= spans.len
@@ -728,7 +726,6 @@ fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, goal: Go
     text.len
 }
 
-@noinline
 fn skip_set<const W: usize, const WANT: usize>(text: [u8], from: usize, goal: Goal<W, SET>) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
@@ -848,7 +845,6 @@ pub fn find_back<const W: usize>(text: [u8], from: usize, low: usize, set: Words
     text.len
 }
 
-@inline
 pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
@@ -857,7 +853,6 @@ pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Wor
     find_vague<WANT>(text, from, set, false)
 }
 
-@noinline
 pub fn find_last_run<const W: usize>(text: [u8], from: usize, end: usize, set: Words) -> usize
     requires from <= end && end <= text.len
     ensures from <= result && result <= end
@@ -954,7 +949,6 @@ fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -
     lanes.lanes_eq(unit.view_as()).view_as()
 }
 
-@inline
 fn block_at(text: [u8], at: usize) -> Simd<u8, 32>
     requires at <= text.len
 {
@@ -1011,7 +1005,6 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
     first_same<W>(text, from, same.mask() as u64 & low_ones(room), set)
 }
 
-@noinline
 fn find_text_far<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
     requires from <= text.len
     ensures result is Some(p) implies p <= text.len

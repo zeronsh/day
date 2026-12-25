@@ -222,7 +222,6 @@ pub fn remember(
     to.write(Mega { tag, at, epoch, getter })
 }
 
-@noinline
 fn room_for(mut vm: Vm, all: Megas, tag: u64) -> Gc<Mega> {
     let n = index_of(tag)
     let a = all.cell((n ^ 1) % MEGAS)
@@ -596,7 +595,6 @@ fn length_in(v: Value, t: u64, m: u64) -> Value? {
     length_other(v, t)
 }
 
-@noinline
 fn length_other(v: Value, t: u64) -> Value? {
     let kind = Gc<Cell>.at(v.bits).kind
     if kind != STRING && kind != ARRAY { return None }
@@ -663,7 +661,6 @@ fn op_get_prop_mega_miss() {
     jump! { op_get_prop_slow }
 }
 
-@inline
 fn mega_getter(vm: Vm, v: Value, e: Gc<Mega>, r: Regs, k: Regs) -> Gc<Function>? {
     if e.epoch != 0 || e.getter != vm.proto_epoch { return None }
     getter_ready(vm, accessor_at(Gc.at(v.bits), e.at & ~FAR).getter, r, k, 0)
