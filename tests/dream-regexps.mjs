@@ -5,13 +5,15 @@ import { join } from 'node:path'
 
 const [engine, first = '1', last = '100'] = process.argv.slice(2)
 const PATTERNS = 60, TEXTS = 6
-const SETS = ['\\w', '[a-z]', '[a-z0-9._%+-]', '[^@]', '[^,:]', '.', '\\d', '[a-c]', '[ab\\s]', '[^\\n@]', '[a-zA-Z0-9]', '\\S']
-const MARKS = ['@', ':', ',', '=', '#', '\\.', '-', ';', '[@]', '(@)', '(?:,)', '@x', 'a', '\\n']
+const SETS = ['\\w', '[a-z]', '[a-z0-9._%+-]', '[^@]', '[^,:]', '.', '\\d', '[a-c]', '[ab\\s]', '[^\\n@]', '[a-zA-Z0-9]', '\\S',
+  '[\u0430-\u044f]', '[\u0430-\u044f\u0451]', '[^\u0430-\u044f]', '[\u4e00-\u9fff]', '[^\u4e00-\u9fff]', '[a-z\u0410-\u044f\u0451\u0401]', '\\D', '\\W', '[^a\u0101\u4f60]', '[\u00e9\u0101]', '[a\u0100-\u0200\u0300-\u0400\u0430-\u0440\u4e00-\u9fff]']
+const MARKS = ['@', ':', ',', '=', '#', '\\.', '-', ';', '[@]', '(@)', '(?:,)', '@x', 'a', '\\n', '\u0436', '\u4f60', '\u0436\u0430']
 const COUNTS = ['+', '+', '+', '{2,}', '{3,}', '+?', '*', '{1,4}', '{17,}']
 const BETWEEN = ['', '', '', '', '\\b', '(?=.)', '(?!b)', '(?<=a)', '^']
-const FLAGS = ['', '', 'i', 'm', 'g', 'y', 's', 'gi', 'u', 'd']
-const LETTERS = ['ab@', 'abc,: ', 'ab.@x\n', 'a1-=#;', 'abcdefghijklmnop @', 'aaaaaaaaaaaaaaaaaaaaaaaaaaa@b', 'ab\u00e9@,', 'ab\u0101@']
-const LENGTHS = [0, 3, 9, 15, 16, 17, 31, 40, 90]
+const FLAGS = ['', '', 'i', 'm', 'g', 'y', 's', 'gi', 'u', 'd', 'iu']
+const LETTERS = ['ab@', 'abc,: ', 'ab.@x\n', 'a1-=#;', 'abcdefghijklmnop @', 'aaaaaaaaaaaaaaaaaaaaaaaaaaa@b', 'ab\u00e9@,', 'ab\u0101@',
+  '\u0430\u0431\u0436', '\u0430\u0431\u0436\u0451 ,@', '\u0430\u0410\u0436a@\n', '\u4f60\u597da, ', '\u4f60\u0436\ud83d\ude00\ude00a', '\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430\u0430@\u0436']
+const LENGTHS = [0, 1, 3, 8, 9, 15, 16, 17, 31, 40, 90, 200]
 
 function dice(seed) {
   let x = seed * 2654435761 >>> 0 || 1

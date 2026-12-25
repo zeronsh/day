@@ -3,9 +3,10 @@ use raw.{items_at, place, put_new, room_at}
 use std.intrinsics.size_of
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
-    PAGED, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
-    REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS,
-    MOST_REGISTERS, UNSET, apart, both, ins, register
+    ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS,
+    REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY,
+    RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS, UNSET, apart, both, ins,
+    register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -773,29 +774,40 @@ impl Builder {
     fn set(mut self, bits: Bits) -> u32
         needs Alloc
     {
-        self.keep([bits.low[0], bits.low[1], bits.low[2], bits.low[3], bits.edge])
+        let [a, b, c, d] = bits.low
+        if !self.wide { return self.keep([a, b, c, d, bits.edge]) }
+        self.keep([a, b, c, d, bits.edge | RANGED, (bits.edge & WIDE_BIT) *% ALL_WIDE])
     }
     @cold
     fn class(mut self, edges: [u32]) -> u32
         needs Alloc
     {
         let bits = Bits.of(edges)
-        if !self.wide || bits.edge == 0 { return self.set(bits) }
+        if !self.wide { return self.set(bits) }
+        let below = edges.chunks(2).filter(|pair| pair[0] < 0x1_0000).count()
+        let tells = below <= 2 && (edges.len < 2 || edges[0] > 0 || edges[1] < 0x1_0000)
+        let least = if tells { 0u32 } else { 256 }
         var (near, far): (Vec<u32>, Vec<u32>) = ([], [])
         for pair in edges.chunks(2) {
             if pair is [low, end] {
-                if low < 0x1_0000 && end > 256 {
-                    near.push(max(low, 256))
+                if low < 0x1_0000 && end > least {
+                    near.push(max(low, least))
                     if end < 0x1_0000 { near.push(end) }
                 }
                 if end > 0x1_0000 { far.extend([max(low, 0x1_0000), end]) }
             }
         }
-        var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0]
-        var head = WIDE_BIT | (far.len as u64) << 32
+        var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0, 0]
+        var head = bits.edge | RANGED | (far.len as u64) << 32
+        if tells { head |= RANGES_TELL }
         if near.len > 16 {
             let blocks = add_pages(mut words, edges)
             head |= PAGED | blocks << 16
+        } else if near.len <= 4 {
+            for (i, pair) in near.chunks(2).enumerate() {
+                let end = if pair.len > 1 { pair[1] } else { 0x1_0000 }
+                words[5] |= (pair[0] as u64 | (end - pair[0]) as u64 << 16) << (i * 32) as u32
+            }
         } else {
             head |= (near.len as u64) << 16
             while near.len % 8 != 0 { near.push(0x1_0000) }
@@ -2198,7 +2210,7 @@ impl Builder {
                 self.class([10, 11, 13, 14, 0x2028, 0x202a])
             }
             self.wide_op_to(Op.ScanLine, points, class)
-        } else if best[1] != NONE || best[0] != NONE && (best[0] > 0 || self.wide) {
+        } else if best[1] != NONE || best[0] != NONE && best[0] > 0 {
             let (a, b) = (
                 best[0] as usize,
                 if best[1] == NONE { best[0] } else { best[1] } as usize
@@ -2213,7 +2225,8 @@ impl Builder {
             }
             let lone = single_of(exact.view())
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
-            let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT })
+            let full = self.is_full(Bits { low: set.low, edge: set.edge | END_BIT }) &&
+                (exact.view().len == 0 || exact.view() == [0, 0x1_0000])
             if full {
                 self.wide_op(Op.ScanAll, points, 0)
             } else if lone != NONE {

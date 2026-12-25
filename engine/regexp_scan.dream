@@ -1,12 +1,17 @@
 use platform.on_arm
-use regexp_code.{TEXT_WORDS, PAGED, PAGE_WORDS, SET_WORDS, WIDE_BIT, Words, high_half, low_half}
+use regexp_code.{
+    TEXT_WORDS, PAGED, PAGE_WORDS, RANGED, RANGES_TELL, SET_WORDS, WIDE_BIT, Words, high_half,
+    low_half
+}
 use near.ahead
-use raw.load_lanes
+use raw.{load_lanes, load_nth}
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
 const BLOCK: usize = 128
 const WORD: usize = 64
+const EVEN: u64 = 0x5555_5555
+const HALVES: u16 = 0x00ff
 const POWERS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]
 
 @inline
@@ -28,11 +33,18 @@ fn half_word(set: Words, n: u32) -> u32 {
 }
 
 @inline
-fn whole_word(set: Words, n: u32) -> u32 {
-    (set.word((n / 2) as usize) >> (n % 2 * 32)) as u32
+fn whole_word(set: Words, n: u32) -> u32 { load_nth<u32>(set.at, n as u64) }
+
+@inline
+pub fn is_vague(set: Words) -> bool { set.word(4) >> 16 & 0xffff != 0 }
+
+@inline
+fn in_ranges(ranges: u64, c: u32) -> bool {
+    (c -% ranges as u32 & 0xffff) < (ranges >> 16) as u32 & 0xffff ||
+        (c -% (ranges >> 32) as u32 & 0xffff) < (ranges >> 48) as u32
 }
 
-@noinline
+@inline
 fn in_pages(table: Words, c: u32) -> bool {
     let page = (table.word((c / 2048 % 32) as usize) >> (c / 256 % 8 * 8) & 255) as usize
     table.word(PAGE_WORDS + page * 4 + (c / 64 % 4) as usize) >> (c % 64) & 1 != 0
@@ -42,8 +54,8 @@ fn in_pages(table: Words, c: u32) -> bool {
 pub fn in_wide(set: Words, c: u32) -> bool {
     let head = set.word(4)
     let count = (head >> 16) as u32 & 0xffff
-    if count == 0 { return false }
-    let table = set.on(SET_WORDS)
+    if count == 0 { return in_ranges(set.word(5), c) }
+    let table = set.on(SET_WORDS + 1)
     if head & PAGED != 0 { return in_pages(table, c) }
     let near = if count > 8 && half_word(table, 7) < c { table.on(2) } else { table }
     let edges: Simd<u16, 8> = load_lanes(near.at)
@@ -54,7 +66,8 @@ pub fn in_wide(set: Words, c: u32) -> bool {
 @inline
 pub fn edge_words(head: u64) -> usize {
     let count = (head >> 16) as usize % 0x1_0000
-    if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 7) / 8 * 2 }
+    let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 7) / 8 * 2 }
+    edges + if head & RANGED != 0 { 1 } else { 0 }
 }
 
 @inline
@@ -62,17 +75,23 @@ pub fn in_set(set: Words, c: u32) -> bool {
     if c < 256 { in_low(set, c) } else { in_wide(set, c) }
 }
 
+@inline
+pub fn in_near<const W: usize>(set: Words, c: u32) -> bool {
+    if W == 1 || c < 256 { in_low(set, c) } else { in_ranges(set.word(5), c) }
+}
+
 @noinline
 pub fn in_points(set: Words, c: u32) -> bool {
     if c < 0x1_0000 { return in_set(set, c) }
     let head = set.word(4)
     let table = set.on(SET_WORDS + edge_words(head))
-    var (low, high) = (0u32, (head >> 32) as u32)
-    while low < high
-        decreases high - low
+    var (low, left) = (0u32, (head >> 32) as u32)
+    while left > 0
+        decreases left
     {
-        let middle = low + (high - low) / 2
-        if whole_word(table, middle) <= c { low = middle + 1 } else { high = middle }
+        let half = (left + 1) / 2
+        low +%= if whole_word(table, low +% half -% 1) <= c { half } else { 0 }
+        left -= half
     }
     low % 2 == 1
 }
@@ -153,24 +172,37 @@ impl Hits {
         Hits { bits: u64.from_le_bytes(near.to_array()) }
     }
     @inline
+    pub fn of_wide(lanes: Simd<u8, 32>) -> Hits {
+        if !on_arm() { return Hits { bits: lanes.mask() as u64 & EVEN } }
+        Hits.of(lanes.low().evens(lanes.high()))
+    }
+    @inline
     fn lanes(bits: u32) -> usize { (if on_arm() { bits / 4 } else { bits }) as usize }
+    @inline
+    fn place<const W: usize>(bits: u32) -> usize {
+        (if !on_arm() { bits } else if W == 2 { bits / 4 * 2 } else { bits / 4 }) as usize
+    }
     @inline
     pub fn none() -> Hits { Hits { bits: 0 } }
     @inline
     pub fn any(self) -> bool { self.bits != 0 }
     @inline
-    pub fn first(self) -> usize { Hits.lanes(self.bits.trailing_zeros()) }
+    pub fn first<const W: usize>(self) -> usize { Hits.place<W>(self.bits.trailing_zeros()) }
     @inline
     pub fn run(self, start: usize) -> usize {
         let past = start as u32 % 16 * if on_arm() { 4 } else { 1 }
         Hits.lanes((~(self.bits >> past)).trailing_zeros())
     }
     @inline
-    pub fn last(self, count: usize) -> usize
-        requires count >= 1 && count <= 16
+    pub fn last<const W: usize>(self, count: usize) -> usize
+        requires count >= 1 && count <= LANES * max(W, 1)
     {
-        let past = 64 - count as u32 * if on_arm() { 4 } else { 1 }
-        count - 1 -% Hits.lanes((self.bits << past).leading_zeros())
+        if !on_arm() {
+            return count - 1 -% (self.bits << (64 - count as u32)).leading_zeros() as usize
+        }
+        let units = if W == 2 { count / 2 } else { count } as u32
+        let zeros = (self.bits << (64 -% units *% 4 & 63)).leading_zeros()
+        (units as usize -% 1 -% (zeros / 4) as usize) *% max(W, 1)
     }
     @inline
     pub fn past(self, start: usize) -> bool
@@ -191,14 +223,107 @@ pub fn inside_of(v: Simd<u8, 16>, set: Words) -> Hits { Table.of(set).inside(v) 
 @inline
 pub fn outside_of(v: Simd<u8, 16>, set: Words) -> Hits { Table.of(set).outside(v) }
 
+pub struct Window { v: Simd<u8, 32> }
+
+@inline
+pub fn window<const W: usize>(text: [u8], at: usize) -> Window?
+    requires at <= text.len
+{
+    if W == 2 { return Some(Window { v: ahead<u8, 32>(text, at)? }) }
+    let v = ahead<u8, 16>(text, at)?
+    Some(Window { v: v.join(v) })
+}
+
+@inline
+pub fn window_or_edge<const W: usize>(text: [u8], at: usize) -> Window
+    requires at <= text.len
+{
+    if window<W>(text, at) is Some(w) { return w }
+    let v = edge(text, at)
+    Window { v: v.join(if W == 2 { edge(text, min(at +| LANES, text.len)) } else { v }) }
+}
+
+struct Ranges {
+    first: Simd<u16, 16>
+    size: Simd<u16, 16>
+    other: Simd<u16, 16>
+    width: Simd<u16, 16>
+}
+
+impl Ranges {
+    @inline
+    fn of(word: u64) -> Ranges {
+        Ranges {
+            first: Simd.splat(word as u16)
+            size: Simd.splat((word >> 16) as u16)
+            other: Simd.splat((word >> 32) as u16)
+            width: Simd.splat((word >> 48) as u16)
+        }
+    }
+    @inline
+    fn near(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
+        let units: Simd<u16, 16> = v.view_as()
+        let near =
+            (units - self.first).lanes_lt(self.size) | (units - self.other).lanes_lt(self.width)
+        near.view_as()
+    }
+}
+
+@inline
+fn large_of(v: Simd<u8, 32>) -> Simd<u8, 32> {
+    let units: Simd<u16, 16> = v.view_as()
+    (units >> 8).lanes_ne(Simd.splat(0u16)).view_as()
+}
+
+pub struct Sought {
+    table: Table
+    ranges: Ranges
+}
+
+impl Sought {
+    @inline
+    pub fn of<const W: usize>(set: Words) -> Sought {
+        Sought { table: Table.of(set), ranges: Ranges.of(if W == 2 { set.word(5) } else { 0 }) }
+    }
+    @inline
+    fn others(self, w: Window) -> Simd<u8, 32> {
+        (self.table.double().others(w.v) | large_of(w.v)) & ~self.ranges.near(w.v)
+    }
+    @inline
+    pub fn members<const W: usize>(self, w: Window) -> Hits {
+        if W == 1 { return self.table.inside(w.v.low()) }
+        Hits.of_wide(~self.others(w))
+    }
+    @inline
+    pub fn strangers<const W: usize>(self, w: Window) -> Hits {
+        if W == 1 { return self.table.outside(w.v.low()) }
+        Hits.of_wide(self.others(w))
+    }
+}
+
+impl Window {
+    @inline
+    pub fn members<const W: usize>(self, set: Words) -> Hits { Sought.of<W>(set).members<W>(self) }
+    @inline
+    pub fn strangers<const W: usize>(self, set: Words) -> Hits {
+        Sought.of<W>(set).strangers<W>(self)
+    }
+    @inline
+    pub fn equals<const W: usize>(self, unit: u32) -> Hits {
+        if W == 1 { return Hits.of(self.v.low().lanes_eq(splat<1>(unit))) }
+        let lanes: Simd<u16, 16> = self.v.view_as()
+        Hits.of_wide(lanes.lanes_eq(Simd.splat(unit as u16)).view_as())
+    }
+}
+
 @inline
 pub fn members_of(v: Simd<u8, 16>, set: Words) -> u32 {
     Table.of(set).members(v)
 }
 
-pub macro alike(input: Tokens) -> Code {
-    let parts = input.parts(",")
-    quote { ($(parts[0]) | Simd.splat($(parts[1]) as u8)).lanes_eq(Simd.splat($(parts[2]) as u8)) }
+@inline
+pub fn alike<const W: usize>(v: Simd<u8, 16>, mask: u64, unit: u64) -> Simd<u8, 16> {
+    equal_lanes<W>(v | splat<W>(mask as u32), splat<W>(unit as u32))
 }
 
 @inline
@@ -458,15 +583,14 @@ pub fn find_unit<const W: usize>(text: [u8], from: usize, unit: u32) -> usize
     ensures from <= result && result <= text.len
 {
     var p = from
-    let wanted = splat<W>(unit)
-    let far = p +| BLOCK
+    let far = p +| 2 * LANES * W
     while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let hits = Hits.of(equal_lanes<W>(lanes_at! { text, p }, wanted))
-        if hits.any() { return start_of(text, p, hits.first()) }
-        p += min(LANES, text.len - p)
+        let hits = window_or_edge<W>(text, p).equals<W>(unit)
+        if hits.any() { return start_of(text, p, hits.first<W>()) }
+        p += min(LANES * max(W, 1), text.len - p)
         if p == far { p = skip_unit<W>(text, p, unit) }
     }
     text.len
@@ -520,157 +644,96 @@ pub fn find_few<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
 }
 
 @noinline
-pub fn find_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+pub fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
-    let far = p +| BLOCK
-    let table = Table.of(set)
+    let far = p +| 2 * LANES * W
+    let sought = Sought.of<W>(set)
     while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let v = lanes_at! { text, p }
-        let hits = if WANT == 1 { table.inside(v) } else { table.outside(v) }
-        if hits.any() { return start_of(text, p, hits.first()) }
-        p += min(LANES, text.len - p)
-        if p == far { p = skip_set<WANT>(text, p, set) }
+        let w = window_or_edge<W>(text, p)
+        let hits = if WANT == 1 { sought.members<W>(w) } else { sought.strangers<W>(w) }
+        if hits.any() { return start_of(text, p, hits.first<W>()) }
+        p += min(LANES * max(W, 1), text.len - p)
+        if p == far { p = skip_set<W, WANT>(text, p, set) }
     }
     text.len
 }
 
 @noinline
-fn skip_set<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+fn skip_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
+    if W == 2 && set.word(4) & RANGES_TELL != 0 { return skip_ranges<WANT>(text, from, set) }
     var p = from
-    let table = Table.of(set).double()
-    while text.len - p >= 64
+    let sought = Sought.of<W>(set)
+    let table = sought.table.double()
+    while text.len - p >= WORD
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
         var kept: Simd<u8, 32> = Simd.splat(0u8)
         for at in 0..2usize {
-            let other = table.others(Simd.load(text[p + at * 32..]))
-            kept = kept | if WANT == 1 { other ^ Simd.splat(255u8) } else { other }
+            let v: Simd<u8, 32> = Simd.load(text[p + at * 32..])
+            let other = if W == 2 { sought.others(Window { v }) } else { table.others(v) }
+            kept = kept | if WANT == 1 { ~other } else { other }
+        }
+        if W == 2 {
+            let halves: Simd<u16, 16> = Simd.splat(HALVES)
+            kept = kept & halves.view_as()
         }
         if kept.any() { return p }
-        p += 64
+        p += WORD
     }
     p
 }
 
 @noinline
-fn skip_set_wide(
-    text: [u8],
-    from: usize,
-    set: Words,
-    want: bool,
-    low: u32,
-    size: u32,
-    exact: bool
-) -> usize
+fn skip_ranges<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    let table = Table.of(set).double()
-    let flip: Simd<u8, 32> = Simd.splat(if want { 255 } else { 0 })
-    let whole: Simd<u8, 32> = Simd.splat(if exact { 255 } else { 0 })
-    let above: Simd<u8, 32> =
-        Simd.splat(if !exact && (set.word(4) & WIDE_BIT != 0 || !want) { 255 } else { 0 })
-    let first: Simd<u16, 16> = Simd.splat(low as u16)
-    let width: Simd<u16, 16> = Simd.splat(size as u16)
-    let even: Simd<u16, 16> = Simd.splat(0xff)
     var p = from
-    while text.len - p >= 32
+    let ranges = Ranges.of(set.word(5))
+    while text.len - p >= WORD
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let v: Simd<u8, 32> = Simd.load(text[p..])
-        let halves: Simd<u16, 16> = v.view_as()
-        let small: Simd<u8, 32> = halves.lanes_le(even).view_as()
-        let near: Simd<u8, 32> = (halves - first).lanes_lt(width).view_as()
-        let out = (table.others(v) | ~small) & ~near
-        let hits = (out ^ flip) & (small | whole) | above & ~small
-        if (hits & even.view_as()).any() { return p }
-        p += 32
+        let a = ranges.near(Simd.load(text[p..]))
+        let b = ranges.near(Simd.load(text[p + 32..]))
+        let kept = if WANT == 1 { a | b } else { ~(a & b) }
+        if kept.any() { return p }
+        p += WORD
     }
     p
 }
 
-const SINGLY: usize = 2
-
-pub fn find_set_wide(text: [u8], from: usize, set: Words, want: bool) -> usize
-    requires from <= text.len
-    ensures from <= result && result <= text.len
-{
-    var p = from
-    for _ in 0..SINGLY
-        invariant from <= p && p <= text.len
-    {
-        if text.len - p < 2 { return text.len }
-        if in_set(set, unit_at<2>(text, p)) == want { return p }
-        p += 2
-    }
-    find_set_far(text, p, set, want)
-}
-
 @noinline
-fn find_set_far(text: [u8], from: usize, set: Words, want: bool) -> usize
+fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
-    let table = Table.of(set)
-    let head = set.word(4)
-    let flip = if want { 0u32 } else { 0x5555 }
-    let count = (head >> 16) as u32 & 0xffff
-    let exact = head & PAGED == 0 && count <= 2
-    let above = head & WIDE_BIT != 0 || !want
-    let low = if exact && count > 0 { half_word(set.on(SET_WORDS), 0) + 1 } else { 0 }
-    let end = if exact && count == 2 { half_word(set.on(SET_WORDS), 1) + 1 } else { 0 }
-    let size = if exact && count > 0 { end -% low } else { 0 }
-    var far = from +| 2 * LANES
+    let table = Table.of(set).double()
     while text.len - p >= 2
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        if text.len - p >= LANES {
-            let v: Simd<u8, 16> = Simd.load(text[p..p + LANES])
-            let halves: Simd<u16, 8> = v.view_as()
-            let large: Simd<u8, 16> = (halves >> 8).lanes_ne(Simd.splat(0u16)).view_as()
-            let big = large.mask()
-            let small = (table.others(v) | big) ^ 0xffff
-            let mask = if exact {
-                let near: Simd<u8, 16> =
-                    (halves - Simd.splat(low as u16)).lanes_lt(Simd.splat(size as u16)).view_as()
-                ((small | near.mask()) & 0x5555) ^ flip
-            } else {
-                ((small ^ flip) & (big ^ 0xffff) | if above { big } else { 0 }) & 0x5555
-            }
-            if mask == 0 {
-                p += LANES
-                if p >= far {
-                    p = skip_set_wide(text, p, set, want, low, size, exact)
-                    far = p +| BLOCK
-                }
-                continue
-            }
-            p = start_of(text, p, mask.trailing_zeros() as usize)
+        if unit_at<2>(text, p) < 256 {
+            let w = window_or_edge<2>(text, p)
+            let other = table.others(w.v)
+            let hits = Hits.of_wide(large_of(w.v) | if WANT == 1 { ~other } else { other })
+            p += min(hits.first<2>(), min(2 * LANES, text.len - p))
             if text.len - p < 2 { return text.len }
-            if exact { return p }
         }
-        loop
-            invariant from <= p && p <= text.len && text.len - p >= 2
-            decreases text.len - p
-        {
-            let unit = unit_at<2>(text, p)
-            if in_set(set, unit) == want { return p }
-            p += 2
-            if unit < 256 || text.len - p < 2 { break }
-        }
+        let unit = unit_at<2>(text, p)
+        if in_set(set, unit) == (WANT == 1) { return p }
+        p += 2
     }
     text.len
 }
@@ -720,10 +783,8 @@ pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Wor
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if W == 1 { return find_set<WANT>(text, from, set) }
-    if text.len - from < 2 { return text.len }
-    if in_set(set, unit_at<2>(text, from)) == (WANT == 1) { return from }
-    find_set_wide(text, from + 2, set, WANT == 1)
+    if W == 2 && is_vague(set) { return find_vague<WANT>(text, from, set) }
+    find_set<W, WANT>(text, from, set)
 }
 
 @noinline
@@ -804,7 +865,7 @@ pub fn find_pair<const W: usize>(text: [u8], from: usize, set: Words) -> usize
                 equal_lanes<W>(lanes_at! { text, p + pair.b } | dull, second)
         )
         if hits.any() {
-            let q = start_of(text, p, hits.first())
+            let q = start_of(text, p, hits.first<1>())
             return if text.len - q > pair.last { q } else { text.len }
         }
         p += min(LANES, text.len - p)
@@ -994,9 +1055,9 @@ test "hits are told by their places"(lanes: [u8; 16], start: u8) {
     let mask = v.mask()
     let (hits, start) = (Hits.of(v), start as usize % 16)
     expect hits.any() == (mask != 0)
-    expect min(hits.first(), 16) == min(mask.trailing_zeros() as usize, 16)
+    expect min(hits.first<1>(), 16) == min(mask.trailing_zeros() as usize, 16)
     expect hits.run(start) == (~(mask >> start as u32)).trailing_zeros() as usize
-    let last = hits.last(start + 1)
+    let last = hits.last<1>(start + 1)
     let below = mask & (2 << start as u32) - 1
     expect if below == 0 { last > 16 } else { last == 31 - below.leading_zeros() as usize }
     expect min(hits.after(), 16) == min((mask << 16).leading_zeros() as usize, 16)
@@ -1009,5 +1070,43 @@ test "a set holds the same units in lanes and alone"(set: [u64; 4], units: [u8; 
     expect inside ^ outside == 0xffff
     for i in 0..LANES { expect (inside >> i as u32 & 1 != 0) == in_low(words, units[i] as u32) }
     expect inside_of(v, words).any() == (inside != 0)
-    expect min(outside_of(v, words).first(), 16) == min(outside.trailing_zeros() as usize, 16)
+    expect min(outside_of(v, words).first<1>(), 16) == min(outside.trailing_zeros() as usize, 16)
+}
+
+test "a wide window tells what its units tell alone"(
+    low: [u64; 4],
+    ends: [u16; 4],
+    units: [u16; 16]
+) {
+    let (from, size, next, width) = (ends[0], ends[1], ends[2], ends[3])
+    let (from, next) = (from | 256, next | 256)
+    let (size, width) = (min(size, 0xffff - from), min(width, 0xffff - next))
+    let ranges = from as u64 | (size as u64) << 16 | (next as u64) << 32 | (width as u64) << 48
+    let words = [low[0], low[1], low[2], low[3], RANGED, ranges]
+    let set = Words.over(words)
+    var text = [0u8; 64]
+    for (i, unit) in units.iter().enumerate() {
+        let unit = if i % 3 == 0 { unit % 256 } else { unit }
+        text[i * 2..i * 2 + 2].copy_from(unit.to_le_bytes())
+    }
+    let Some(w) = window<2>(text, 0) else { return }
+    let (inside, outside) = (w.members<2>(set), w.strangers<2>(set))
+    var (first, stop, last) = (LANES, LANES, LANES)
+    for i in 0..LANES {
+        let unit = unit_at<2>(text, i * 2)
+        expect in_set(set, unit) == in_near<2>(set, unit)
+        if in_set(set, unit) {
+            first = min(first, i)
+            last = i
+        } else {
+            stop = min(stop, i)
+        }
+    }
+    expect min(inside.first<2>(), 2 * LANES) == first * 2
+    expect min(outside.first<2>(), 2 * LANES) == stop * 2
+    if inside.any() { expect inside.last<2>(2 * LANES) == last * 2 }
+    expect find_set<2, 1>(text[..32], 0, set) == first * 2
+    expect find_set<2, 0>(text[..32], 0, set) == stop * 2
+    expect find_vague<1>(text[..32], 0, set) == first * 2
+    expect find_vague<0>(text[..32], 0, set) == stop * 2
 }

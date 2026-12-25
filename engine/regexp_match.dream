@@ -9,9 +9,9 @@ use regexp_code.{
 use regexp_parse.STICKY
 use near.ahead
 use regexp_scan.{
-    Hits, alike, edge, lanes_at, within, equals_of, find, find_back, find_last_run, find_pair,
-    find_set, find_three, find_text, find_unit, in_low, in_points, in_set, in_wide, is_lead,
-    is_trail, inside_of, outside_of, point_at, same_text, splits_pair, unit_at
+    Hits, Window, alike, find, find_back, find_last_run, find_pair, find_set, find_text, find_three,
+    find_unit, in_low, in_near, in_points, in_set, in_wide, inside_of, is_vague, lanes_at, point_at,
+    same_text, splits_pair, unit_at, window, window_or_edge, within
 }
 use space.Row
 use unicode.canonicalize
@@ -91,32 +91,32 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.OptionalWide, op_optional<2>),
         (Op.Peek, op_peek<1>),
         (Op.PeekWide, op_peek<2>),
-        (Op.Exactly, op_exactly_near),
-        (Op.ExactlyWide, op_exactly<2>),
+        (Op.Exactly, op_exactly_near<1>),
+        (Op.ExactlyWide, op_exactly_near<2>),
         (Op.Point, op_point),
-        (Op.SpanUnit, op_span_near<UNIT>),
-        (Op.SpanUnitWide, op_span<2>),
-        (Op.SpanSet, op_span_near<SET>),
-        (Op.SpanSetWide, op_span<2>),
+        (Op.SpanUnit, op_span_near<1, UNIT>),
+        (Op.SpanUnitWide, op_span_near<2, UNIT>),
+        (Op.SpanSet, op_span_near<1, SET>),
+        (Op.SpanSetWide, op_span_near<2, SET>),
         (Op.SpanAny, op_span<1>),
         (Op.SpanAnyWide, op_span<2>),
-        (Op.PushUnit, op_push_near<UNIT>),
-        (Op.PushUnitWide, op_push<2>),
-        (Op.PushSet, op_push_near<SET>),
-        (Op.PushSetWide, op_push<2>),
+        (Op.PushUnit, op_push_near<1, UNIT>),
+        (Op.PushUnitWide, op_push_near<2, UNIT>),
+        (Op.PushSet, op_push_near<1, SET>),
+        (Op.PushSetWide, op_push_near<2, SET>),
         (Op.PushAny, op_push<1>),
         (Op.PushAnyWide, op_push<2>),
         (Op.PushPoints, op_push<2>),
         (Op.Retry, op_retry<1>),
         (Op.RetryWide, op_retry<2>),
-        (Op.LazyUnit, op_lazy_near<UNIT>),
-        (Op.LazyUnitWide, op_lazy<2>),
-        (Op.LazySet, op_lazy_near<SET>),
-        (Op.LazySetWide, op_lazy<2>),
+        (Op.LazyUnit, op_lazy_near<1, UNIT>),
+        (Op.LazyUnitWide, op_lazy_near<2, UNIT>),
+        (Op.LazySet, op_lazy_near<1, SET>),
+        (Op.LazySetWide, op_lazy_near<2, SET>),
         (Op.AgainUnit, op_again<1, UNIT>),
         (Op.AgainUnitWide, op_again<2, UNIT>),
         (Op.AgainSet, op_again<1, SET>),
-        (Op.AgainSetWide, op_again<2, UNIT>),
+        (Op.AgainSetWide, op_again<2, SET>),
         (Op.Capture, op_capture),
         (Op.Straight, op_straight),
         (Op.Restore, op_restore),
@@ -167,12 +167,12 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.NearLastRunWide, op_near_last_run<2>),
         (Op.Require, op_require<1>),
         (Op.RequireWide, op_require<2>),
-        (Op.ScanUnit, op_scan_near<UNIT>),
-        (Op.ScanUnitWide, op_scan<2>),
-        (Op.ScanSet, op_scan_near<SET>),
-        (Op.ScanSetWide, op_scan<2>),
-        (Op.ScanPair, op_scan_pair),
-        (Op.ScanPairWide, op_scan<2>),
+        (Op.ScanUnit, op_scan_near<1, UNIT>),
+        (Op.ScanUnitWide, op_scan_near<2, UNIT>),
+        (Op.ScanSet, op_scan_near<1, SET>),
+        (Op.ScanSetWide, op_scan_near<2, SET>),
+        (Op.ScanPair, op_scan_pair<1>),
+        (Op.ScanPairWide, op_scan_pair<2>),
         (Op.ScanBoth, op_scan<1>),
         (Op.ScanAll, op_scan_all),
         (Op.ScanAllWide, op_scan<2>),
@@ -539,9 +539,15 @@ fn points_end(h: Here, most: usize, set: Words) -> usize
         invariant h.p <= p && p <= h.text.len
         decreases h.text.len - p
     {
-        let (point, width) = point_at(h.text, p)
-        if !in_points(set, point) { break }
-        p += width
+        let unit = unit_at<2>(h.text, p)
+        if unit & 0xf800 != 0xd800 {
+            if !in_set(set, unit) { break }
+            p += 2
+        } else {
+            let (point, width) = point_at(h.text, p)
+            if !in_points(set, point) { break }
+            p += width
+        }
         left -|= 2
     }
     p
@@ -609,76 +615,72 @@ fn after_points(h: Here, least: usize) -> usize
     if left > 0 { h.text.len + 1 } else { p }
 }
 
-macro hits_of(input: Tokens) -> Code {
-    let parts = input.parts(",")
-    quote {
-        if $(parts[0]) == UNIT {
-            equals_of($(parts[1]), $(parts[2]) as u32)
-        } else {
-            inside_of($(parts[1]), $(parts[3]))
-        }
-    }
+@inline
+fn hits_of<const W: usize, const K: usize>(w: Window, i: u64, set: Words) -> Hits {
+    if K == UNIT { w.equals<W>(high_half(i) as u32) } else { w.members<W>(set) }
 }
 
-macro stops_of(input: Tokens) -> Code {
+@inline
+fn stops_of<const W: usize, const K: usize>(w: Window, i: u64, set: Words) -> Hits {
+    if K == UNIT { w.equals<W>(high_half(i) as u32) } else { w.strangers<W>(set) }
+}
+
+@inline
+fn is_far<const W: usize, const K: usize>(set: Words) -> bool {
+    W == 2 && K == SET && unlikely(is_vague(set))
+}
+
+macro runs_on(input: Tokens) -> Code {
     let parts = input.parts(",")
+    let (w, k, h, i, set) = (parts[0], parts[1], parts[2], parts[3], parts[4])
     quote {
-        if $(parts[0]) == UNIT {
-            equals_of($(parts[1]), $(parts[2]) as u32)
-        } else {
-            outside_of($(parts[1]), $(parts[3]))
-        }
+        $h.p < $h.text.len &&
+            has_room($h, $w) &&
+            if $k == UNIT {
+                unit_at<$w>($h.text, $h.p) != high_half($i) as u32
+            } else {
+                in_near<$w>($set, unit_at<$w>($h.text, $h.p))
+            }
     }
 }
 
 @op
-fn op_span_near<const K: usize>() {
-    let (operand, set) = (high_half(i), pc.high(i))
-    let text = h.text
-    let first = letter! { 1, h }
-    let starts = if K == UNIT {
-        first != operand as u32 && first != PAST
-    } else {
-        holds! { set, first }
-    }
+fn op_span_near<const W: usize, const K: usize>() {
+    let set = pc.high(i)
+    if is_far<W, K>(set) { to! { op_span<W> } }
+    let starts = runs_on! { W, K, h, i, set }
     if !starts {
         if low_half(pc.word(0)) > 0 { undo! {} }
         remember(i, s, h.p)
         let pc = pc.on(1)
         go! {}
     }
-    if h.p < text.len {
-        within(text, h.p)
-        if ahead<u8, 16>(text, h.p) is Some(v) {
-            let stops = stops_of! { K, v, operand, set }
-            let left = text.len - h.p
-            if stops.any() || left <= NEAR {
-                let n = min(stops.first(), left)
-                if n <= high_half(pc.word(0)) {
-                    if n < low_half(pc.word(0)) { undo! {} }
-                    let e = h.p + n
-                    remember(i, s, e)
-                    let (pc, h) = (pc.on(1), Here { text, p: e })
-                    go! {}
-                }
+    let text = h.text
+    if window<W>(text, h.p) is Some(w) {
+        let stops = stops_of<W, K>(w, i, set)
+        let left = text.len - h.p
+        if stops.any() || left <= NEAR * W {
+            let n = min(stops.first<W>(), left)
+            if n <= high_half(pc.word(0)) {
+                if n < low_half(pc.word(0)) { undo! {} }
+                let e = h.p + n
+                remember(i, s, e)
+                let (pc, h) = (pc.on(1), Here { text, p: e })
+                go! {}
             }
         }
     }
-    to! { op_span<1> }
+    to! { op_span<W> }
 }
 
 @op
-fn op_push_near<const K: usize>() {
-    let (least, most) = (low_half(pc.word(0)), high_half(pc.word(0)))
-    if least <= NEAR && (most < NEAR || most == ANY_COUNT as usize) && !is_full(s, top) {
-        let (operand, set) = (high_half(i), pc.high(i))
+fn op_push_near<const W: usize, const K: usize>() {
+    let set = pc.high(i)
+    let (least, most, near) = (low_half(pc.word(0)), high_half(pc.word(0)), NEAR * max(W, 1))
+    let fit = least <= near && (most < near || most == ANY_COUNT as usize) && !is_full(s, top)
+    if fit && !is_far<W, K>(set) && (W == 1 || field_a(i) as u32 & POINTS == 0) {
         let text = h.text
-        let first = letter! { 1, h }
-        let starts = if K == UNIT {
-            first != operand as u32 && first != PAST
-        } else {
-            holds! { set, first }
-        }
+        let starts = runs_on! { W, K, h, i, set }
         if !starts || h.p >= text.len {
             remember(i, s, h.p)
             if least != 0 { undo! {} }
@@ -686,26 +688,25 @@ fn op_push_near<const K: usize>() {
             go! {}
         }
         var p = h.p
-        var v: Simd<u8, 16> = Simd.splat(0u8)
-        var stops = Hits.none()
-        loop
+        var w = window_or_edge<W>(text, p)
+        var stops = stops_of<W, K>(w, i, set)
+        while !stops.any() && text.len - p > near && most >= near
             invariant h.p <= p && p < text.len
             decreases text.len - p
         {
-            v = lanes_at! { text, p }
-            stops = stops_of! { K, v, operand, set }
-            if stops.any() || text.len - p <= NEAR || most < NEAR { break }
-            p += NEAR
-            if p - h.p >= NEAR_SPAN { to! { op_push<1> } }
+            p += near
+            if p - h.p >= NEAR_SPAN { to! { op_push<W> } }
+            w = window_or_edge<W>(text, p)
+            stops = stops_of<W, K>(w, i, set)
         }
-        let left = min(text.len - p, NEAR)
-        let n = min(min(stops.first(), left), most)
+        let left = min(text.len - p, near)
+        let n = min(min(stops.first<W>(), left), most)
         let follow = pc.on(2).high(pc.word(1))
         let past = if p == h.p { least } else { 0 }
         let e = if n == left && follow.word(4) / END_BIT % 2 != 0 {
             left
         } else {
-            inside_of(v, follow).last(min(n + 1, left))
+            w.members<W>(follow).last<W>(max(min(n + W, left), 1))
         }
         let fitting = e >= past && e <= left
         if p - h.p < LONG_SPAN && (fitting || p == h.p) {
@@ -723,56 +724,62 @@ fn op_push_near<const K: usize>() {
             go! {}
         }
     }
-    to! { op_push<1> }
+    to! { op_push<W> }
 }
 
 @op
-fn op_exactly_near() {
+fn op_exactly_near<const W: usize>() {
     let (n, set) = (low_half(pc.word(0)), pc.high(i))
     if !has_room(h, n) { undo! {} }
-    if n <= FEW {
+    if is_far<W, SET>(set) { to! { op_exactly<W> } }
+    if n <= FEW * W {
         let (text, end) = (h.text, h.p + n)
         var p = h.p
-        while p < end && holds! { set, text[p] as u32 }
+        while p < end && text.len - p >= W && in_near<W>(set, unit_at<W>(text, p))
             invariant p <= end
             decreases end - p
         {
-            p += 1
+            p += min(max(W, 1), end - p)
         }
         if p < end { undo! {} }
         let (pc, h) = (pc.on(1), Here { text, p })
         go! {}
     }
-    if n <= NEAR && ahead<u8, 16>(h.text, h.p) is Some(v) {
-        if outside_of(v, set).first() < n { undo! {} }
+    if n <= NEAR * W && window<W>(h.text, h.p) is Some(w) {
+        if w.strangers<W>(set).first<W>() < n { undo! {} }
         let (pc, h) = (pc.on(1), on(h, n))
         go! {}
     }
-    to! { op_exactly<1> }
+    to! { op_exactly<W> }
 }
 
 @op
-fn op_scan_near<const K: usize>() {
-    let least = low_half(pc.word(0))
+fn op_scan_near<const W: usize, const K: usize>() {
+    let (least, set) = (low_half(pc.word(0)), pc.high(i))
     if h.p >= h.text.len && least > 0 { return MISS }
     let text = h.text
-    if !is_full(s, top) && h.p < text.len {
-        let (unit, set) = (text[h.p] as u32, pc.high(i))
+    if !is_full(s, top) && h.p < text.len && has_room(h, W) && !is_far<W, K>(set) {
+        let unit = unit_at<W>(text, h.p)
         var there = h
-        if if K == UNIT { unit != high_half(i) as u32 } else { !holds! { set, unit } } {
-            within(text, h.p)
-            let Some(v) = ahead<u8, 16>(text, h.p) else { to! { op_scan<1> } }
-            let hits = hits_of! { K, v, high_half(i), set }
-            if !hits.any() { to! { op_scan<1> } }
-            there = Here { text, p: h.p + min(hits.first(), text.len - h.p) }
+        if if K == UNIT { unit != high_half(i) as u32 } else { !in_near<W>(set, unit) } {
+            let Some(w) = window<W>(text, h.p) else { to! { op_scan<W> } }
+            let (hits, left) = (hits_of<W, K>(w, i, set), text.len - h.p)
+            if !hits.any() && left > NEAR * W {
+                let h = on(h, NEAR * W)
+                to! { op_scan<W> }
+            }
+            there = Here { text, p: h.p + min(hits.first<W>(), left) }
         }
         if text.len - there.p < least { return MISS }
+        if W == 2 && field_a(i) as u32 & POINTS != 0 && splits_pair(text, there.p) {
+            to! { op_scan<W> }
+        }
         s.first().put(0, there.p as u64)
         let top = top.push(there.p as u64, pc.on(1))
         let (pc, h) = (pc.on(2), there)
         go! {}
     }
-    to! { op_scan<1> }
+    to! { op_scan<W> }
 }
 
 @op
@@ -793,7 +800,7 @@ fn op_scan_run() {
         if ahead<u8, 16>(text, h.p) is Some(v) {
             let left = text.len - h.p
             let members = inside_of(v, pc.high(i))
-            let start = members.first()
+            let start = members.first<1>()
             let n = min(members.run(start), left -| start)
             let from = h.p + start
             let count = pc.word(3)
@@ -811,7 +818,7 @@ fn op_scan_run() {
         }
     }
     let i = i - Op.ScanRun as u64 + Op.ScanSet as u64
-    to! { op_scan_near<SET> }
+    to! { op_scan_near<1, SET> }
 }
 
 @op
@@ -846,7 +853,7 @@ fn op_scan_mark() {
 }
 
 @op
-fn op_scan_pair() {
+fn op_scan_pair<const W: usize>() {
     let text = h.text
     let pair = pc.high(i)
     let (offsets, units, last) = (pair.word(0), pair.word(1), low_half(pair.word(2)))
@@ -862,16 +869,19 @@ fn op_scan_pair() {
     {
         if text.len - p <= last { return MISS }
         let (v, w) = (lanes_at! { text, p + a }, lanes_at! { text, p + b })
-        hits = Hits.of(alike! { v, units >> 32, units } & alike! { w, units >> 48, units >> 16 })
+        hits = Hits.of(alike<W>(v, units >> 32, units) & alike<W>(w, units >> 48, units >> 16))
         if hits.any() { break }
         if p >= far {
             let h = Here { text, p }
-            to! { op_scan<1> }
+            to! { op_scan<W> }
         }
         p += min(NEAR, text.len - p)
     }
-    let there = Here { text, p: p + min(hits.first(), text.len - p) }
+    let there = Here { text, p: p + min(hits.first<1>(), text.len - p) }
     if text.len - there.p < max(low_half(pc.word(0)), last + 1) { return MISS }
+    if W == 2 && field_a(i) as u32 & POINTS != 0 && splits_pair(text, there.p) {
+        to! { op_scan<W> }
+    }
     s.first().put(0, there.p as u64)
     let top = top.push(there.p as u64, pc.on(1))
     let (pc, h) = (pc.on(2), there)
@@ -888,7 +898,7 @@ fn op_push<const W: usize>() {
         if !starts { undo! {} }
     }
     let e = if W == 1 && kind == SET && high_half(count) == ANY_COUNT as usize {
-        find_set<0>(h.text, h.p, pc.high(i))
+        find_set<1, 0>(h.text, h.p, pc.high(i))
     } else {
         span_end<W>(h, kind, high_half(count), i, pc)
     }
@@ -901,7 +911,7 @@ fn op_push<const W: usize>() {
             let end = Here { text: h.text, p: e }
             let follow = pc.on(2).high(pc.word(1))
             let unit = letter! { W, end }
-            let there = if (W == 1 || flags & POINTS == 0) && holds! { follow, unit } {
+            let there = if holds! { follow, unit } {
                 Some(e)
             } else {
                 retreat<W>(end, low, follow, flags & POINTS != 0)
@@ -974,18 +984,18 @@ fn retry_far<const W: usize>() {
 }
 
 @op
-fn op_lazy_near<const K: usize>() {
-    let text = h.text
-    if !is_full(s, top) && h.p < text.len {
-        let (sets, stops) = (pc.word(0), pc.high(i))
-        var (unit, there) = (text[h.p] as u32, h)
-        if if K == UNIT { unit != high_half(i) as u32 } else { !holds! { stops, unit } } {
-            within(text, h.p)
-            let Some(v) = ahead<u8, 16>(text, h.p) else { to! { op_lazy<1> } }
-            let (hits, left) = (hits_of! { K, v, high_half(i), stops }, text.len - h.p)
-            if !hits.any() && left > NEAR { to! { op_lazy<1> } }
-            there = Here { text, p: h.p + min(hits.first(), left) }
-            unit = letter! { 1, there }
+fn op_lazy_near<const W: usize, const K: usize>() {
+    let (text, stops) = (h.text, pc.high(i))
+    if !is_full(s, top) && h.p < text.len && has_room(h, W) && !is_far<W, K>(stops) {
+        let sets = pc.word(0)
+        let first = unit_at<W>(text, h.p)
+        var (unit, there) = (min(first, 256), h)
+        if if K == UNIT { first != high_half(i) as u32 } else { !in_near<W>(stops, first) } {
+            let Some(w) = window<W>(text, h.p) else { to! { op_lazy<W> } }
+            let (hits, left) = (hits_of<W, K>(w, i, stops), text.len - h.p)
+            if !hits.any() && left > NEAR * W { to! { op_lazy<W> } }
+            there = Here { text, p: h.p + min(hits.first<W>(), left) }
+            unit = letter! { W, there }
         }
         if holds! { pc.low(sets), unit } {
             if holds! { pc.high(sets), unit } {
@@ -999,7 +1009,7 @@ fn op_lazy_near<const K: usize>() {
         remember(i, s, there.p)
         undo! {}
     }
-    to! { op_lazy<1> }
+    to! { op_lazy<W> }
 }
 
 @op
@@ -1038,8 +1048,7 @@ fn op_again<const W: usize, const K: usize>() {
         }
     }
     let (i, pc, h) = (pc.back(3).word(0), pc.back(2), on(h, W))
-    if W == 1 { to! { op_lazy_near<K> } }
-    to! { op_lazy<W> }
+    to! { op_lazy_near<W, K> }
 }
 
 @op
@@ -1730,8 +1739,7 @@ fn op_next<const W: usize>() {
     let h = on(h, W)
     if first % 256 == (if W == 1 { Op.ScanSet } else { Op.ScanSetWide }) as u64 {
         let (i, pc) = (first, pc.back(2))
-        if W == 1 { to! { op_scan_near<SET> } }
-        to! { op_scan<W> }
+        to! { op_scan_near<W, SET> }
     }
     let pc = pc.back(3)
     go! {}
