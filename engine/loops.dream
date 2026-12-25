@@ -3,7 +3,7 @@ use typed_ops.op_iterate_typed
 use arguments.arguments_shown
 use bytecode.{Ins, Op}
 use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
-use create.{ROW, units_after}
+use create.{ROW, op_new_array, units_after}
 use cursor.{
     GENERATED, ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
     SET_VALUES, STRING_POINTS, outcome_open
@@ -437,7 +437,11 @@ pub fn op_iter_rest() {
     if v == EMPTY || s.get(1) != EMPTY { jump! { op_iter_rest_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     let at = s.get(2).bits as u32
-    if o.has(SLOW_ELEMENTS) || at >= o.extent().len { jump! { op_iter_rest_slow } }
+    if o.has(SLOW_ELEMENTS) { jump! { op_iter_rest_slow } }
+    if at >= o.extent().len {
+        finish(s)
+        jump! { op_new_array }
+    }
     let from = Regs { at: o.element(at).at }
     let Some(list) = joined(mut vm, from, 0, from, (o.extent().len - at) as u64, 0) else {
         jump! { op_iter_rest_slow }

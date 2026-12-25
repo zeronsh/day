@@ -397,6 +397,7 @@ fn code_cell(mut vm: Vm, l: Load, f: Function) -> Gc<Code>
         to: f.end
         body: f.body
         hint: f.inline_hint
+        upvalues_at: 0
     })
     barrier_cell(mut vm, c.cell())
     c
@@ -427,10 +428,11 @@ fn block(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], s: Sizes)
     c.now().n_inner = inner as u32
     c.now().n_ins = s.ins as u32
     c.now().n_upvals = upvalues.len as u16
+    c.now().upvalues_at = (words * 8) as u32
     c.now().n_handlers = s.handlers as u32
     c.now().n_lines = s.lines as u32
     c.now().entry = entry_of(vm, c, ins)
-    copy_all<Upvalue>(mut c.room_at<Upvalue>(ins.on(s.ins as u64).at, upvalues.len), upvalues)
+    copy_all<Upvalue>(mut c.room_at<Upvalue>(c.upvalues_from(), upvalues.len), upvalues)
     barrier_cell(mut vm, c.cell())
 }
 
@@ -664,6 +666,7 @@ fn adopt(mut vm: Vm, c: Gc<Code>, from: Gc<Code>) {
     to.n_inner = from.n_inner
     to.n_handlers = from.n_handlers
     to.n_lines = from.n_lines
+    to.upvalues_at = from.upvalues_at
     barrier_cell(mut vm, c.cell())
 }
 

@@ -24,16 +24,18 @@ impl Gc<Code> {
     @inline
     pub fn inner(self, n: u32) -> Gc<Code> { Gc.at(self.k.pick(self.n_k as u64 + n as u64).bits) }
     @inline
+    pub fn upvalues_from(self) -> u64 { self.k.at +% self.upvalues_at as u64 }
+    @inline
     pub fn ins(self) -> Pc { Pc { at: self.k.above(self.n_k as u64 + self.n_inner as u64).at } }
 }
 
 @inline
 pub fn upvalues_of(code: Gc<Code>) -> [Upvalue] {
-    code.items_at<Upvalue>(code.ins().on(code.n_ins as u64).at, 0, code.n_upvals as usize)
+    code.items_at<Upvalue>(code.upvalues_from(), 0, code.n_upvals as usize)
 }
 
 pub fn handlers_of(code: Gc<Code>) -> [Handler] {
-    let at = code.ins().on(code.n_ins as u64).at
+    let at = code.upvalues_from()
     code.items_at<Handler>(at, code.n_upvals as usize *% 4, code.n_handlers as usize)
 }
 
@@ -280,7 +282,12 @@ fn is_revoked(target: Value) -> bool {
 @inline
 pub fn bound_args(b: Gc<Bound>) -> Regs { Regs { at: b.bits + BOUND_BYTES } }
 
-test "the word of an upvalue tells where it comes from"(from: bool, boxed: bool, index: u16, before: u16) {
+test "the word of an upvalue tells where it comes from"(
+    from: bool,
+    boxed: bool,
+    index: u16,
+    before: u16
+) {
     let held = [Upvalue.of(!from, !boxed, before), Upvalue.of(from, boxed, index)]
     let u = half_at(place(held) +% 4)
     expect (u & 1 != 0) == from && u >> 16 == index as u32
