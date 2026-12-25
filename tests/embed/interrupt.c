@@ -4,6 +4,7 @@
 #ifdef _WIN32
 #define NO_THREADS_AFTER_FORK
 #else
+#include <sys/time.h>
 #include <sys/wait.h>
 #endif
 
@@ -81,7 +82,7 @@ static const char *endless[] = {
 	"Array.prototype.concat.call([], { length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true })",
 	"Array.prototype.find.call({ length: 2 ** 53 - 1 }, () => 0)",
 	"Array.prototype.findLast.call({ length: 2 ** 53 - 1 }, () => 0)",
-	"new Array(2 ** 32 - 1).fill(1)",
+	"try { new Array(2 ** 32 - 1).fill(1) } catch (e) { if (!(e instanceof RangeError)) throw e } for (;;);",
 	"JSON.stringify({ get a() { for (;;); } })",
 	"Object.groupBy((function* () { for (;;) yield 1 })(), x => x)",
 	"Iterator.from({ next() { return { done: false } } }).toArray()",
@@ -336,10 +337,13 @@ static void *churn(void *data) {
 	return NULL;
 }
 
+#ifndef CROWD
+#define CROWD 16
+#endif
 static void crowd(void) {
-	pthread_t threads[16];
-	for (int i = 0; i < 16; i++) CHECK(pthread_create(threads + i, NULL, churn, (void *)(size_t)i) == 0);
-	for (int i = 0; i < 16; i++) pthread_join(threads[i], NULL);
+	pthread_t threads[CROWD];
+	for (int i = 0; i < CROWD; i++) CHECK(pthread_create(threads + i, NULL, churn, (void *)(size_t)i) == 0);
+	for (int i = 0; i < CROWD; i++) pthread_join(threads[i], NULL);
 	churn(NULL);
 }
 
@@ -348,25 +352,62 @@ static void crowd(void) {
 #define NO_THREADS_AFTER_FORK
 #endif
 #endif
+static void ends(day_vm *vm) {
+	CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+}
 static void forked(void) {
 #ifndef NO_THREADS_AFTER_FORK
-	day_vm *parent = day_new();
+	day_vm *parent = day_new(), *limited = day_new();
+	CHECK(day_set_time_limit(limited, BUDGET));
+	ends(limited);
 	CHECK(day_set_time_limit(parent, 3600000) && eval_number(parent, "1 + 1") == 2);
-	pid_t child = fork();
-	if (child == 0) {
-		alarm(20);
-		day_vm *own = day_new();
-		CHECK(day_set_time_limit(own, BUDGET) && day_set_time_limit(parent, BUDGET));
-		for (int i = 0; i < 2; i++) {
-			day_vm *vm = i ? parent : own;
-			CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
-			day_free(vm);
+	for (int round = 0; round < 8; round++) {
+		pid_t child = fork();
+		if (child == 0) {
+			alarm(20);
+			if (round % 2 == 0) ends(limited);
+			day_vm *own = day_new();
+			CHECK(day_set_time_limit(own, BUDGET) && day_set_time_limit(parent, BUDGET));
+			ends(own);
+			ends(parent);
+			ends(limited);
+			day_free(limited);
+			day_free(own);
+			day_free(parent);
+			_exit(0);
 		}
-		_exit(0);
+		int status;
+		CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+		ends(limited);
 	}
-	int status;
-	CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+	day_free(limited);
 	day_free(parent);
+#endif
+}
+
+#ifndef NO_THREADS_AFTER_FORK
+static atomic_int ticks;
+static void tick(int number) {
+	volatile char deep[48 << 10];
+	for (size_t i = 0; i < sizeof deep; i += 8) deep[i] = 0x41;
+	atomic_fetch_add(&ticks, number == SIGALRM);
+}
+#endif
+static void ticked(void) {
+#ifndef NO_THREADS_AFTER_FORK
+	struct sigaction before, during = {.sa_handler = tick, .sa_flags = SA_RESTART | SA_ONSTACK};
+	struct itimerval often = {{0, 25}, {0, 25}}, never = {{0, 0}, {0, 0}};
+	day_vm *vm = day_new();
+	CHECK(sigaction(SIGALRM, &during, &before) == 0 && setitimer(ITIMER_REAL, &often, NULL) == 0);
+	double wrong = eval_number(vm,
+		"let kept = [], wrong = 0; const end = Date.now() + 400;"
+		"const grown = n => n ? { n, a: grown(n - 1), b: [n, String(n), { n }] } : null;"
+		"const right = o => !o || o.b[0] === o.n && o.b[1] === String(o.n) && o.b[2].n === o.n && right(o.a);"
+		"for (let i = 0; Date.now() < end; i++) { kept[i % 200] = grown(20); if (!right(kept[i * 7 % kept.length])) wrong++ }"
+		"wrong");
+	CHECK(setitimer(ITIMER_REAL, &never, NULL) == 0 && sigaction(SIGALRM, &before, NULL) == 0);
+	CHECK(wrong == 0 && ticks > 100);
+	day_free(vm);
 #endif
 }
 
@@ -382,6 +423,7 @@ int main(int count, char **arguments) {
 	lines();
 	crowd();
 	forked();
+	ticked();
 	puts("interrupt ok");
 	return 0;
 }

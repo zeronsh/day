@@ -502,31 +502,44 @@ when EMBED {
 		at := e.limit_ns > max(i64) - now ? max(i64) : now + e.limit_ns
 		intrinsics.atomic_store(&e.deadline, at)
 		if intrinsics.atomic_load(&watch.until) <= at { return }
-		watch_wake()
+		watch_wake(vm)
 	}
 
 	@(private = "file")
-	watch: struct { lock: Lock, changed: Signal, until: i64, first: ^VM, thread: Thread, run: uint, running: bool, process: i32 }
+	watch: struct { lock: Lock, changed: Signal, until: i64, first: ^VM, thread: Thread, run: uint, running, forks: bool }
 
 	@(private = "file")
-	watch_own :: proc "contextless" () {
-		me := sys_process()
-		for owner := intrinsics.atomic_load(&watch.process); owner != me; owner = intrinsics.atomic_load(&watch.process) {
-			if owner >= 0 {
-				if _, won := intrinsics.atomic_compare_exchange_strong(&watch.process, owner, -1); won {
-					watch.lock, watch.changed, watch.running = 0, 0, false
-					intrinsics.atomic_store(&watch.process, me)
-					return
-				}
-			}
-			sys_yield()
+	fork_begins :: proc "c" () { lock(&watch.lock) }
+
+	@(private = "file")
+	fork_ends :: proc "c" () { unlock(&watch.lock) }
+
+	@(private = "file")
+	fork_made_this :: proc "c" () {
+		for vm := watch.first; vm != nil; vm = vm.embed.watch.next { intrinsics.atomic_store(&vm.embed.arming, 0) }
+		intrinsics.atomic_store(&watch.until, max(i64))
+		watch.lock, watch.changed, watch.running = 0, 0, false
+	}
+
+	@(private = "file")
+	watch_run :: proc "contextless" () -> bool {
+		if watch.running { return true }
+		if !watch.forks {
+			if !sys_forks(fork_begins, fork_ends, fork_made_this) { return false }
+			watch.forks = true
 		}
+		watch.run += 1
+		watch.thread, watch.running = sys_thread_open(WATCH_STACK, watch_main, rawptr(uintptr(watch.run)))
+		return watch.running
 	}
 
 	@(private = "file")
-	watch_wake :: proc "contextless" () {
+	watch_wake :: proc "contextless" (vm: ^VM) {
 		lock(&watch.lock)
-		signal_all(&watch.changed)
+		if watch_run() { signal_all(&watch.changed) } else {
+			intrinsics.atomic_store(&vm.embed.deadline, DEADLINE_PASSED)
+			interrupt_arm(vm)
+		}
 		unlock(&watch.lock)
 	}
 
@@ -566,15 +579,9 @@ when EMBED {
 
 	@(private = "file")
 	watch_add :: proc "contextless" (vm: ^VM) -> bool {
-		watch_own()
 		lock(&watch.lock)
 		defer unlock(&watch.lock)
-		if !watch.running {
-			watch.run += 1
-			t, started := sys_thread_open(WATCH_STACK, watch_main, rawptr(uintptr(watch.run)))
-			if !started { return false }
-			watch.thread, watch.running = t, true
-		}
+		if !watch_run() { return false }
 		if vm.embed.watch.on { return true }
 		vm.embed.watch = {next = watch.first, on = true}
 		if watch.first != nil { watch.first.embed.watch.prev = vm }
@@ -586,7 +593,6 @@ when EMBED {
 	watch_remove :: proc "contextless" (vm: ^VM) {
 		w := &vm.embed.watch
 		if !w.on { return }
-		watch_own()
 		lock(&watch.lock)
 		if w.prev != nil { w.prev.embed.watch.next = w.next } else { watch.first = w.next }
 		if w.next != nil { w.next.embed.watch.prev = w.prev }
