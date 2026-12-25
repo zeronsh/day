@@ -38,6 +38,7 @@ settled() {
 
 mkdir "$work/engine"
 cp -R "$root"/engine/[!.]* "$work/engine"
+image_version "$work/engine"
 cd "$work/engine"
 case $kind in *stress) perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream ;; esac
 ! grep -q "pub stress: u32 = 0$" heap.dream || perl -pi -e "s/const STRESSES: bool = true/const STRESSES: bool = false/" heap.dream
