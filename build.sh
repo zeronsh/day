@@ -24,6 +24,7 @@ libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sh objects.sh "$mode" "$target" "$work"
+case $target in *-macos) export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;; esac
 case $mode-$target in
   lib*)
     mkdir -p "$out"

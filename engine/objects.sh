@@ -9,6 +9,7 @@ first() { for tool in "$@"; do ! command -v "$tool" || return 0; done; echo "eng
 ar=$(first ar llvm-ar)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+case $target in *-macos) export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;; esac
 c() { $cc -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
 shared() { case $target in *-macos) $cc -dynamiclib "$@" ;; *) $cc -shared "$@" ;; esac; }
 compiled() {
