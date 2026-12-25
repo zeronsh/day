@@ -1,16 +1,19 @@
+use add_text.SLICE_HEAD
 use atom.{SMALL, atom_chars}
 use sizes.CLASS_LEAF
 use chars.{
     Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
 }
-use gc.{alloc, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
+use gc.{alloc, alloc_headed, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
 use frame.Regs
-use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
+use join.{
+    JOIN_MOST, LATIN, from_of, int_len, part_alone, part_before, put_all_before, text_ahead, text_before, put_before, put_int_before
+}
 use layout.{
     Gc, Rope, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, STR_UNIQUE, Slice, Text, Thrown
 }
-use near.{drop_at, lanes_at, look, place}
-use space.put_word
+use near.{drop_at, lanes_at, look, place, put_at}
+use space.{put_word, word_at}
 use std.cpu.{likely, unlikely}
 use throw.range_error
 use vm.{Vm, vm_new}
@@ -18,7 +21,7 @@ use vm.{Vm, vm_new}
 pub const NO_INDEX: u32 = u32.MAX
 pub const TEXT_MOST: usize = 0x1fff_ffe8
 pub const COPY_MOST: usize = 48
-const SLICE_LEAST: usize = 64
+pub const SLICE_LEAST: usize = 64
 const NARROW_HEAD: u64 = STRING as u64 << 32 | STR_LATIN1 as u64 << 40
 pub const BUFFER: u8 = 1
 
@@ -203,7 +206,7 @@ pub fn wrapped_text(mut vm: Vm, before: [u8], middle: Gc<Text>, after: u8) -> Gc
 }
 
 @noinline
-fn wide_char_text(mut vm: Vm, unit: u16) -> Gc<Text>
+pub fn wide_char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     fails Thrown
 {
     if vm.atoms.char_near(unit) is Some(s) { return s }
@@ -219,8 +222,9 @@ pub fn code_point_text(mut vm: Vm, c: u32) -> Gc<Text>
 {
     if c < 0x1_0000 { return char_text(mut vm, c as u16)? }
     let (lead, trail) = surrogates(c)
-    let s = new_wide(mut vm, 2)?
-    s.wide_room(0, 2).copy_from([lead, trail])
+    let s = alloc_leaf(mut vm, 20, STRING)?.to<Text>()
+    leaf_head(s, 2, true)
+    put_at(s.bits +% 16, lead as u32 | trail as u32 << 16)
     s
 }
 
@@ -334,11 +338,7 @@ fn flatten(mut vm: Vm, s: Gc<Text>, room: usize)
         new_wide(mut vm, n)?
     }
     flat.now().len = n as u32
-    if s.is_latin1() {
-        fill(mut flat.narrow_room(0, n), s)
-    } else {
-        fill(mut flat.wide_room(0, n), s)
-    }
+    fill(flat.bits +% 16, unit_place(flat, n), s, !s.is_latin1())
     var slice = s.to<Slice>().now()
     slice.parent = flat
     slice.start = 0
@@ -346,26 +346,22 @@ fn flatten(mut vm: Vm, s: Gc<Text>, room: usize)
     barrier(mut vm, s.cell(), flat.value())
 }
 
-fn fill<U: Unit>(mut to: [U], s: Gc<Text>) {
-    var (from, end) = (0usize, to.len)
-    var s = s
-    while s.is_rope()
-        invariant from <= end && end <= to.len
-    {
+fn fill(start: u64, end: u64, s: Gc<Text>, wide: bool) {
+    var (from, to, s) = (start, end, s)
+    while s.is_rope() {
         let (left, right) = (s.to<Rope>().left, s.to<Rope>().right)
-        let middle = from +| left.len as usize
-        if middle > end { return }
+        let middle = from +% (left.len as u64 << wide as u32)
         if left.len > right.len {
-            fill(mut to[middle..end], right)
-            end = middle
+            fill(middle, to, right, wide)
+            to = middle
             s = left
         } else {
-            fill(mut to[from..middle], left)
+            fill(from, middle, left, wide)
             from = middle
             s = right
         }
     }
-    U.put(mut to[from..end], leaf_chars(s))
+    part_alone(to, s, wide)
 }
 
 @inline
@@ -410,30 +406,35 @@ pub fn concat_any(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> Gc<Text>
     if b.len == 0 { return a }
     let n = a.len as usize + b.len as usize
     if n > TEXT_MOST { fail too_long(mut vm) }
-    let latin1 = a.flags & b.flags & STR_LATIN1 != 0
-    if n <= COPY_MOST && !a.is_rope() && !b.is_rope() {
-        let s = if latin1 { new_narrow(mut vm, n)? } else { new_wide(mut vm, n)? }
-        leaf_put(s, 0, leaf_chars(a))
-        leaf_put(s, a.len as usize, leaf_chars(b))
+    let wide = a.flags & b.flags & STR_LATIN1 == 0
+    let ropes = (a.flags | b.flags) & STR_ROPE != 0
+    if n <= COPY_MOST && !ropes {
+        let bytes = 16 + (n << wide as u32)
+        let s = alloc_leaf(mut vm, bytes, STRING)?.to<Text>()
+        let end = s.bits +% bytes as u64
+        text_before(text_before(end, b, wide), a, wide)
+        leaf_head(s, n as u32, wide)
         return s
     }
-    if !b.is_rope() && b.len <= a.len / 2 {
+    if b.len <= a.len / 2 && !b.is_rope() {
         if a.is_rope() && a.to<Rope>().left.len >= a.to<Rope>().right.len {
             flatten(mut vm, a, room_for(n))?
         }
-        if a.is_slice() && append(mut vm, a, b, n, latin1)? is Some(s) { return s }
+        if a.is_slice() && append(mut vm, a, b, n, !wide)? is Some(s) { return s }
     }
-    let s = alloc(mut vm, 32, STRING)?.to<Rope>()
-    var to = s.now()
-    to.text.cell.flags = STR_ROPE | (if latin1 { STR_LATIN1 } else { 0 })
-    to.text.len = n as u32
-    to.text.idx = NO_INDEX
-    to.left = a
-    to.right = b
+    let s = alloc_headed(mut vm, 32, ROPE_HEAD ^ (wide as u64 *% LATIN))?
+    put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
+    put_word(s.bits +% 16, a.bits)
+    put_word(s.bits +% 24, b.bits)
     s.to<Text>()
 }
 
+const ROPE_HEAD: u64 = STRING as u64 << 32 | (STR_ROPE | STR_LATIN1) as u64 << 40
+
 fn room_for(n: usize) -> usize { min(max(n * 2, 128), TEXT_MOST) }
+
+@inline
+fn unit_place(s: Gc<Text>, n: usize) -> u64 { s.bits +% text_bytes(s, n) as u64 }
 
 fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, latin1: bool) -> Gc<Text>?
     fails Thrown
@@ -446,10 +447,14 @@ fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, latin1: bool) -> Gc<Te
     }
     if end + b.len as usize > held.idx as usize && !buffer_wider(mut vm, held, a, b.len as usize) {
         held = buffer(mut vm, room_for(n), latin1)?
-        leaf_put(held, 0, leaf_chars(a))
+        part_alone(unit_place(held, a.len as usize), a, !latin1)
         end = a.len as usize
     }
-    leaf_put(held, end, leaf_chars(b))
+    if b.len <= 8 && end + 16 <= held.idx as usize {
+        text_ahead(unit_place(held, end), b, !latin1)
+    } else {
+        part_alone(unit_place(held, end + b.len as usize), b, !latin1)
+    }
     held.now().len = (end + b.len as usize) as u32
     Some(new_slice(mut vm, held, end + b.len as usize - n, n)?)
 }
@@ -467,13 +472,10 @@ fn buffer_wider(mut vm: Vm, held: Gc<Text>, a: Gc<Text>, more: usize) -> bool {
 fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
     fails Thrown
 {
-    let s = alloc(mut vm, 32, STRING)?.to<Slice>()
-    var to = s.now()
-    to.text.cell.flags = STR_SLICE | parent.flags & STR_LATIN1
-    to.text.len = n as u32
-    to.text.idx = NO_INDEX
-    to.parent = parent
-    to.start = start as u64
+    let s = alloc_headed(mut vm, 32, SLICE_HEAD & (~LATIN | word_at(parent.bits)))?
+    put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
+    put_word(s.bits +% 16, parent.bits)
+    put_word(s.bits +% 24, start as u64)
     s.to<Text>()
 }
 
@@ -486,10 +488,10 @@ pub fn short_piece_near(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Te
 }
 
 @inline
-fn units_place(text: Chars) -> u64 { if text is Wide(units) { place(units) } else { 0 } }
+pub fn units_place(text: Chars) -> u64 { if text is Wide(units) { place(units) } else { 0 } }
 
 @inline
-fn is_latin1_near(at: u64, n: usize) -> bool {
+pub fn is_latin1_near(at: u64, n: usize) -> bool {
     var i = 0usize
     loop
         decreases n -| i
@@ -602,7 +604,12 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
     }
     let grows =
         appends && !parts.get(0).is_int() && Gc<Text>.at(parts.get(0).bits).len as usize > COPY_MOST
-    if likely(differs & (STR_LATIN1 | STR_ROPE) == 0 && n -% 2 < WEAVE_MOST && !grows) {
+    let apart = grows || n -% 2 >= WEAVE_MOST
+    if unlikely(differs & STR_ROPE != 0) && !apart {
+        flatten_parts(mut vm, parts, count)?
+        differs &= STR_LATIN1
+    }
+    if likely(differs & (STR_LATIN1 | STR_ROPE) == 0 && !apart) {
         let r = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
         var end = r.bits +% n
         for j in 0..count {
@@ -621,32 +628,49 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
         narrow_head(r, n as u32)
         return r
     }
-    weave(mut vm, parts, count, n, grows, differs & STR_LATIN1 != 0)?
+    if apart { chained(mut vm, parts, count)? } else { weave(mut vm, parts, count, n)? }
 }
 
 const WEAVE_MOST: u64 = 1024
 
 @noinline
-fn weave(mut vm: Vm, parts: Regs, count: u64, n: u64, grows: bool, wide: bool) -> Gc<Text>
+fn chained(mut vm: Vm, parts: Regs, count: u64) -> Gc<Text>
+    fails Thrown
+{
+    var all = vm.empty()
+    for j in 0..count {
+        let v = parts.pick(j)
+        let next = if v.is_int() {
+            text_of_int(mut vm, v.to_int() as i64)?
+        } else {
+            Gc.at(v.bits)
+        }
+        all = concat(mut vm, all, next)?
+    }
+    all
+}
+
+@noinline
+fn flatten_parts(mut vm: Vm, parts: Regs, count: u64)
     fails Thrown
 {
     for j in 0..count {
         let v = parts.pick(j)
-        if v.is_int() { parts.put(j, text_of_int(mut vm, v.to_int() as i64)?.value()) }
+        if !v.is_int() { let _ = vm.chars_near(Gc.at(v.bits))? }
     }
-    if n > WEAVE_MOST || grows || n < 2 {
-        var all = vm.empty()
-        for j in 0..count { all = concat(mut vm, all, Gc.at(parts.pick(j).bits))? }
-        return all
-    }
-    let made = if wide { new_wide(mut vm, n as usize)? } else { new_narrow(mut vm, n as usize)? }
-    var at = 0usize
+}
+
+@noinline
+fn weave(mut vm: Vm, parts: Regs, count: u64, n: u64) -> Gc<Text>
+    fails Thrown
+{
+    let r = alloc_leaf(mut vm, 16 + n as usize * 2, STRING)?.to<Text>()
+    var end = r.bits +% 16 +% n *% 2
     for j in 0..count {
-        let part = vm.chars(Gc.at(parts.pick(j).bits))?
-        leaf_put(made, at, part)
-        at += part.len()
+        end = part_before(end, parts.pick(count - 1 - j), true)
     }
-    made
+    leaf_head(r, n as u32, true)
+    r
 }
 
 fn plain(mut vm: Vm, s: Gc<Text>) -> Vec<u16>

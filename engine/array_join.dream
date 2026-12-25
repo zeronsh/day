@@ -16,11 +16,14 @@ use layout.{
     Text, Thrown, TypedArray
 }
 use native.arg
+use frame.Regs
 use gc.alloc_leaf
-use join.{int_len, put_all_before, put_int_before}
+use add_text.{FORM, NOT_LEAF, TEXT_HEAD}
+use join.{LATIN, int_len, part_before, put_all_before}
+use space.word_at
 use property.get_known
 use species.Made
-use string.{TEXT_MOST, char_text, narrow_head, new_narrow, too_long}
+use string.{TEXT_MOST, char_text, leaf_head, new_narrow, too_long}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -65,14 +68,18 @@ impl Vm {
     }
 }
 
-fn width_of(v: Value) -> u64? {
+const DOUBLES: u32 = 256
+
+fn width_of(v: Value, mut form: u32) -> u64? {
     if v.is_int() { return Some(int_len(v.to_int()) as u64) }
     if v.string() is Some(s) {
-        let flat = s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1
-        return if flat { Some(s.len as u64) } else { None }
+        form |= (s.flags ^ STR_LATIN1) as u32
+        return Some(s.len as u64)
     }
     if v.is_nullish() || v == EMPTY { return Some(0) }
-    if v.is_double() { Some(F64_ROOM as u64) } else { None }
+    if !v.is_double() { return None }
+    form |= DOUBLES
+    Some(F64_ROOM as u64)
 }
 
 fn typed_value(view: Gc<TypedArray>, i: i64) -> Value {
@@ -113,37 +120,60 @@ fn laid(mut vm: Vm, o: Gc<Object>, len: u32, between: Gc<Text>, most: usize) -> 
     cut_down(mut vm, out, Narrow(out.narrow(0, (at -% from) as usize)))?
 }
 
+@noinline
+fn parts_woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, n: u64, wide: bool) -> Gc<Text>
+    fails Thrown
+{
+    let size = wide as u32
+    let bytes = 16 + (n << size)
+    let out = alloc_leaf(mut vm, bytes as usize, STRING)?.to<Text>()
+    let alike = TEXT_HEAD | if wide { 0 } else { LATIN }
+    let same = word_at(between.bits) & (NOT_LEAF | LATIN) == alike
+    let gap = between.len << size
+    var end = out.bits +% bytes
+    let parts = Regs { at: o.element(0).at }
+    var left = o.extent().len as u64
+    while left != 0
+        decreases left
+    {
+        left -= 1
+        let v = parts.pick(left)
+        let whole = v.is_cell()
+        if whole && word_at(v.bits) & (NOT_LEAF | LATIN) == alike {
+            let more = Gc<Text>.at(v.bits).len << size
+            put_all_before(end -% 16, v.bits, more)
+            end = end -% more as u64
+        } else if whole || v.is_int() {
+            end = part_before(end, v, wide)
+        }
+        if left == 0 { break }
+        if same {
+            put_all_before(end -% 16, between.bits, gap)
+            end = end -% gap as u64
+        } else {
+            end = part_before(end, between.value(), wide)
+        }
+    }
+    leaf_head(out, n as u32, wide)
+    out
+}
+
 fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
     fails Thrown
 {
-    let Some(gap) = width_of(between.value()) else { return None }
+    var form = 0u32
+    let Some(gap) = width_of(between.value(), mut form) else { return None }
     var n = (o.count() -% 1) as u64 *% gap
-    var exact = true
     for v in o.values() {
-        let Some(width) = width_of(v) else { return None }
+        let Some(width) = width_of(v, mut form) else { return None }
         n +%= width
-        exact = exact && !v.is_double()
     }
-    if n < 2 || n > TEXT_MOST as u64 { return None }
-    if !exact { return Some(laid(mut vm, o, o.extent().len, between, n as usize)?) }
-    let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
-    var end = out.bits +% n
-    for i in (0..o.extent().len).rev() {
-        let v = o.element_get(i)
-        if v.is_int() {
-            end = put_int_before(end +% 16, v.to_int()) -% 16
-        } else if v.is_cell() {
-            let s: Gc<Text> = Gc.at(v.bits)
-            put_all_before(end, s.bits, s.len)
-            end = end -% s.len as u64
-        }
-        if gap != 0 && i != 0 {
-            put_all_before(end, between.bits, between.len)
-            end = end -% gap
-        }
+    if n < 2 || n > TEXT_MOST as u64 || form & STR_ROPE as u32 != 0 { return None }
+    if form & DOUBLES == 0 {
+        return Some(parts_woven(mut vm, o, between, n, form & STR_LATIN1 as u32 != 0)?)
     }
-    narrow_head(out, n as u32)
-    Some(out)
+    if form & (STR_LATIN1 | STR_SLICE) as u32 != 0 { return None }
+    Some(laid(mut vm, o, o.extent().len, between, n as usize)?)
 }
 
 @noinline
@@ -198,8 +228,8 @@ pub fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool)
     }
     if len == 0 { return vm.empty().value() }
     if !local && o.kind() == TYPED_ARRAY && len <= AT_ONCE {
-        if !is_big(o.to<TypedArray>().elem) && width_of(between.value()) is Some(gap) {
-            let most = len as usize *% (F64_ROOM + gap as usize)
+        if !is_big(o.to<TypedArray>().elem) && between.cell.flags & FORM == STR_LATIN1 {
+            let most = len as usize *% (F64_ROOM + between.len as usize)
             return laid(mut vm, o, len as u32, between, most)?.value()
         }
     }

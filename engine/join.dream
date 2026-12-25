@@ -1,7 +1,11 @@
-use layout.{Gc, Text}
-use raw.{load, load_lanes, store, store_lanes}
+use layout.{Gc, STR_LATIN1, Text}
+use quick_string.{bytes_from, units_from}
+use raw.{load, load_lanes, move_bytes, place, store, store_lanes}
+use space.word_at
+use value.Value
 
 pub const JOIN_MOST: u32 = 16
+const FAR: u64 = 128
 
 @inline
 pub fn put_before(end: u64, s: Gc<Text>) {
@@ -80,6 +84,106 @@ pub fn put_all_before(end: u64, held: u64, n: u32) {
         left -= JOIN_MOST
         to = to -% JOIN_MOST as u64
         from = from -% JOIN_MOST as u64
+    }
+}
+
+pub const LATIN: u64 = STR_LATIN1 as u64 << 40
+
+@inline
+pub fn from_of(s: Gc<Text>, head: u64) -> u64 {
+    if head & LATIN != 0 { bytes_from(head, s.value()) } else { units_from(head, s.value()) }
+}
+
+@inline
+pub fn put_back(end: u64, from: u64, n: u64) -> u64 {
+    let start = end -% n
+    if n >= 128 {
+        move_bytes(start, from, n as usize)
+        return start
+    }
+    var k = n
+    while k > 0
+        decreases k
+    {
+        store_lanes(start +% k -% 16, load_lanes<u8, 16>(from +% k -% 16))
+        k = k -| 16
+    }
+    start
+}
+
+@inline
+pub fn part_before(end: u64, v: Value, wide: bool) -> u64 {
+    if !v.is_int() { return text_before(end, Gc.at(v.bits), wide) }
+    let start = put_int_before(end, v.to_int())
+    if !wide { return start }
+    let n = end -% start
+    let digits = load_lanes<u8, 16>(end -% 16).to<u16>()
+    store_lanes(end -% 16, digits.high<8>())
+    if n > 8 { store_lanes(end -% 32, digits.low<8>()) }
+    end -% n *% 2
+}
+
+@inline
+fn widened(from: u64) -> Simd<u8, 16> { load_lanes<u8, 8>(from).to<u16>().view_as() }
+
+@noinline
+pub fn text_before(end: u64, s: Gc<Text>, wide: bool) -> u64 {
+    let head = word_at(s.bits)
+    let (from, n) = (from_of(s, head), s.len as u64)
+    let start = end -% (n << wide as u32)
+    var k = n
+    if head & LATIN == 0 || !wide {
+        k = end -% start
+        if k > FAR {
+            move_bytes(start, from, k as usize)
+            return start
+        }
+        while k > 16
+            decreases k
+        {
+            k -= 16
+            store_lanes(start +% k, load_lanes<u8, 16>(from +% k))
+        }
+        if n << wide as u32 >= 16 { k = 16 }
+        store_lanes(start +% k -% 16, load_lanes<u8, 16>(from +% k -% 16))
+        return start
+    }
+    while k > 16
+        decreases k
+    {
+        k -= 16
+        store_lanes(start +% k *% 2, load_lanes<u8, 16>(from +% k).to<u16>())
+    }
+    if k > 8 {
+        k -= 8
+        store_lanes(start +% k *% 2, widened(from +% k))
+    }
+    if n >= 8 { k = 8 }
+    store_lanes(start +% k *% 2 -% 16, widened(from +% k -% 8))
+    start
+}
+
+@noinline
+pub fn part_alone(end: u64, s: Gc<Text>, wide: bool) {
+    let size = s.len as u64 << wide as u32
+    if size >= 16 {
+        text_before(end, s, wide)
+        return
+    }
+    let before = end -% size -% 16
+    let kept = load_lanes<u8, 16>(before)
+    text_before(end, s, wide)
+    store_lanes(before, kept)
+}
+
+@inline
+pub fn text_ahead(to: u64, s: Gc<Text>, wide: bool) {
+    let head = word_at(s.bits)
+    let from = from_of(s, head)
+    if head & LATIN == 0 || !wide {
+        store_lanes(to, load_lanes<u8, 16>(from))
+    } else {
+        store_lanes(to, widened(from))
     }
 }
 

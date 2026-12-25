@@ -1,15 +1,17 @@
-use interp.{ADD, KR, RI, RK, RR}
-use join.{JOIN_MOST, append_int, int_len, put_ahead, put_all_before, put_before, put_int_before}
-use bytecode.Ins
+use atom.SMALL
+use calls.op_unwind
+use interp.{KR, RI, RK, RR}
+use join.{JOIN_MOST, LATIN, append_int, int_len, put_ahead, put_all_before, put_before, put_int_before, text_before}
 use frame.Regs
-use layout.{Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown}
-use slow.{arith_any, left_of, op_arith_any, right_of}
+use layout.{Cell, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown}
+use slow.op_arith_any
 use step
 use space.{put_word, word_at}
 use std.cpu.unlikely
-use step.{give, go, jump, op, slow_set}
+use std.macros.{Code, Tokens}
 use numbers.place_of
-use string.{BUFFER, COPY_MOST, concat_any, NO_INDEX, narrow_head}
+use step.{give, go, jump, op, sync}
+use string.{BUFFER, COPY_MOST, concat_any, NO_INDEX, leaf_head, narrow_head, text_of_int}
 use value.Value
 use vm.Vm
 
@@ -59,8 +61,11 @@ pub fn op_add_text() {
         (k.get(pc.third(i)), r.get(pc.second(i)))
     }
     if (a.bits | b.bits) & m != 0 { jump! { op_add_number } }
-    if word_at(b.bits) >> 32 & HEADS != LEAF_HEAD { jump! { op_add_texts } }
     let (s, u): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
+    if word_at(b.bits) >> 32 & HEADS != LEAF_HEAD {
+        if s.len > COPY_MOST as u32 { jump! { op_add_far } }
+        jump! { op_add_parts }
+    }
     let (kind, more) = (word_at(a.bits) >> 32 & HEADS, u.len)
     if more > JOIN_MOST { jump! { op_add_texts } }
     if kind == LEAF_HEAD {
@@ -76,7 +81,10 @@ pub fn op_add_text() {
         r.set(i.target(), cell.value())
         go! {}
     }
-    if kind != SLICED || more == 0 { jump! { op_add_texts } }
+    if kind != SLICED || more == 0 {
+        if s.len > COPY_MOST as u32 { jump! { op_add_far } }
+        jump! { op_add_parts }
+    }
     let whole = s.to<Slice>()
     let held = whole.parent
     let end = whole.start +% s.len as u64
@@ -97,13 +105,7 @@ pub fn op_add_text() {
 @noinline
 fn op_add_texts() {
     let form = i.op_byte() as usize / 16
-    let (a, b) = if form == RR {
-        (r.get(pc.second(i)), r.get(pc.third(i)))
-    } else if form == RK {
-        (r.get(pc.second(i)), k.get(pc.third(i)))
-    } else {
-        (k.get(pc.third(i)), r.get(pc.second(i)))
-    }
+    let (a, b) = sides! { form }
     let both = word_at(a.bits) << 16 & HEADS << 48 | word_at(b.bits) >> 32 & HEADS
     let (s, u): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
     let n = s.len as u64 + u.len as u64
@@ -113,9 +115,9 @@ fn op_add_texts() {
     let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize % 64, STRING) else {
         jump! { op_add_far }
     }
-    let end = cell.bits +% 16 +% n
-    put_all_before(end -% 16, u.bits, u.len)
-    put_all_before(end -% 16 -% u.len as u64, s.bits, s.len)
+    let end = cell.bits +% n
+    put_all_before(end, u.bits, u.len)
+    put_all_before(end -% u.len as u64, s.bits, s.len)
     narrow_head(cell.to(), n as u32)
     r.set(i.target(), cell.value())
     go! {}
@@ -123,17 +125,28 @@ fn op_add_texts() {
 
 @op
 @noinline
-fn op_add_far() { slow_set! { added(mut vm, i, r, k) } }
-
-fn added(mut vm: Vm, i: Ins, r: Regs, k: Regs) -> Value
-    fails Thrown
-{
+fn op_add_parts() {
     let form = i.op_byte() as usize / 16
-    let (a, b) = (left_of(i, r, k, form), right_of(i, r, k, form))
-    let (s, u): (Gc<Text>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
-    if s.cell.kind != STRING || u.cell.kind != STRING { return arith_any(mut vm, ADD, a, b)? }
-    concat_any(mut vm, s, u)?.value()
+    let (a, b) = sides! { form }
+    let (x, y) = (word_at(a.bits), word_at(b.bits))
+    let n = Gc<Text>.at(a.bits).len as u64 + Gc<Text>.at(b.bits).len as u64
+    if (x ^ TEXT_HEAD | x ^ y) & NOT_FLAT | x & y & LATIN != 0 || n -% 2 > COPY_MOST as u64 - 2 {
+        jump! { op_add_far }
+    }
+    let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize % 56 * 2, STRING) else {
+        jump! { op_add_far }
+    }
+    text_before(text_before(cell.bits +% 16 +% n *% 2, Gc.at(b.bits), true), Gc.at(a.bits), true)
+    leaf_head(cell.to(), n as u32, true)
+    r.set(i.target(), cell.value())
+    go! {}
 }
+
+pub const TEXT_HEAD: u64 = STRING as u64 << 32
+const NOT_TEXT: u64 = 0xff << 32
+const SLICE_BIT: u64 = (STR_SLICE as u64) << 40
+const NOT_FLAT: u64 = (0xff | (STR_ROPE as u64) << 8) << 32
+pub const NOT_LEAF: u64 = (0xff | (STR_ROPE | STR_SLICE) as u64 << 8) << 32
 
 macro sides(form: Tokens) -> Code {
     let (i, r, k, pc) = (Code.ident("i"), Code.ident("r"), Code.ident("k"), Code.ident("pc"))
@@ -153,6 +166,60 @@ macro sides(form: Tokens) -> Code {
             )
         }
     }
+}
+
+@noinline
+fn both_told(mut vm: Vm, a: Value, b: Value) -> Gc<Text>
+    fails Thrown
+{
+    concat_any(mut vm, told(mut vm, a)?, told(mut vm, b)?)?
+}
+
+@inline
+fn told(mut vm: Vm, v: Value) -> Gc<Text>
+    fails Thrown
+{
+    if v.is_cell() { return Gc.at(v.bits) }
+    let small = v.to_int() as u32 as usize
+    if small < SMALL && vm.atoms.small.read(small).get() is Some(s) { return s }
+    text_of_int(mut vm, v.to_int() as i64)?
+}
+
+macro made(input: Tokens) -> Code {
+    let (vm, i, r) = (Code.ident("vm"), Code.ident("i"), Code.ident("r"))
+    quote {
+        sync(mut $vm, $(Code.ident("pc")), $r, $(Code.ident("k")))
+        let $(Code.ident("acc")) = 0.0
+        match try $input {
+            Ok(made) => {
+                $r.set($i.target(), made.value())
+                go! {}
+            }
+            Err(_) => jump! { op_unwind }
+        }
+    }
+}
+
+@op
+@noinline
+fn op_add_far() {
+    let form = i.op_byte() as usize / 16
+    let (a, b) = sides! { form }
+    let (x, y) = (word_at(a.bits), word_at(b.bits))
+    if (x ^ TEXT_HEAD | x ^ y) & NOT_TEXT != 0 { jump! { op_arith_any } }
+    made! { concat_any(mut vm, Gc.at(a.bits), Gc.at(b.bits)) }
+}
+
+@op
+@noinline
+fn op_add_told() {
+    let form = i.op_byte() as usize / 16
+    let (a, b) = sides! { form }
+    let v = if a.bits >= t { b } else { a }
+    if (a.bits < t && b.bits < t) || v.bits & m != 0 || word_at(v.bits) & NOT_TEXT != TEXT_HEAD {
+        jump! { op_arith_any }
+    }
+    made! { both_told(mut vm, a, b) }
 }
 
 @op
@@ -182,10 +249,10 @@ pub fn op_add_number() {
                 give! { Value { bits: vm.atoms.chars[48 + whole.bits as usize % 16].bits } }
             }
         }
-        if n -% 2 > JOIN_MOST * 2 - 2 { jump! { op_arith_any } }
+        if n -% 2 > JOIN_MOST * 2 - 2 { jump! { op_add_told } }
     }
     let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize % 64, STRING) else {
-        jump! { op_arith_any }
+        jump! { op_add_told }
     }
     let end = cell.bits +% 16 +% n as u64
     put_piece(end, b, t)
@@ -209,9 +276,9 @@ fn op_append_number() {
         held.len as u64 != end ||
         end +% 16 > held.idx as u64
     {
-        jump! { op_arith_any }
+        jump! { op_add_told }
     }
-    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_arith_any } }
+    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_add_told } }
     let to = held.bits +% 16 +% end
     if b.bits >= t {
         append_int(to, more, b.bits as u32 as i32)
