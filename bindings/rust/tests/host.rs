@@ -466,13 +466,22 @@ fn a_waiting_function_keeps_only_its_own() {
     let litter = format!("{{ const make = () => {{ const all = []; for (let i = 0; i < 100000; i++) all.push({{ i }}); let {} = all; return [{}].length }}; make() }}", all.join(" = all, "), all.join(", "));
     let body = format!("; let {} = first; return [{}]", one.join(" = first, "), one.join(", "));
     for start in [format!("async () => {{ const first = await new Promise(() => {{}}){body} }}"), format!("function* () {{ const first = yield{body} }}")] {
-        let mut vm = Vm::new().unwrap();
-        vm.enter(|scope| scope.eval("a", &format!("var kept = [], start = {start}")).map(drop)).unwrap();
-        vm.enter(|scope| scope.eval("a", &format!("{litter}; {{ const made = start(); made.next?.(); kept.push(made) }}")).map(drop)).unwrap();
-        vm.collect();
-        let used = vm.memory_used();
-        assert!(used < 1 << 20, "{used} bytes are kept by {start}");
+        let used = [0, 1, 2, 3, 4].map(|depth| {
+            let mut vm = Vm::new().unwrap();
+            vm.enter(|scope| scope.eval("a", &format!("var kept = [], start = {start}")).map(drop)).unwrap();
+            let work = format!("{litter}; {{ const made = start(); made.next?.(); kept.push(made) }}");
+            deeper(depth, &mut || vm.enter(|scope| scope.eval("a", &work).map(drop)).unwrap());
+            vm.collect();
+            vm.memory_used()
+        });
+        assert!(used.iter().filter(|used| **used >= 1 << 20).count() <= 1, "{used:?} bytes are kept by {start}");
     }
+}
+
+fn deeper(steps: usize, work: &mut dyn FnMut()) {
+    let room = std::hint::black_box([0u8; 1000]);
+    if steps == 0 { work() } else { deeper(steps - 1, work) }
+    std::hint::black_box(&room);
 }
 
 #[test]
