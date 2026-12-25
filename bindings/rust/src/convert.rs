@@ -43,20 +43,24 @@ pub struct Bytes(pub Vec<u8>);
 
 const SAFE_INTEGER: f64 = 9007199254740991.0;
 const ARRAY_AT_ONCE: usize = 4096;
+const ITEMS_PER_SCOPE: usize = 16;
 
 impl Type {
+    #[inline]
     pub(crate) fn of(scope: &Scope<'_>, value: Value<'_>) -> Type {
         unsafe { Value::new(value.raw()) }.kind(scope)
     }
 }
 
 impl<'s> FromJs<'s> for Value<'s> {
+    #[inline]
     fn from_js(_: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         Ok(value)
     }
 }
 
 impl<'s> IntoJs<'s> for Value<'s> {
+    #[inline]
     fn into_js(self, _: &Scope<'s>) -> Result<Value<'s>> {
         Ok(self)
     }
@@ -64,12 +68,14 @@ impl<'s> IntoJs<'s> for Value<'s> {
 
 impl<'s> FromJs<'s> for () {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(_: &Scope<'s>, _: Value<'s>) -> Result<Self> {
         Ok(())
     }
 }
 
 impl<'s> IntoJs<'s> for () {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         Ok(scope.undefined())
     }
@@ -77,6 +83,7 @@ impl<'s> IntoJs<'s> for () {
 
 impl<'s> FromJs<'s> for bool {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         match value.kind(scope) {
             Type::Boolean => Ok(value.truthy(scope)),
@@ -86,11 +93,13 @@ impl<'s> FromJs<'s> for bool {
 }
 
 impl<'s> IntoJs<'s> for bool {
+    #[inline]
     fn into_js(self, _: &Scope<'s>) -> Result<Value<'s>> {
         Ok(unsafe { Value::new(raw::day_boolean(self)) })
     }
 }
 
+#[inline]
 pub(crate) fn number(scope: &Scope<'_>, value: Value<'_>) -> Option<f64> {
     let mut number = 0.0;
     (Type::of(scope, value) == Type::Number && unsafe { raw::day_to_number(scope.raw(), value.raw(), &mut number) }).then_some(number)
@@ -105,12 +114,14 @@ pub(crate) fn wide(scope: &Scope<'_>, value: Value<'_>) -> Option<i128> {
 
 impl<'s> FromJs<'s> for f64 {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         number(scope, value).ok_or_else(|| Error::conversion(scope, "a number", value))
     }
 }
 
 impl<'s> IntoJs<'s> for f64 {
+    #[inline]
     fn into_js(self, _: &Scope<'s>) -> Result<Value<'s>> {
         Ok(unsafe { Value::new(raw::day_number(self)) })
     }
@@ -118,12 +129,14 @@ impl<'s> IntoJs<'s> for f64 {
 
 impl<'s> FromJs<'s> for f32 {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         f64::from_js(scope, value).map(|number| number as f32)
     }
 }
 
 impl<'s> IntoJs<'s> for f32 {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         f64::from(self).into_js(scope)
     }
@@ -133,19 +146,23 @@ macro_rules! integers {
     ($($integer:ty: $name:literal;)*) => { $(
         impl<'s> FromJs<'s> for $integer {
             const OWNED: Owned<Self> = Owned::YES;
+            #[inline]
             fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
                 let integer = match number(scope, value) {
-                    Some(number) if number.fract() == 0.0 && number.abs() <= SAFE_INTEGER => Some(number as i128),
-                    Some(_) => None,
-                    None => wide(scope, value),
+                    Some(number) => {
+                        let whole = number as i64;
+                        if whole as f64 == number && (size_of::<$integer>() <= 4 || number.abs() <= SAFE_INTEGER) { <$integer>::try_from(whole).ok() } else { None }
+                    }
+                    None => wide(scope, value).and_then(|wide| <$integer>::try_from(wide).ok()),
                 };
-                integer.and_then(|integer| <$integer>::try_from(integer).ok()).ok_or_else(|| Error::conversion(scope, $name, value))
+                integer.ok_or_else(|| Error::conversion(scope, $name, value))
             }
         }
 
         impl<'s> IntoJs<'s> for $integer {
+            #[inline]
             fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
-                if (self as f64).abs() <= SAFE_INTEGER {
+                if size_of::<$integer>() <= 4 || (self as f64).abs() <= SAFE_INTEGER {
                     return (self as f64).into_js(scope);
                 }
                 let wide = self as i128;
@@ -172,24 +189,28 @@ integers! {
 
 impl<'s> FromJs<'s> for String {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         value.string(scope).ok_or_else(|| Error::conversion(scope, "a string", value))
     }
 }
 
 impl<'s> IntoJs<'s> for &str {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         scope.checked(unsafe { raw::day_string(scope.raw(), self.as_ptr().cast(), self.len()) })
     }
 }
 
 impl<'s> IntoJs<'s> for String {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         self.as_str().into_js(scope)
     }
 }
 
 impl<'s> IntoJs<'s> for &String {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         self.as_str().into_js(scope)
     }
@@ -197,17 +218,20 @@ impl<'s> IntoJs<'s> for &String {
 
 impl<'s, T: FromJs<'s>> FromJs<'s> for Option<T> {
     const OWNED: Owned<Self> = Owned::like(T::OWNED);
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         if value.is_nullish(scope) { Ok(None) } else { T::from_js(scope, value).map(Some) }
     }
 }
 
 impl<'s, T: IntoJs<'s>> IntoJs<'s> for Option<T> {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         self.map_or_else(|| Ok(scope.undefined()), |value| value.into_js(scope))
     }
 }
 
+#[inline]
 pub(crate) fn brief<'s, R>(scope: &Scope<'s>, owned: bool, visit: impl FnOnce() -> R) -> R {
     let frame = owned.then(|| unsafe { scope.frame() });
     let result = visit();
@@ -215,17 +239,39 @@ pub(crate) fn brief<'s, R>(scope: &Scope<'s>, owned: bool, visit: impl FnOnce() 
     result
 }
 
+#[inline]
+fn in_scopes<I: Iterator>(scope: &Scope<'_>, owned: bool, items: &mut I, mut visit: impl FnMut(I::Item) -> Result<()>) -> Result<()> {
+    let mut more = true;
+    while more {
+        brief(scope, owned, || -> Result<()> {
+            for _ in 0..ITEMS_PER_SCOPE {
+                match items.next() {
+                    Some(item) => visit(item)?,
+                    None => {
+                        more = false;
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 impl<'s, T: FromJs<'s>> FromJs<'s> for Vec<T> {
     const OWNED: Owned<Self> = Owned::like(T::OWNED);
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         if !value.is_array(scope) {
             return Err(Error::conversion(scope, "an array", value));
         }
         let length = value.length(scope)?;
         let mut items = Vec::with_capacity(length.min(ARRAY_AT_ONCE));
-        for index in 0..length {
-            items.push(brief(scope, T::OWNED.is(), || value.get(scope, index)?.to(scope)).map_err(|error: Error| error.context(format_args!("item {index}")))?);
-        }
+        in_scopes(scope, T::OWNED.is(), &mut (0..length), |index| {
+            items.push(value.get(scope, index).and_then(|item| item.to(scope)).map_err(|error: Error| error.context(format_args!("item {index}")))?);
+            Ok(())
+        })?;
         Ok(items)
     }
 }
@@ -239,19 +285,16 @@ pub(crate) fn array<'s>(scope: &Scope<'s>, length: usize, mut items: impl Iterat
     }
     let list = scope.array(&[])?;
     let mut index = 0;
-    loop {
-        let more = brief(scope, true, || match items.next() {
-            Some(item) => list.set(scope, index, item?).map(|()| true),
-            None => Ok(false),
-        })?;
-        if !more {
-            return Ok(list);
-        }
+    in_scopes(scope, true, &mut items, |item| {
+        list.set(scope, index, item?)?;
         index += 1;
-    }
+        Ok(())
+    })?;
+    Ok(list)
 }
 
 impl<'s, T: IntoJs<'s>> IntoJs<'s> for Vec<T> {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         array(scope, self.len(), self.into_iter().map(|item| item.into_js(scope)))
     }
@@ -262,23 +305,23 @@ fn from_entries<'s, V: FromJs<'s>, M: Default>(scope: &Scope<'s>, value: Value<'
         return Err(Error::conversion(scope, "an object", value));
     }
     let mut map = M::default();
-    for key in value.keys(scope)? {
-        let item = brief(scope, V::OWNED.is(), || value.get(scope, &key)?.to(scope)).map_err(|error: Error| error.context(&key))?;
+    in_scopes(scope, V::OWNED.is(), &mut value.keys(scope)?.into_iter(), |key| {
+        let item = value.get(scope, &key).and_then(|item| item.to(scope)).map_err(|error: Error| error.context(&key))?;
         insert(&mut map, key, item);
-    }
+        Ok(())
+    })?;
     Ok(map)
 }
 
-fn into_entries<'s, K: AsRef<str>, V: IntoJs<'s>>(scope: &Scope<'s>, entries: impl Iterator<Item = (K, V)>) -> Result<Value<'s>> {
+fn into_entries<'s, K: AsRef<str>, V: IntoJs<'s>>(scope: &Scope<'s>, mut entries: impl Iterator<Item = (K, V)>) -> Result<Value<'s>> {
     let object = scope.object()?;
-    for (key, item) in entries {
-        brief(scope, true, || object.define(scope, key.as_ref(), item))?;
-    }
+    in_scopes(scope, true, &mut entries, |(key, item)| object.define(scope, key.as_ref(), item))?;
     Ok(object)
 }
 
 impl<'s, V: FromJs<'s>, H: BuildHasher + Default> FromJs<'s> for HashMap<String, V, H> {
     const OWNED: Owned<Self> = Owned::like(V::OWNED);
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         from_entries(scope, value, |map: &mut Self, key, item| drop(map.insert(key, item)))
     }
@@ -286,18 +329,21 @@ impl<'s, V: FromJs<'s>, H: BuildHasher + Default> FromJs<'s> for HashMap<String,
 
 impl<'s, V: FromJs<'s>> FromJs<'s> for BTreeMap<String, V> {
     const OWNED: Owned<Self> = Owned::like(V::OWNED);
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         from_entries(scope, value, |map: &mut Self, key, item| drop(map.insert(key, item)))
     }
 }
 
 impl<'s, K: AsRef<str> + Eq + Hash, V: IntoJs<'s>, H: BuildHasher> IntoJs<'s> for HashMap<K, V, H> {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         into_entries(scope, self.into_iter())
     }
 }
 
 impl<'s, K: AsRef<str> + Ord, V: IntoJs<'s>> IntoJs<'s> for BTreeMap<K, V> {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         into_entries(scope, self.into_iter())
     }
@@ -308,6 +354,7 @@ unsafe extern "C" fn release_bytes(data: *mut c_void) {
 }
 
 impl<'s> IntoJs<'s> for Bytes {
+    #[inline]
     fn into_js(self, scope: &Scope<'s>) -> Result<Value<'s>> {
         let mut bytes = self.0;
         let (data, length) = (bytes.as_mut_ptr(), bytes.len());
@@ -326,6 +373,7 @@ impl<'s> IntoJs<'s> for Bytes {
 
 impl<'s> FromJs<'s> for Bytes {
     const OWNED: Owned<Self> = Owned::YES;
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         let mut length = 0;
         let data = unsafe { raw::day_bytes(scope.raw(), value.raw(), &mut length) };

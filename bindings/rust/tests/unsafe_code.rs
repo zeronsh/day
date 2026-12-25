@@ -140,6 +140,40 @@ fn references_and_scopes() {
 }
 
 #[test]
+fn references_dropped_everywhere() {
+    let (mut one, mut two) = (Vm::new().unwrap(), Vm::new().unwrap());
+    let left = one.enter(|scope| {
+        let first = scope.hold(scope.value("first").unwrap());
+        let copy = first.clone();
+        drop(first);
+        assert_eq!(copy.get(scope).unwrap().to::<String>(scope).unwrap(), "first");
+        let again = copy.clone();
+        std::thread::scope(|threads| drop(threads.spawn(move || drop(copy))));
+        assert_eq!(again.get(scope).unwrap().to::<String>(scope).unwrap(), "first");
+        let outer = scope.hold(scope.value("outer").unwrap());
+        let inner = two.enter(|within| {
+            drop(outer);
+            let late = scope.hold(scope.value("late").unwrap());
+            assert_eq!(late.get(within).err().unwrap().kind(), ErrorKind::Foreign);
+            (late, within.hold(within.global()), within.hold(within.global()))
+        });
+        assert_eq!(inner.0.get(scope).unwrap().to::<String>(scope).unwrap(), "late");
+        scope.set("keeper", scope.host((again, scope.hold(scope.global()))).unwrap()).unwrap();
+        let kept = scope.function("kept", { let held = inner.0.clone(); move |_, ()| { let _ = &held; Ok(()) } }).unwrap();
+        scope.set("kept", kept).unwrap();
+        inner
+    });
+    let copies: Vec<Ref> = [&left.0, &left.1, &left.0].map(Ref::clone).into();
+    drop(two);
+    let dropping = std::thread::spawn(move || drop(left));
+    drop(one);
+    let last = copies[0].clone();
+    drop(copies);
+    dropping.join().unwrap();
+    std::thread::spawn(move || drop(last.clone())).join().unwrap();
+}
+
+#[test]
 fn futures() {
     let mut vm = Vm::new().unwrap();
     let mut polled = false;

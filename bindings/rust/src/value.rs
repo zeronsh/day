@@ -3,6 +3,7 @@ use crate::error::Result;
 use crate::function::IntoArgs;
 use crate::raw;
 use crate::scope::Scope;
+use std::borrow::Cow;
 use std::ffi::{c_char, c_int, CString};
 use std::marker::PhantomData;
 
@@ -50,6 +51,7 @@ pub enum PromiseState<'s> {
     Rejected(Value<'s>),
 }
 
+#[inline]
 pub(crate) unsafe fn slice<'a>(data: *const u8, length: usize) -> &'a [u8] {
     if data.is_null() || length == 0 {
         return &[];
@@ -61,67 +63,129 @@ pub(crate) fn cstring(text: &str) -> CString {
     CString::new(text).unwrap_or_else(|_| CString::new(text.replace('\0', "\u{fffd}")).unwrap_or_default())
 }
 
-pub(crate) fn text(mut bytes: Vec<u8>) -> String {
-    if std::str::from_utf8(&bytes).is_err() {
-        for i in 2..bytes.len() {
-            if bytes[i - 2] == 0xed && bytes[i - 1] >= 0xa0 {
-                bytes[i - 2..=i].copy_from_slice("\u{fffd}".as_bytes());
-            }
+pub(crate) fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| mended(error.into_bytes()))
+}
+
+#[cold]
+fn mended(mut bytes: Vec<u8>) -> String {
+    for i in 2..bytes.len() {
+        if bytes[i - 2] == 0xed && bytes[i - 1] >= 0xa0 {
+            bytes[i - 2..=i].copy_from_slice("\u{fffd}".as_bytes());
         }
     }
     String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
+const SURROGATE_LEAD: u8 = 0xed;
+const BLOCK: usize = 16;
+const SHORT: usize = 256;
+
+#[inline(always)]
+fn holds_lead(block: &[u8]) -> bool {
+    block.iter().fold(false, |found, &byte| found | (byte == SURROGATE_LEAD))
+}
+
+#[inline(always)]
+fn may_hold_surrogates(bytes: &[u8]) -> bool {
+    let wide = bytes.chunks_exact(BLOCK * 8);
+    let rest = wide.remainder();
+    match bytes.last_chunk::<BLOCK>() {
+        Some(last) => holds_lead(last) || rest.chunks_exact(BLOCK).any(holds_lead) || { wide }.any(holds_lead),
+        None => holds_lead(bytes),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn may_hold_surrogates_avx2(bytes: &[u8]) -> bool {
+    may_hold_surrogates(bytes)
+}
+
+fn long_may_hold_surrogates(bytes: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { may_hold_surrogates_avx2(bytes) };
+    }
+    may_hold_surrogates(bytes)
+}
+
+unsafe fn text_of_engine(bytes: Vec<u8>) -> String {
+    if long_may_hold_surrogates(&bytes) {
+        return text(bytes);
+    }
+    debug_assert!(std::str::from_utf8(&bytes).is_ok());
+    unsafe { String::from_utf8_unchecked(bytes) }
+}
+
 const NAME_INLINE: usize = 64;
 
+#[inline(always)]
+fn holds_zero(bytes: &[u8]) -> bool {
+    bytes.iter().fold(false, |found, &byte| found | (byte == 0))
+}
+
+#[inline(always)]
 fn with_name<R>(name: &str, found: impl FnOnce(*const c_char) -> R) -> Option<R> {
     let bytes = name.as_bytes();
-    if bytes.contains(&0) {
+    if holds_zero(bytes) {
         return None;
     }
-    if bytes.len() < NAME_INLINE {
-        let mut buffer = [0u8; NAME_INLINE];
-        buffer[..bytes.len()].copy_from_slice(bytes);
-        return Some(found(buffer.as_ptr().cast()));
+    if bytes.len() >= NAME_INLINE {
+        return Some(found(cstring(name).as_ptr()));
     }
-    CString::new(bytes).ok().map(|name| found(name.as_ptr()))
+    let mut buffer = [0u8; NAME_INLINE];
+    buffer[..bytes.len()].copy_from_slice(bytes);
+    Some(found(buffer.as_ptr().cast()))
+}
+
+pub(crate) fn with_cstr<R>(text: &str, found: impl Fn(*const c_char) -> R) -> R {
+    with_name(text, &found).unwrap_or_else(|| found(cstring(text).as_ptr()))
 }
 
 pub trait Key<'s> {
     fn to_value(&self, scope: &Scope<'s>) -> Result<Value<'s>>;
+    #[inline(always)]
     fn as_name(&self) -> Option<&str> {
         None
     }
 }
 
 impl<'s> Key<'s> for str {
+    #[inline]
     fn to_value(&self, scope: &Scope<'s>) -> Result<Value<'s>> {
         self.into_js(scope)
     }
+    #[inline(always)]
     fn as_name(&self) -> Option<&str> {
         Some(self)
     }
 }
 
 impl<'s> Key<'s> for String {
+    #[inline]
     fn to_value(&self, scope: &Scope<'s>) -> Result<Value<'s>> {
         self.as_str().into_js(scope)
     }
+    #[inline(always)]
     fn as_name(&self) -> Option<&str> {
         Some(self)
     }
 }
 
 impl<'s> Key<'s> for Value<'s> {
+    #[inline]
     fn to_value(&self, _: &Scope<'s>) -> Result<Value<'s>> {
         Ok(*self)
     }
 }
 
 impl<'s, K: Key<'s> + ?Sized> Key<'s> for &K {
+    #[inline]
     fn to_value(&self, scope: &Scope<'s>) -> Result<Value<'s>> {
         (**self).to_value(scope)
     }
+    #[inline(always)]
     fn as_name(&self) -> Option<&str> {
         (**self).as_name()
     }
@@ -129,6 +193,7 @@ impl<'s, K: Key<'s> + ?Sized> Key<'s> for &K {
 
 macro_rules! number_keys {
     ($($number:ty)*) => { $(impl<'s> Key<'s> for $number {
+        #[inline]
         fn to_value(&self, scope: &Scope<'s>) -> Result<Value<'s>> {
             (*self as f64).into_js(scope)
         }
@@ -137,14 +202,17 @@ macro_rules! number_keys {
 number_keys!(i32 u32 usize f64);
 
 impl<'s> Value<'s> {
+    #[inline]
     pub(crate) unsafe fn new(raw: raw::day_value) -> Value<'s> {
         Value { raw, scope: PhantomData }
     }
 
+    #[inline]
     pub(crate) fn raw(self) -> raw::day_value {
         self.raw
     }
 
+    #[inline]
     pub fn kind(self, scope: &Scope<'s>) -> Type {
         match unsafe { raw::day_typeof(scope.raw(), self.raw) } {
             raw::DAY_NULL => Type::Null,
@@ -159,34 +227,42 @@ impl<'s> Value<'s> {
         }
     }
 
+    #[inline]
     pub fn is_nullish(self, scope: &Scope<'s>) -> bool {
         matches!(self.kind(scope), Type::Undefined | Type::Null)
     }
 
+    #[inline]
     pub fn is_object(self, scope: &Scope<'s>) -> bool {
         matches!(self.kind(scope), Type::Object | Type::Function)
     }
 
+    #[inline]
     pub fn is_function(self, scope: &Scope<'s>) -> bool {
         self.kind(scope) == Type::Function
     }
 
+    #[inline]
     pub fn is_array(self, scope: &Scope<'s>) -> bool {
         unsafe { raw::day_is_array(scope.raw(), self.raw) }
     }
 
+    #[inline]
     pub fn equals(self, scope: &Scope<'s>, other: Value<'s>) -> bool {
         unsafe { raw::day_equal(scope.raw(), self.raw, other.raw) }
     }
 
+    #[inline]
     pub fn truthy(self, scope: &Scope<'s>) -> bool {
         unsafe { raw::day_to_boolean(scope.raw(), self.raw) }
     }
 
+    #[inline]
     pub fn to<T: FromJs<'s>>(self, scope: &Scope<'s>) -> Result<T> {
         T::from_js(scope, self)
     }
 
+    #[inline]
     pub fn to_number(self, scope: &Scope<'s>) -> Result<f64> {
         let mut number = 0.0;
         scope.done(unsafe { raw::day_to_number(scope.raw(), self.raw, &mut number) })?;
@@ -214,38 +290,47 @@ impl<'s> Value<'s> {
         copied
     }
 
+    #[inline]
     pub(crate) fn string(self, scope: &Scope<'s>) -> Option<String> {
-        self.read(scope, |bytes| text(bytes.to_vec()), text)
+        self.read(scope, |text| text.into_owned())
     }
 
+    #[inline]
     pub fn with_str<R>(self, scope: &Scope<'s>, visit: impl FnOnce(&str) -> R) -> Option<R> {
-        let visit = std::cell::Cell::new(Some(visit));
-        let run = |found: &str| visit.take().map(|visit| visit(found));
-        self.read(
-            scope,
-            |bytes| match std::str::from_utf8(bytes) {
-                Ok(found) => run(found),
-                Err(_) => run(&text(bytes.to_vec())),
-            },
-            |bytes| run(&text(bytes)),
-        )?
+        self.read(scope, |text| visit(&text))
     }
 
-    fn read<R>(self, scope: &Scope<'s>, short: impl FnOnce(&[u8]) -> R, long: impl FnOnce(Vec<u8>) -> R) -> Option<R> {
-        let mut small = [std::mem::MaybeUninit::<u8>::uninit(); 256];
-        let length = unsafe { raw::day_utf8(scope.raw(), self.raw, small.as_mut_ptr().cast(), small.len()) };
+    #[inline]
+    fn read<R>(self, scope: &Scope<'s>, visit: impl FnOnce(Cow<'_, str>) -> R) -> Option<R> {
+        let mut small = [std::mem::MaybeUninit::<u8>::uninit(); SHORT];
+        small[..BLOCK].fill(std::mem::MaybeUninit::new(0));
+        let length = unsafe { raw::day_utf8(scope.raw(), self.raw, small.as_mut_ptr().cast(), SHORT) };
         if length == usize::MAX {
             return None;
         }
-        if length <= small.len() {
-            return Some(short(unsafe { slice(small.as_ptr().cast(), length) }));
+        if length > SHORT {
+            return Some(visit(Cow::Owned(self.long(scope, length))));
         }
-        let mut bytes: Vec<u8> = Vec::with_capacity(length);
-        let filled = unsafe { raw::day_utf8(scope.raw(), self.raw, bytes.as_mut_ptr().cast(), length) };
-        unsafe { bytes.set_len(filled.min(length)) };
-        Some(long(bytes))
+        let looked_at = unsafe { std::slice::from_raw_parts(small.as_ptr().cast::<u8>(), length.max(BLOCK)) };
+        let bytes = &looked_at[..length];
+        let suspect = if length <= BLOCK { holds_lead(&looked_at[..BLOCK]) } else { may_hold_surrogates(bytes) };
+        if suspect {
+            return Some(visit(Cow::Owned(text(bytes.to_vec()))));
+        }
+        debug_assert!(std::str::from_utf8(bytes).is_ok());
+        Some(visit(Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) })))
     }
 
+    fn long(self, scope: &Scope<'s>, length: usize) -> String {
+        let mut bytes: Vec<u8> = Vec::with_capacity(length);
+        let filled = unsafe { raw::day_utf8(scope.raw(), self.raw, bytes.as_mut_ptr().cast(), length) };
+        unsafe {
+            bytes.set_len(filled.min(length));
+            text_of_engine(bytes)
+        }
+    }
+
+    #[inline(always)]
     pub fn get(self, scope: &Scope<'s>, key: impl Key<'s>) -> Result<Value<'s>> {
         if let Some(value) = key.as_name().and_then(|name| with_name(name, |name| unsafe { raw::day_get(scope.raw(), self.raw, name) })) {
             return scope.checked(value);
@@ -254,6 +339,7 @@ impl<'s> Value<'s> {
         scope.checked(unsafe { raw::day_get_key(scope.raw(), self.raw, key.raw) })
     }
 
+    #[inline(always)]
     pub fn set(self, scope: &Scope<'s>, key: impl Key<'s>, value: impl IntoJs<'s>) -> Result<()> {
         let value = value.into_js(scope)?;
         if let Some(ok) = key.as_name().and_then(|name| with_name(name, |name| unsafe { raw::day_set(scope.raw(), self.raw, name, value.raw) })) {
@@ -263,11 +349,13 @@ impl<'s> Value<'s> {
         scope.done(unsafe { raw::day_set_key(scope.raw(), self.raw, key.raw, value.raw) })
     }
 
+    #[inline]
     pub fn remove(self, scope: &Scope<'s>, key: impl Key<'s>) -> Result<()> {
         let key = key.to_value(scope)?;
         scope.done(unsafe { raw::day_delete(scope.raw(), self.raw, key.raw) })
     }
 
+    #[inline]
     pub fn define(self, scope: &Scope<'s>, key: impl Key<'s>, value: impl IntoJs<'s>) -> Result<()> {
         self.define_with(scope, key, value, raw::DAY_WRITABLE | raw::DAY_ENUMERABLE | raw::DAY_CONFIGURABLE)
     }
@@ -298,19 +386,23 @@ impl<'s> Value<'s> {
         self.get(scope, "length")?.to(scope)
     }
 
+    #[inline]
     pub fn call(self, scope: &Scope<'s>, args: impl IntoArgs<'s>) -> Result<Value<'s>> {
         self.call_on(scope, scope.undefined(), args)
     }
 
+    #[inline]
     pub fn call_on(self, scope: &Scope<'s>, this: Value<'s>, args: impl IntoArgs<'s>) -> Result<Value<'s>> {
         let result = args.with_args(scope, |args| unsafe { raw::day_call(scope.raw(), self.raw, this.raw, args.as_ptr().cast(), args.len()) })?;
         scope.checked(result)
     }
 
+    #[inline(always)]
     pub fn call_method(self, scope: &Scope<'s>, name: impl Key<'s>, args: impl IntoArgs<'s>) -> Result<Value<'s>> {
         self.get(scope, name)?.call_on(scope, self, args)
     }
 
+    #[inline]
     pub fn construct(self, scope: &Scope<'s>, args: impl IntoArgs<'s>) -> Result<Value<'s>> {
         let result = args.with_args(scope, |args| unsafe { raw::day_construct(scope.raw(), self.raw, args.as_ptr().cast(), args.len()) })?;
         scope.checked(result)

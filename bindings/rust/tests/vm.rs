@@ -151,6 +151,86 @@ fn references() {
 }
 
 #[test]
+fn references_kept_by_host_objects() {
+    let mut vm = Vm::new().unwrap();
+    vm.set_memory_limit(64 << 20);
+    vm.enter(|scope| -> Result<()> {
+        scope.set("keep", scope.raw_function("keep", 1, |scope, args| scope.host((scope.hold(args[0]), vec![0u8; 100])))?)?;
+        for _ in 0..20 {
+            scope.eval("a", "for (let i = 0; i < 5000; i++) keep({ i, text: 'x'.repeat(50) + i })")?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    vm.collect();
+    vm.collect();
+    vm.enter(|scope| drop(scope.hold(scope.global())));
+    vm.collect();
+    assert!(vm.memory_used() < 2 << 20, "{}", vm.memory_used());
+}
+
+#[test]
+fn texts_of_every_length() {
+    let mut vm = Vm::new().unwrap();
+    vm.enter(|scope| -> Result<()> {
+        let make = scope.eval("a", "(before, middle, after) => 'x'.repeat(before) + middle + 'y'.repeat(after)")?;
+        for (middle, told) in [("a", "a"), ("\u{d55c}", "\u{d55c}"), ("\u{1f600}", "\u{1f600}"), ("\u{e9}", "\u{e9}")] {
+            for (before, after) in lengths() {
+                let text = make.call(scope, (before, middle, after))?;
+                let wanted = "x".repeat(before) + told + &"y".repeat(after);
+                assert_eq!(text.to::<String>(scope)?, wanted);
+                assert_eq!(text.with_str(scope, str::to_owned), Some(wanted));
+            }
+        }
+        for half in ["'\\ud800'", "'\\udfff'", "'\\udc00\\ud800'"] {
+            let half = scope.eval("a", half)?;
+            let told = "\u{fffd}".repeat(half.length(scope)?);
+            for (before, after) in lengths() {
+                let text = make.call(scope, (before, half, after))?;
+                let wanted = "x".repeat(before) + &told + &"y".repeat(after);
+                assert_eq!(text.to::<String>(scope)?, wanted);
+                assert_eq!(text.with_str(scope, str::to_owned), Some(wanted));
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn lengths() -> impl Iterator<Item = (usize, usize)> {
+    let sizes = [0, 1, 7, 12, 13, 14, 15, 16, 17, 31, 32, 47, 100, 125, 128, 129, 240, 253, 254, 256, 300, 600];
+    sizes.into_iter().flat_map(move |before| sizes.into_iter().map(move |after| (before, after)))
+}
+
+#[test]
+fn whole_numbers() {
+    let mut vm = Vm::new().unwrap();
+    vm.enter(|scope| -> Result<()> {
+        let number = |number: f64| scope.value(number);
+        assert_eq!(number(-0.0)?.to::<i32>(scope)?, 0);
+        assert_eq!(number(-2147483648.0)?.to::<i32>(scope)?, i32::MIN);
+        assert_eq!(number(4294967295.0)?.to::<u32>(scope)?, u32::MAX);
+        assert_eq!(number(9007199254740991.0)?.to::<i64>(scope)?, 9007199254740991);
+        assert_eq!(number(-9007199254740991.0)?.to::<isize>(scope)?, -9007199254740991);
+        for wrong in [0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 9007199254740992.0, 9.3e18, -9.3e18, 1e300] {
+            assert!(number(wrong)?.to::<i64>(scope).is_err() && number(wrong)?.to::<u64>(scope).is_err(), "{wrong}");
+            assert!(number(wrong)?.to::<i32>(scope).is_err() && number(wrong)?.to::<u8>(scope).is_err(), "{wrong}");
+        }
+        assert!(number(-1.0)?.to::<u64>(scope).is_err() && number(256.0)?.to::<u8>(scope).is_err());
+        assert_eq!(number(f64::from(i32::MAX))?.to::<i32>(scope)?, i32::MAX);
+        for wide in [i64::MIN, i64::MAX, -1, 0] {
+            assert_eq!(scope.value(wide)?.to::<i64>(scope)?, wide);
+        }
+        let map: BTreeMap<String, usize> = (0..100).map(|i| (format!("key{i}"), i)).collect();
+        assert_eq!(scope.value(map.clone())?.to::<BTreeMap<String, usize>>(scope)?, map);
+        let list: Vec<usize> = (0..5000).collect();
+        assert_eq!(scope.value(list.clone())?.to::<Vec<usize>>(scope)?, list);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn functions() {
     let dropped = Count::new();
     let mut vm = Vm::new().unwrap();

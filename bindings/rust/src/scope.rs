@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::function::{self, Args, FromArgs};
 use crate::raw;
 use crate::reference::{Ref, Resolver};
-use crate::value::{cstring, Value};
+use crate::value::{with_cstr, Value};
 use crate::vm::{set_time_limit, Core};
 use std::ffi::c_char;
 use std::marker::PhantomData;
@@ -24,12 +24,14 @@ pub struct Nested<'i, 's: 'i> {
 
 impl<'i> Deref for Nested<'i, '_> {
     type Target = Scope<'i>;
+    #[inline]
     fn deref(&self) -> &Scope<'i> {
         &self.scope
     }
 }
 
 impl<'i> DerefMut for Nested<'i, '_> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut Scope<'i> {
         &mut self.scope
     }
@@ -41,6 +43,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    #[inline]
     pub fn close(self, keep: raw::day_value) -> raw::day_value {
         let kept = unsafe { raw::day_close_scope(self.vm, self.scope, keep) };
         std::mem::forget(self);
@@ -49,28 +52,34 @@ impl Frame {
 }
 
 impl Drop for Frame {
+    #[inline]
     fn drop(&mut self) {
         unsafe { raw::day_close_scope(self.vm, self.scope, raw::day_undefined()) };
     }
 }
 
 impl<'s> Scope<'s> {
+    #[inline]
     pub(crate) unsafe fn new(core: &Core) -> Scope<'s> {
         Scope { core, raw: core.raw, brand: PhantomData }
     }
 
+    #[inline]
     pub(crate) fn core(&self) -> &Core {
         unsafe { &*self.core }
     }
 
+    #[inline]
     pub(crate) fn raw(&self) -> *mut raw::day_vm {
         self.raw
     }
 
+    #[inline]
     pub(crate) unsafe fn frame(&self) -> Frame {
         Frame { vm: self.raw, scope: unsafe { raw::day_open_scope(self.raw) } }
     }
 
+    #[inline]
     pub(crate) fn checked(&self, value: raw::day_value) -> Result<Value<'s>> {
         if unsafe { raw::day_typeof(self.raw, value) } == raw::DAY_EXCEPTION {
             return Err(self.take_error());
@@ -78,14 +87,17 @@ impl<'s> Scope<'s> {
         Ok(unsafe { Value::new(value) })
     }
 
+    #[inline]
     pub(crate) fn done(&self, ok: bool) -> Result<()> {
         if ok { Ok(()) } else { Err(self.take_error()) }
     }
 
+    #[cold]
     pub(crate) fn take_error(&self) -> Error {
         Error::caught(self, unsafe { Value::new(raw::day_take_exception(self.raw)) })
     }
 
+    #[inline]
     pub fn nested<R>(&mut self, visit: impl for<'i> FnOnce(&mut Nested<'i, 's>) -> R) -> R {
         let frame = unsafe { self.frame() };
         let result = visit(&mut Nested { scope: unsafe { Scope::new(self.core()) }, outer: PhantomData });
@@ -93,6 +105,7 @@ impl<'s> Scope<'s> {
         result
     }
 
+    #[inline]
     pub fn nested_value(&mut self, visit: impl for<'i> FnOnce(&mut Nested<'i, 's>) -> Result<Value<'i>>) -> Result<Value<'s>> {
         let frame = unsafe { self.frame() };
         let kept = visit(&mut Nested { scope: unsafe { Scope::new(self.core()) }, outer: PhantomData })?.raw();
@@ -100,49 +113,52 @@ impl<'s> Scope<'s> {
     }
 
     pub fn eval(&self, name: &str, source: &str) -> Result<Value<'s>> {
-        let name = cstring(name);
-        self.checked(unsafe { raw::day_eval(self.raw, name.as_ptr(), source.as_ptr().cast::<c_char>(), source.len()) })
+        self.checked(with_cstr(name, |name| unsafe { raw::day_eval(self.raw, name, source.as_ptr().cast::<c_char>(), source.len()) }))
     }
 
     pub fn compile(&self, name: &str, source: &str) -> Result<Value<'s>> {
-        let name = cstring(name);
-        self.checked(unsafe { raw::day_compile(self.raw, name.as_ptr(), source.as_ptr().cast::<c_char>(), source.len()) })
+        self.checked(with_cstr(name, |name| unsafe { raw::day_compile(self.raw, name, source.as_ptr().cast::<c_char>(), source.len()) }))
     }
 
     pub fn eval_module(&self, name: &str, source: &str) -> Result<Value<'s>> {
-        let name = cstring(name);
-        self.checked(unsafe { raw::day_eval_module(self.raw, name.as_ptr(), source.as_ptr().cast::<c_char>(), source.len()) })
+        self.checked(with_cstr(name, |name| unsafe { raw::day_eval_module(self.raw, name, source.as_ptr().cast::<c_char>(), source.len()) }))
     }
 
     pub fn import(&self, specifier: &str) -> Result<Value<'s>> {
-        let specifier = cstring(specifier);
-        self.checked(unsafe { raw::day_import(self.raw, specifier.as_ptr()) })
+        self.checked(with_cstr(specifier, |specifier| unsafe { raw::day_import(self.raw, specifier) }))
     }
 
+    #[inline]
     pub fn global(&self) -> Value<'s> {
         unsafe { Value::new(raw::day_global(self.raw)) }
     }
 
+    #[inline]
     pub fn undefined(&self) -> Value<'s> {
         unsafe { Value::new(raw::day_undefined()) }
     }
 
+    #[inline]
     pub fn null(&self) -> Value<'s> {
         unsafe { Value::new(raw::day_null()) }
     }
 
+    #[inline]
     pub fn object(&self) -> Result<Value<'s>> {
         self.checked(unsafe { raw::day_object(self.raw) })
     }
 
+    #[inline]
     pub fn array(&self, values: &[Value<'s>]) -> Result<Value<'s>> {
         self.checked(unsafe { raw::day_array(self.raw, values.as_ptr().cast(), values.len()) })
     }
 
+    #[inline]
     pub fn value(&self, value: impl IntoJs<'s>) -> Result<Value<'s>> {
         value.into_js(self)
     }
 
+    #[inline]
     pub fn hold(&self, value: Value<'s>) -> Ref {
         Ref::new(self, value)
     }

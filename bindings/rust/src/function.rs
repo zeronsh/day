@@ -1,8 +1,9 @@
 use crate::convert::{FromJs, IntoJs};
 use crate::error::{contain, Error, Result};
 use crate::raw;
+use crate::reference::Entry;
 use crate::scope::Scope;
-use crate::value::{cstring, Value};
+use crate::value::{with_cstr, Value};
 use crate::vm::Core;
 use std::ffi::{c_int, c_void};
 use std::ops::Deref;
@@ -16,23 +17,28 @@ pub struct Args<'c> {
 }
 
 impl<'c> Args<'c> {
+    #[inline]
     unsafe fn new(from: &'c raw::day_arguments) -> Args<'c> {
         let values = if from.count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(from.values.cast(), from.count) } };
         unsafe { Args { this: Value::new(from.this), target: Value::new(from.target), values } }
     }
 
+    #[inline]
     pub fn this(&self) -> Value<'c> {
         self.this
     }
 
+    #[inline]
     pub fn new_target(&self) -> Value<'c> {
         self.target
     }
 
+    #[inline]
     pub fn arg(&self, scope: &Scope<'c>, index: usize) -> Value<'c> {
         self.values.get(index).copied().unwrap_or_else(|| scope.undefined())
     }
 
+    #[inline]
     pub fn to<T: FromJs<'c>>(&self, scope: &Scope<'c>, index: usize) -> Result<T> {
         self.arg(scope, index).to(scope).map_err(|error| error.context(format_args!("argument {}", index + 1)))
     }
@@ -40,6 +46,7 @@ impl<'c> Args<'c> {
 
 impl<'c> Deref for Args<'c> {
     type Target = [Value<'c>];
+    #[inline]
     fn deref(&self) -> &[Value<'c>] {
         self.values
     }
@@ -55,6 +62,7 @@ pub trait IntoArgs<'s> {
 }
 
 impl<'s> IntoArgs<'s> for &[Value<'s>] {
+    #[inline]
     fn with_args<R>(self, _: &Scope<'s>, call: impl FnOnce(&[Value<'s>]) -> R) -> Result<R> {
         Ok(call(self))
     }
@@ -65,6 +73,7 @@ macro_rules! tuples {
         impl<'c, $($name: FromJs<'c>),*> FromArgs<'c> for ($($name,)*) {
             const COUNT: usize = $count;
             #[allow(unused_variables, clippy::unused_unit)]
+            #[inline]
             fn from_args(scope: &Scope<'c>, args: Args<'c>) -> Result<Self> {
                 Ok(($(args.to::<$name>(scope, $index)?,)*))
             }
@@ -72,6 +81,7 @@ macro_rules! tuples {
 
         impl<'s, $($name: IntoJs<'s>),*> IntoArgs<'s> for ($($name,)*) {
             #[allow(unused_variables)]
+            #[inline]
             fn with_args<R0>(self, scope: &Scope<'s>, call: impl FnOnce(&[Value<'s>]) -> R0) -> Result<R0> {
                 Ok(call(&[$(self.$index.into_js(scope)?),*]))
             }
@@ -112,6 +122,7 @@ where
 }
 
 unsafe extern "C" fn release<F>(data: *mut c_void) {
+    let _entry = Entry::nowhere();
     contain(|| drop(unsafe { Box::from_raw(data.cast::<Closure<F>>()) }));
 }
 
@@ -133,7 +144,8 @@ pub(crate) fn create<'s, F>(scope: &Scope<'s>, name: &str, length: usize, functi
 where
     F: for<'c> Fn(&mut Scope<'c>, Args<'c>) -> Result<Value<'c>> + Send + 'static,
 {
-    let name = cstring(name);
     let callback = callback(scope, function);
-    scope.checked(unsafe { raw::day_function(scope.raw(), name.as_ptr(), length.min(c_int::MAX as usize) as c_int, callback.invoke, callback.data, Some(callback.release)) })
+    scope.checked(with_cstr(name, |name| unsafe {
+        raw::day_function(scope.raw(), name, length.min(c_int::MAX as usize) as c_int, callback.invoke, callback.data, Some(callback.release))
+    }))
 }

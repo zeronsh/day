@@ -2,8 +2,9 @@ use crate::convert::IntoJs;
 use crate::raw;
 use crate::reference::Ref;
 use crate::scope::Scope;
-use crate::value::{cstring, Type, Value};
+use crate::value::{with_cstr, Type, Value};
 use std::any::Any;
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
@@ -31,9 +32,20 @@ pub enum ErrorKind {
 
 pub struct Error(Box<Repr>);
 
+fn common(name: &str) -> Cow<'static, str> {
+    match ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError"].into_iter().find(|common| *common == name) {
+        Some(common) => common.into(),
+        None => name.to_string().into(),
+    }
+}
+
+fn trace_start(text: &str) -> Option<usize> {
+    text.as_bytes().windows(8).position(|bytes| bytes == b"\n    at ").map(|at| at + 1)
+}
+
 struct Repr {
     kind: ErrorKind,
-    name: String,
+    name: Cow<'static, str>,
     message: String,
     stack: String,
     thrown: Option<Ref>,
@@ -42,7 +54,7 @@ struct Repr {
 }
 
 impl Error {
-    pub(crate) fn new(kind: ErrorKind, name: &str, message: impl Into<String>) -> Error {
+    pub(crate) fn new(kind: ErrorKind, name: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Error {
         Error(Box::new(Repr {
             kind,
             name: name.into(),
@@ -125,16 +137,27 @@ impl Error {
                     raw::day_take_exception(vm);
                     return None;
                 }
-                Some(Value::new(part).string(scope).unwrap_or_default())
+                Some(Value::new(part))
             };
-            let trace = |text: &str| text.find("\n    at ").map_or(String::new(), |at| text[at + 1..].into());
-            let (name, message, stack) = (part(c"name"), part(c"message"), part(c"stack"));
-            let told = if name.is_none() || message.is_none() || stack.is_none() { value.inspect(scope) } else { String::new() };
-            let first = told.split("\n    at ").next().unwrap_or_default();
-            let (told_name, told_message) = first.split_once(": ").filter(|(name, _)| name.chars().all(char::is_alphanumeric)).unwrap_or(("", first));
-            error.0.name = name.unwrap_or_else(|| told_name.into());
-            error.0.message = message.unwrap_or_else(|| told_message.into());
-            error.0.stack = trace(stack.as_ref().unwrap_or(&told));
+            let name = part(c"name").map(|name| name.with_str(scope, common).unwrap_or_default());
+            let [message, stack] = [c"message", c"stack"].map(|name| part(name).map(|part| part.string(scope).unwrap_or_default()));
+            let whole = name.is_some() && message.is_some() && stack.is_some();
+            let told = if whole { String::new() } else { value.inspect(scope) };
+            if !whole {
+                let first = &told[..trace_start(&told).map_or(told.len(), |at| at - 1)];
+                let (told_name, told_message) = first.split_once(": ").filter(|(name, _)| name.chars().all(char::is_alphanumeric)).unwrap_or(("", first));
+                error.0.name = told_name.to_string().into();
+                error.0.message = told_message.into();
+            }
+            if let Some(name) = name {
+                error.0.name = name;
+            }
+            if let Some(message) = message {
+                error.0.message = message;
+            }
+            let mut stack = stack.unwrap_or(told);
+            stack.drain(..trace_start(&stack).unwrap_or(stack.len()));
+            error.0.stack = stack;
         }
         if error.0.name.is_empty() && error.0.message.is_empty() {
             error.0.message = value.string(scope).unwrap_or_else(|| value.inspect(scope));
@@ -156,14 +179,14 @@ impl Error {
         if let Some(value) = self.0.thrown.as_ref().and_then(|thrown| thrown.get(scope).ok()) {
             return unsafe { raw::day_throw(vm, value.raw()) };
         }
-        let kind = match self.0.name.as_str() {
+        let kind = match &*self.0.name {
             "TypeError" => raw::DAY_TYPE_ERROR,
             "RangeError" => raw::DAY_RANGE_ERROR,
             "SyntaxError" => raw::DAY_SYNTAX_ERROR,
             "ReferenceError" => raw::DAY_REFERENCE_ERROR,
             _ => raw::DAY_ERROR,
         };
-        let failed = unsafe { raw::day_throw_error(vm, kind, cstring(&self.0.message).as_ptr()) };
+        let failed = with_cstr(&self.0.message, |message| unsafe { raw::day_throw_error(vm, kind, message) });
         if let Some(payload) = self.into_panic() {
             let core = scope.core();
             unsafe {
@@ -215,7 +238,7 @@ impl<'s> IntoJs<'s> for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.0.name.as_str(), self.0.message.as_str()) {
+        match (&*self.0.name, self.0.message.as_str()) {
             ("", message) => f.write_str(message),
             (name, "") => f.write_str(name),
             (name, message) => write!(f, "{name}: {message}"),

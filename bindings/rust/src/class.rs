@@ -2,6 +2,7 @@ use crate::convert::{FromJs, IntoJs};
 use crate::error::{contain, Error, Result};
 use crate::function::{self, Args, FromArgs};
 use crate::raw;
+use crate::reference::Entry;
 use crate::scope::Scope;
 use crate::value::{cstring, Value};
 use std::any::TypeId;
@@ -25,6 +26,7 @@ static HOST: raw::day_class = raw::day_class { finalize: Some(finalize) };
 
 unsafe extern "C" fn finalize(data: *mut c_void) {
     let header = data.cast::<Header>();
+    let _entry = Entry::nowhere();
     contain(|| unsafe { ((*header).release)(header) });
 }
 
@@ -32,11 +34,13 @@ unsafe fn release<T>(header: *mut Header) {
     drop(unsafe { Box::from_raw(header.cast::<Boxed<T>>()) });
 }
 
+#[inline]
 pub(crate) fn create<'s, T: Send + 'static>(scope: &Scope<'s>, value: T, prototype: Value<'s>) -> Result<Value<'s>> {
     let boxed = Box::new(Boxed { header: Header { kind: TypeId::of::<T>(), release: release::<T> }, value });
     scope.checked(unsafe { raw::day_host_object(scope.raw(), &HOST, Box::into_raw(boxed).cast(), prototype.raw()) })
 }
 
+#[inline]
 pub(crate) fn prototype<'s, T: 'static>(scope: &Scope<'s>) -> Result<Value<'s>> {
     match scope.core().classes.borrow().get(&TypeId::of::<T>()) {
         Some(held) => scope.checked(unsafe { raw::day_held(scope.raw(), *held) }),
@@ -44,6 +48,7 @@ pub(crate) fn prototype<'s, T: 'static>(scope: &Scope<'s>) -> Result<Value<'s>> 
     }
 }
 
+#[inline]
 fn data<'s, T: 'static>(scope: &Scope<'s>, value: Value<'s>) -> Option<&'s T> {
     let header = unsafe { raw::day_host_data(scope.raw(), value.raw(), &HOST) }.cast::<Header>();
     if header.is_null() || unsafe { (*header).kind } != TypeId::of::<T>() {
@@ -66,10 +71,12 @@ impl<T> Clone for Host<'_, T> {
 impl<T> Copy for Host<'_, T> {}
 
 impl<'s, T> Host<'s, T> {
+    #[inline]
     pub fn object(self) -> Value<'s> {
         self.object
     }
 
+    #[inline]
     pub fn data(self) -> &'s T {
         self.data
     }
@@ -77,19 +84,24 @@ impl<'s, T> Host<'s, T> {
 
 impl<T> Deref for Host<'_, T> {
     type Target = T;
+    #[inline]
     fn deref(&self) -> &T {
         self.data
     }
 }
 
 impl<'s, T: 'static> FromJs<'s> for Host<'s, T> {
+    #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
-        let short = std::any::type_name::<T>().rsplit("::").next().unwrap_or_default();
-        data(scope, value).map(|data| Host { object: value, data }).ok_or_else(|| Error::conversion(scope, short, value))
+        data(scope, value).map(|data| Host { object: value, data }).ok_or_else(|| {
+            let short = std::any::type_name::<T>().rsplit("::").next().unwrap_or_default();
+            Error::conversion(scope, short, value)
+        })
     }
 }
 
 impl<'s, T> IntoJs<'s> for Host<'s, T> {
+    #[inline]
     fn into_js(self, _: &Scope<'s>) -> Result<Value<'s>> {
         Ok(self.object)
     }

@@ -1,13 +1,14 @@
 use crate::error::{contain, Error, ErrorKind, Result};
 use crate::module::{self, Loader};
 use crate::raw;
-use crate::reference::Shared;
+use crate::reference::{Entry, Shared};
 use crate::scope::Scope;
 use crate::task::Tasks;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,13 +21,32 @@ pub enum Level {
 
 type Console = Box<dyn Fn(Level, &str) + Send>;
 
+#[derive(Default)]
+pub(crate) struct Hashed(u64);
+
+impl Hasher for Hashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(byte);
+        }
+    }
+
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+}
+
 pub(crate) struct Core {
     pub raw: *mut raw::day_vm,
     pub shared: Arc<Shared>,
     pub panic: Cell<Option<(raw::day_ref, Box<dyn Any + Send>)>>,
     pub loader: RefCell<Option<Box<dyn Loader>>>,
     pub console: RefCell<Option<Console>>,
-    pub classes: RefCell<HashMap<TypeId, raw::day_ref>>,
+    pub classes: RefCell<HashMap<TypeId, raw::day_ref, BuildHasherDefault<Hashed>>>,
     pub tasks: Tasks,
     pub timed: Cell<bool>,
 }
@@ -50,6 +70,7 @@ struct Visit<'a> {
     core: &'a Core,
     outer: *mut raw::day_vm,
     scope: raw::day_scope,
+    _entry: Entry,
 }
 
 impl Drop for Visit<'_> {
@@ -84,7 +105,7 @@ impl Vm {
             panic: Cell::new(None),
             loader: RefCell::new(None),
             console: RefCell::new(None),
-            classes: RefCell::new(HashMap::new()),
+            classes: RefCell::default(),
             tasks: Tasks::default(),
             timed: Cell::new(false),
         };
@@ -103,7 +124,7 @@ impl Vm {
         let core = self.core();
         core.shared.flush();
         let outer = unsafe { raw::day_enter(core.raw) };
-        let guard = Visit { core, outer, scope: unsafe { raw::day_open_scope(core.raw) } };
+        let guard = Visit { core, outer, scope: unsafe { raw::day_open_scope(core.raw) }, _entry: Entry::new(&core.shared, core.raw) };
         let result = visit(&mut unsafe { Scope::new(core) });
         drop(guard);
         result
