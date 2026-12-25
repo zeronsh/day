@@ -11,7 +11,7 @@ use builtin_map.collection_step
 use collection.Walk
 use cursor.{
     ARRAY_ENTRIES, ARRAY_VALUES, DONE, FAMILIES, GENERATED, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
-    SET_ENTRIES, STRING_POINTS, SUBS, cursor_new, family_of, outcome_open
+    SET_ENTRIES, STRING_POINTS, SUBS, WRAPPED, cursor_new, family_of, outcome_open
 }
 use elements.{DENSE_MOST, nothing}
 use frame.{Regs, Slot}
@@ -268,23 +268,37 @@ pub fn iterate_next(mut vm: Vm, mut it: Iterate) -> Value?
 }
 
 @inline
-pub fn step_by(mut vm: Vm, iter: Value, next: Value, skips: bool = false) -> Value
+pub fn step_by(mut vm: Vm, iter: Value, next: Value) -> Value
     fails Thrown
 {
     if likely(next.is_int()) {
         let step = FAMILIES[next.to_int() as u32 as usize % SUBS].step
         return step(mut vm, Gc.at(iter.bits))?
     }
-    step_call(mut vm, iter, next, skips)?
+    step_call(mut vm, iter, next)?
 }
 
 @noinline
-fn step_call(mut vm: Vm, iter: Value, next: Value, skips: bool) -> Value
+fn step_call(mut vm: Vm, iter: Value, next: Value) -> Value
     fails Thrown
 {
     let r = call(mut vm, next, iter, [])?
-    if skips { return if iterate_skip(mut vm, r)? { DONE } else { UNDEFINED } }
     outcome_open(mut vm, r)?
+}
+
+@noinline
+pub fn skip_by(mut vm: Vm, iter: Value, next: Value) -> Value
+    fails Thrown
+{
+    var (at, by) = (iter, next)
+    while by == Value.int(WRAPPED as i32) {
+        let it: Gc<Cursor> = Gc.at(at.bits)
+        at = it.a
+        by = it.c
+    }
+    if by.is_int() { return step_by(mut vm, at, by)? }
+    let r = call(mut vm, by, at, [])?
+    if iterate_skip(mut vm, r)? { DONE } else { UNDEFINED }
 }
 
 pub fn iterate_skip(mut vm: Vm, r: Value) -> bool

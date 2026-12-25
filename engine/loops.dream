@@ -13,7 +13,7 @@ use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
     iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, is_plain_array,
-    pair_in, pair_quick, step_by
+    pair_in, pair_quick, skip_by, step_by
 }
 use layout.{
     ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STRING,
@@ -346,8 +346,10 @@ fn step_loop(mut vm: Vm, i: Ins, r: Regs) -> i64
         let at = s.get(2).to_int() as u32
         s.put(2, Value.int((at +% 1) as i32))
         try array_at(mut vm, Gc.at(s.get(0).bits), at)
+    } else if i.x() == SKIPS {
+        try skip_by(mut vm, s.get(0), s.get(1))
     } else {
-        try step_by(mut vm, s.get(0), s.get(1), i.x() == SKIPS)
+        try step_by(mut vm, s.get(0), s.get(1))
     }
     settle(i, r, got)?
 }

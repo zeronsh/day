@@ -10,7 +10,7 @@ use function.proto_from
 use gc.{barrier, barrier_moved}
 use iterate.{
     Iterate, get_method, is_plain_array, iterate_append, iterate_direct, iterate_end, iterate_next,
-    iterator_abandon, iterator_close, not_iterable, step_by
+    iterator_abandon, iterator_close, not_iterable, skip_by, step_by
 }
 use key.Key
 use keys.{own_keys, prototype_of}
@@ -144,10 +144,10 @@ fn abandoned(mut vm: Vm, iter: Value, wrong: Thrown) -> Thrown {
 }
 
 @noinline
-fn step(mut vm: Vm, iter: Value, next: Value, skips: bool = false) -> Value
+fn step(mut vm: Vm, iter: Value, next: Value) -> Value
     fails Thrown
 {
-    step_by(mut vm, iter, next, skips)?
+    step_by(mut vm, iter, next)?
 }
 
 @noinline
@@ -250,9 +250,9 @@ fn drop_step(mut vm: Vm, it: Gc<Cursor>) -> Value
 {
     loop {
         let n = it.index
-        if n > 0 { it.now().index = n - 1 }
-        let v = step_by(mut vm, it.a, it.b, n > 0)?
-        if v == DONE || n <= 0 { return v }
+        if n <= 0 { return step_by(mut vm, it.a, it.b)? }
+        it.now().index = n - 1
+        if skip_by(mut vm, it.a, it.b)? == DONE { return DONE }
     }
 }
 
@@ -391,7 +391,13 @@ fn zip_step(mut vm: Vm, it: Gc<Cursor>) -> Value
         let iter = iters.element(2 *% i).get()
         var v = if it.index == LONGEST { list_of(it.b).element(i).get() } else { UNDEFINED }
         if iter != EMPTY {
-            let got = step(mut vm, iter, iters.element(2 *% i +% 1).get(), ending) catch {
+            let by = iters.element(2 *% i +% 1).get()
+            let tried = if ending {
+                try skip_by(mut vm, iter, by)
+            } else {
+                try step(mut vm, iter, by)
+            }
+            let got = tried catch {
                 e => {
                     iters.element(2 *% i).set(EMPTY)
                     fail all_abandon(mut vm, iters, e)
