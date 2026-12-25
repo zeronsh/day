@@ -26,13 +26,11 @@ __asm__(".section __TEXT,__text,regular,pure_instructions\n.p2align 3\n_late_ent
 	"Llate_go: adr x16, Llate_entries\nsub x17, x17, x16\n"
 	"adrp x16, _late_places@PAGE\nadd x16, x16, _late_places@PAGEOFF\nadd x16, x16, x17\n"
 	"ldr x17, [x16]\ncbz x17, 1f\nbr x17\n"
-	"1: stp x29, x30, [sp, #-208]!\nmov x29, sp\n"
-	"stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\nstp x6, x7, [sp, #64]\n"
-	"stp q0, q1, [sp, #80]\nstp q2, q3, [sp, #112]\nstp q4, q5, [sp, #144]\nstp q6, q7, [sp, #176]\n"
+	"1: stp x29, x30, [sp, #-64]!\nmov x29, sp\n"
+	"stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\n"
 	"mov x0, x16\nbl _late_find\nmov x17, x0\n"
-	"ldp q0, q1, [sp, #80]\nldp q2, q3, [sp, #112]\nldp q4, q5, [sp, #144]\nldp q6, q7, [sp, #176]\n"
-	"ldp x0, x1, [sp, #16]\nldp x2, x3, [sp, #32]\nldp x4, x5, [sp, #48]\nldp x6, x7, [sp, #64]\n"
-	"ldp x29, x30, [sp], #208\nbr x17\n");
+	"ldp x0, x1, [sp, #16]\nldp x2, x3, [sp, #32]\nldp x4, x5, [sp, #48]\n"
+	"ldp x29, x30, [sp], #64\nbr x17\n");
 
 __attribute__((used, visibility("hidden"))) void *late_find(void **place) {
 	const volatile char *name = EACH(TEXT);
