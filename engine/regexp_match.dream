@@ -11,8 +11,8 @@ use regexp_parse.STICKY
 use near.ahead
 use regexp_scan.{
     Hits, Window, alike, find, find_back, find_last_run, find_pair, find_set, find_text, find_three,
-    find_unit, in_low, in_near, in_points, in_set, in_wide, inside_of, is_vague, lanes_at, point_at,
-    same_text, splits_pair, unit_at, window, window_or_edge, within
+    find_vague, find_unit, in_low, in_near, in_points, in_set, in_wide, inside_of, is_vague,
+    lanes_at, point_at, same_text, splits_pair, unit_at, window, window_or_edge, within
 }
 use space.Row
 use unicode.canonicalize
@@ -758,6 +758,7 @@ fn op_exactly_near<const W: usize>() {
 fn op_scan_near<const W: usize, const K: usize>() {
     let (least, set) = (low_half(pc.word(0)), pc.high(i))
     if h.p >= h.text.len && least > 0 { return MISS }
+    if is_far<W, K>(set) { to! { op_scan_vague } }
     let text = h.text
     if !is_full(s, top) && h.p < text.len && has_room(h, W) && !is_far<W, K>(set) {
         let unit = unit_at<W>(text, h.p)
@@ -781,6 +782,23 @@ fn op_scan_near<const W: usize, const K: usize>() {
         go! {}
     }
     to! { op_scan<W> }
+}
+
+@op
+fn op_scan_vague() {
+    let (text, set) = (h.text, pc.high(i))
+    if !is_full(s, top) && h.p < text.len && has_room(h, 2) {
+        var p = h.p
+        if !in_set(set, unit_at<2>(text, p)) { p = find_vague<1>(text, p, set) }
+        if text.len - p < low_half(pc.word(0)) { return MISS }
+        if field_a(i) as u32 & POINTS == 0 || !splits_pair(text, p) {
+            s.first().put(0, p as u64)
+            let top = top.push(p as u64, pc.on(1))
+            let (pc, h) = (pc.on(2), Here { text, p })
+            go! {}
+        }
+    }
+    to! { op_scan<2> }
 }
 
 @op

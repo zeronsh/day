@@ -663,7 +663,7 @@ pub fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set:
     ensures from <= result && result <= text.len
 {
     var p = from
-    let far = p +| 2 * LANES * W
+    let far = p +| LANES * W
     let sought = Sought.of<W>(set)
     while p < text.len
         invariant from <= p && p <= text.len
@@ -720,15 +720,17 @@ fn skip_ranges<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     {
         let a = ranges.near(Simd.load(text[p..]))
         let b = ranges.near(Simd.load(text[p + 32..]))
-        let kept = if WANT == 1 { a | b } else { ~(a & b) }
-        if kept.any() { return p }
+        if if WANT == 1 { (a | b).any() } else { (~(a & b)).any() } {
+            let near = Hits.of_wide(if WANT == 1 { a } else { ~a })
+            return p + if near.any() { min(near.first<2>(), WORD) } else { 32 }
+        }
         p += WORD
     }
     p
 }
 
 @noinline
-fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+pub fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
