@@ -74,12 +74,17 @@ fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
         vm.above.from = from.cell.shape
         vm.above.blank = to.cell.shape
         vm.above.filled = vm.shape_id(next)
+        vm.above.wide = ool_cap_for(next, next.slots) as u32
     }
     let next = vm.shape_at(vm.above.filled)
-    let wide = ool_cap_for(next, next.slots)
+    let wide = vm.above.wide as usize
     if wide != 0 {
-        let elements = if to.is_sparse() { 1 } else { to.extent().cap as usize }
-        vm.storage_grow(to, wide, elements)?
+        let cap = to.extent().cap
+        if cap == 0 && to.extent().len == 0 {
+            vm.storage_begin(to, wide)?
+        } else {
+            vm.storage_grow(to, wide, if to.is_sparse() { 1 } else { cap as usize })?
+        }
     }
     vm.set_shape(to, next)
     if next.cell.aux == s.cell.aux {
@@ -109,8 +114,8 @@ fn takes_plainly(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
 fn assign_plainly(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> u32
     fails Thrown
 {
-    vm.object_ready(to)?
-    vm.object_ready(from)?
+    vm.object_built(to)?
+    vm.object_built(from)?
     let writable = is_above_writable(mut vm, to)?
     if writable && vm.shape_of(to).slots == 0 && adopt(mut vm, to, from)? { return ALL }
     let proto_key = vm.names.__proto__
