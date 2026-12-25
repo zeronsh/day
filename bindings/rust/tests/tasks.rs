@@ -100,7 +100,7 @@ fn run(vm: &mut Vm, source: &str) -> Result<String> {
 fn settles() {
     let mut vm = prepared();
     assert_eq!(run(&mut vm, "(async () => (await Promise.all([wait(20, 'a'), wait(1, 'b'), wait(10, 'c')])).join(''))()").unwrap(), "abc");
-    assert_eq!(run(&mut vm, "(async () => { const order = []; await Promise.all([[20, 'x'], [1, 'y']].map(async ([t, v]) => order.push(await wait(t, v)))); return order })()").unwrap(), "y,x");
+    assert_eq!(run(&mut vm, "(async () => { const order = []; await Promise.all([[300, 'x'], [1, 'y']].map(async ([t, v]) => order.push(await wait(t, v)))); return order })()").unwrap(), "y,x");
     assert_eq!(run(&mut vm, "(async () => { try { await wait(1, 'fail') } catch (e) { return e.name } })()").unwrap(), "TypeError");
     assert_eq!(run(&mut vm, "wait(1, 'fail')").unwrap_err().to_string(), "TypeError: asked to");
     assert_eq!(run(&mut vm, "wait(5000, '')").unwrap_err().to_string(), "RangeError: too long");
