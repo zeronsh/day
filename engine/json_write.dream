@@ -336,7 +336,6 @@ fn scalar(mut vm: Vm, mut w: Writer, at: u64, v: Value) -> u64
     named_word(at, v)
 }
 
-@inline
 fn named_word(at: u64, v: Value) -> u64 {
     if v.bits >= WORDS.len as u64 { return 0 }
     let word: Simd<u8, 16> = Simd.load(WORDS[v.bits as usize])
@@ -418,7 +417,6 @@ fn key_name(at: u64, key: Key) -> u64 {
     short_quote! { s }
 }
 
-@inline
 fn held_member(mut vm: Vm, o: Gc<Object>, key: Key, at: u64, mut drift: u64) -> Value
     fails Thrown
 {
@@ -617,7 +615,6 @@ fn listed_key(names: Gc<Plan>, i: u64) -> Key {
     Key { bits: names.element_get(i as u32).bits }
 }
 
-@noinline
 fn listed_value(
     mut vm: Vm,
     o: Gc<Object>,
@@ -838,7 +835,6 @@ impl Writer {
         put_at<u8>(self.at, c)
         self.at = self.at +% 1
     }
-    @noinline
     fn island(mut self) -> u64 {
         let from = self.at -% self.text.bits
         self.at = (self.at | 7) +% 9

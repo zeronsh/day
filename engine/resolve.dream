@@ -460,7 +460,6 @@ impl Resolver {
         if self.tree.what(x) is Ident { slot, .. } { self.refs[slot as usize] = r }
     }
 
-    @inline
     fn next_binding(mut self, bound: Bound) -> BindingId
         needs Alloc
     {
@@ -510,6 +509,7 @@ impl Resolver {
         }
     }
 
+    @noinline
     fn known_at(mut self, b: BindingId, tick: u32, region: RegionId) {
         self.edit(b) |mut b| {
             b.init_tick = tick
@@ -996,6 +996,7 @@ impl Resolver {
         (false, true)
     }
 
+    @noinline
     fn bind_eval_vars(mut self, f: FnId, own: EnvId)
         needs Alloc
     {
@@ -1420,6 +1421,7 @@ impl Resolver {
             self.home(b) == self.fn_at(f).parent
     }
 
+    @noinline
     fn asks_early(self, f: FnId) -> bool {
         for (i, at) in self.pool.of(self.fn_at(f).free).iter().enumerate() {
             if i % 2 != 0 { continue }
@@ -2672,6 +2674,7 @@ impl Resolver {
         self.refs[slot as usize] = Ref { bits: tdz as u32 }
     }
 
+    @noinline
     pub fn private_in(self, e: EnvId, name: Name) -> PrivateId {
         PrivateId { at: self.private_names.find(private_spot(e, name)) else { 0 } }
     }

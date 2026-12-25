@@ -245,6 +245,7 @@ macro to(input: Tokens) -> Code { tail(quote { $input }) }
 @inline
 fn is_full(s: State, top: Words) -> bool { unlikely(top.at >= s.limit) }
 
+@noinline
 pub fn follow_on(text: [u8], mut s: State) -> Found {
     if s.p > text.len { return BROKEN }
     next(0, s.pc, mut s, rows(), Here { text, p: s.p }, s.top)
@@ -572,7 +573,6 @@ fn remember(i: u64, s: State, e: usize) {
     if field_a(i) as u32 & LEADING != 0 { s.base.put_low(e as u32) }
 }
 
-@inline
 fn retreat<const W: usize>(h: Here, low: usize, follow: Words, points: bool) -> usize?
     ensures result is Some(e) implies e <= h.p
 {
@@ -1040,7 +1040,6 @@ fn op_retry<const W: usize>() {
 }
 
 @op
-@noinline
 fn retry_far<const W: usize>() {
     if h.p < max(W, 1) { return BROKEN }
     let low = low_half(top.back(1).word(0))
@@ -1333,7 +1332,6 @@ fn run_id(i: u64, w: u64, s: State) -> u64 {
     (i >> 32) + min(s.reg(r).word(0), low_half(w) as u64 / 256)
 }
 
-@noinline
 fn known_run(id: u64, pc: Words, h: Here, s: State) -> Known {
     let (set, least) = (pc.low(pc.word(0)), high_half(pc.word(0)))
     let (kind, retry) = ((pc.word(1) % 256) as u32, pc.high(pc.word(1)))

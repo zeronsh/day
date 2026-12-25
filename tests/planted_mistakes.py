@@ -147,6 +147,9 @@ def order(image, at, end, heads, rows):
     x, y = registers(w), registers(after)
     if x is None or y is None or w >> 22 != 0x3E4 or after >> 22 != 0x3E5: return None
     if w >> 5 & 31 == 31 or after >> 5 & 31 == 31 or y[0] & (x[0] | x[1]) or w >> 5 & 31 == after >> 5 & 31 or after >> 5 & 31 == 20: return None
+    n, bases = image.bounds.index(image.whose(at)) + 1, {w >> 5 & 31, after >> 5 & 31}
+    function = image.words[image.whose(at) >> 2:image.bounds[n] >> 2 if n < len(image.bounds) else None]
+    if w >> 10 & 0xFFF != after >> 10 & 0xFFF and any(x & 0xFFE0FFE0 == 0xAA0003E0 and {x & 31, x >> 16 & 31} == bases for x in function): return None
     return {at: after, at + 4: w}, "a load goes ahead of a store that may write its place"
 
 

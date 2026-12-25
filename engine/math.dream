@@ -350,7 +350,6 @@ impl Two {
     }
     @inline
     fn scaled(self, by: f64) -> Two { Two { hi: self.hi * by, lo: self.lo * by } }
-    @inline
     fn root(self) -> Two {
         let r = self.hi.sqrt()
         if r == 0.0 { return Two { hi: 0.0 } }
@@ -396,7 +395,6 @@ fn step(x: f64, low: f64) -> Step {
     }
 }
 
-@inline
 fn power_one(x: f64, low: f64, half: i64) -> f64 {
     let s = step(x, low)
     let r = s.left + s.left_low
@@ -420,7 +418,6 @@ fn power_one(x: f64, low: f64, half: i64) -> f64 {
     power_far(y.hi, low, k)
 }
 
-@inline
 fn power_rest(r: Two) -> Two {
     let square = r.hi * r.hi
     let rest = square.mul_add(
@@ -559,7 +556,6 @@ pub fn log1p(x: f64) -> f64 {
     if x > -1.0 && x < f64.INFINITY { log_of(sum(1.0, x)).one() } else { log_outside(1.0 + x) }
 }
 
-@inline
 fn positive_pow(x: f64, y: f64) -> f64 {
     let l = log(x, 0.0)
     let p = l.hi * y
@@ -582,7 +578,6 @@ pub fn pow(x: f64, y: f64) -> f64 {
     positive_pow(x, y)
 }
 
-@noinline
 fn pow_outside(x: f64, y: f64) -> f64 {
     if y == 0.0 { return 1.0 }
     let size = x.abs()
@@ -821,7 +816,6 @@ struct Slant {
     inverse: f64
 }
 
-@inline
 fn slant(size: f64) -> Slant {
     let square = square_and(size, -1.0).scaled(-1.0)
     let root = square.hi.sqrt()
@@ -839,7 +833,6 @@ fn angle(up: Two, up_inverse: f64, across: Two, across_inverse: f64, back: bool)
     bent(q, q_low, turns_for(steep, back), sign_for(steep, back))
 }
 
-@inline
 fn angle_plain(up: f64, across: f64, back: bool) -> f64 {
     let steep = up > across
     let (n, d) = (min(up, across), max(up, across))
@@ -849,7 +842,6 @@ fn angle_plain(up: f64, across: f64, back: bool) -> f64 {
 }
 
 @cold
-@noinline
 fn atan2_outside(y: f64, x: f64) -> f64 {
     if x != x || y != y { return f64.NAN }
     var (up, across) = (y.abs(), x.abs())

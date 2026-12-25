@@ -380,7 +380,6 @@ fn is_digit(c: u32) -> bool { c -% 0x30 < 10 }
 @inline
 fn is_letter(c: u32) -> bool { (c | 32) -% 0x61 < 26 }
 
-@inline
 fn hex(c: u32) -> u32 {
     if is_digit(c) { return c - 0x30 }
     if (c | 32) -% 0x61 < 6 { (c | 32) - 0x57 } else { NONE }
@@ -533,7 +532,6 @@ impl Parser {
         if !self.named { self.scan_groups() }
         self.named
     }
-    @cold
     fn starts_with(self, i: usize, text: [u8]) -> bool {
         i <= self.src.len && self.src[i..].starts_with(text)
     }
@@ -1115,7 +1113,6 @@ impl Parser {
         self.quantifier(node, quantifiable, groups)?
     }
     @cold
-    @noinline
     fn quantifier(mut self, atom: u32, quantifiable: bool, groups: u32) -> u32
         needs Alloc
         fails RegexpError
@@ -1421,7 +1418,6 @@ impl Parser {
         Some(c)
     }
     @cold
-    @noinline
     fn complement(self, set: Set) -> Set
         needs Alloc
     {
@@ -1467,7 +1463,6 @@ impl Parser {
         Some((if c < 0x61 { self.complement(set) } else { move set }, is_strings))
     }
     @cold
-    @noinline
     fn property_escape(mut self, negated: bool, mut strings: Strings) -> (Set, bool)
         needs Alloc
         fails RegexpError

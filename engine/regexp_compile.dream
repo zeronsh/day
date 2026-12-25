@@ -63,7 +63,6 @@ impl Bits {
         out.add_all(other)
         out
     }
-    @noinline
     fn and(self, other: Bits) -> Bits {
         var out = Bits { edge: self.edge & other.edge }
         (self.lanes() & other.lanes()).store(mut out.low)
@@ -350,7 +349,6 @@ fn frequency(bits: Bits) -> u32 {
         if bits.edge & WIDE_BIT != 0 { 40 } else { 0 }
 }
 
-@inline
 fn weight(c: u32) -> u32 {
     if c > 127 { return if c > 255 { 40 } else { 1 } }
     let bit = 1u64 << (c & 63)
@@ -535,7 +533,6 @@ impl Builder {
         if self.captures || self.tree.node(n).kind != Group { n } else { self.bare_far(n) }
     }
     @cold
-    @noinline
     fn bare_far(self, n: u32) -> u32 {
         var at = n
         while self.tree.node(at).kind == Group { at = self.tree.node(at).from }
@@ -552,7 +549,6 @@ impl Builder {
         false
     }
     @cold
-    @noinline
     fn merge_units(mut self)
         needs Alloc
     {
@@ -589,7 +585,6 @@ impl Builder {
         }
     }
     @cold
-    @noinline
     fn merge_row(mut self, n: usize)
         needs Alloc
     {
@@ -1232,7 +1227,6 @@ impl Builder {
         if set.is_disjoint(OTHERS) { Word } else { Mixed }
     }
     @cold
-    @noinline
     fn turned(self, node: Node, follow: Follow) -> Follow {
         if !follow.turns { return follow }
         let side = self.side_of(node.from)
@@ -1398,7 +1392,6 @@ impl Builder {
         }
         true
     }
-    @cold
     fn target(mut self, mut targets: Vec<(u64, u32)>, labels: [u32], mask: u64) -> usize
         needs Alloc
     {
@@ -1854,7 +1847,6 @@ impl Builder {
         self.place(after)
         if behind { self.unmemoized -= 1 }
     }
-    @cold
     fn heads(self, n: u32, mut h: Heads)
         needs Alloc
     {
@@ -2316,7 +2308,6 @@ impl Builder {
     }
 }
 
-@inline
 fn copies(node: Node, kid: Facts) -> u32 {
     if node.most != ENDLESS { return node.most }
     if kid.least == 0 { more(node.least, 1) } else { max(node.least, 1) }
