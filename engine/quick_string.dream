@@ -8,7 +8,7 @@ use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
 use string.{NO_INDEX, narrow_head, slice}
-use value.{UNDEFINED, Value}
+use value.{TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const CODE: usize = 0
@@ -231,6 +231,23 @@ fn bytes_from(head: u64, v: Value) -> u64 {
 }
 
 @op
+@noinline
+fn op_search_long() {
+    let c = r.above(pc.second(i) as u64)
+    let (v, p) = (c.get(4), c.get(5))
+    let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
+    let w = Gc<Text>.at(p.bits).len as u64
+    if how == LAST || w > PROBED { jump! { op_call_instead } }
+    let start = if pc.third(i) == 2 { c.get(6).bits as u32 as u64 } else { 0 }
+    let (text, wanted) = (bytes_from(word_at(v.bits), v), bytes_from(word_at(p.bits), p))
+    let at = first_near(text, start +% PROBED, wanted, w, start)
+    if at == NOWHERE { jump! { op_call_instead } }
+    r.set(i.target(), if how == FIRST { Value { bits: t | at } } else { TRUE })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
 pub fn op_search() {
     let c = r.above(pc.second(i) as u64)
     let (v, p) = (c.get(4), c.get(5))
@@ -250,11 +267,7 @@ pub fn op_search() {
         }
         start = min(place.bits as u32 as u64, n)
     }
-    var end = n
-    if how > ENDS && n -% start > SEARCHED {
-        if how == LAST || w > PROBED { jump! { op_call_instead } }
-        end = start +% PROBED
-    }
+    if how > ENDS && n -% start > SEARCHED { jump! { op_search_long } }
     let (text, wanted) = (bytes_from(head, v), bytes_from(other, p))
     let at = if w > n -% start {
         NOWHERE
@@ -264,9 +277,8 @@ pub fn op_search() {
     } else if how == LAST {
         last_near(text, n, wanted, w)
     } else {
-        first_near(text, end, wanted, w, start)
+        first_near(text, n, wanted, w, start)
     }
-    if at == NOWHERE && end != n { jump! { op_call_instead } }
     r.set(i.target(), if how >= FIRST {
         Value { bits: t | at }
     } else {
