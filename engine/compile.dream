@@ -173,7 +173,7 @@ fn refused(mut vm: Vm, source: Gc<Source>, e: Refused, told: bool = true) -> Thr
     syntax_error(mut vm, "% (%:%)", message.value(), source.name.value(), line)
 }
 
-fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from source
+fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from Alloc
     needs Alloc
     fails Refused
 {
@@ -240,7 +240,7 @@ fn kept_load(mut vm: Vm, move made: Compiled, source: Gc<Source>, mark: Mark) ->
     var all: Vec<Compiled> = Vec.with_capacity(1)
     all.push(move made)
     let at = place(all.leak())
-    var kept = held_at<Compiled>(at)
+    let kept = mut held_at<Compiled>(at)
     let memo = memo_new(mut vm, kept)?
     let covered = kept.names.count() as u32
     let code = load_noting(mut vm, kept, source, memo)?
@@ -278,7 +278,7 @@ fn compile_more(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, f: u32)
     below.leak()
     let (memo, covered) = (vm.later.memo, vm.later.covered)
     let stack = room(vm)
-    var made = held_at<Compiled>(vm.later.begin() as u64)
+    let made = mut held_at<Compiled>(vm.later.begin() as u64)
     provide World = Realm { vm: mut vm }
     let refusal = if try made.one_more(f, stack) is Err(e) {
         Some(refused(mut vm, Gc.at(c.source.bits), e, false))
@@ -560,7 +560,7 @@ pub fn path_of(source: Gc<Source>) -> Link<Text> {
 }
 
 @noinline
-fn eval_made(mut vm: Vm, source: Gc<Source>, scope: EvalScope, told: Told) -> Compiled from source
+fn eval_made(mut vm: Vm, source: Gc<Source>, scope: EvalScope, told: Told) -> Compiled from Alloc
     needs Alloc
     fails Refused
 {

@@ -332,7 +332,7 @@ impl Vm {
     {
         let s = shape_cell(mut self)?.to<Shape>()
         let id = self.shape_id(s)
-        var to = s.now()
+        let to = mut s.now()
         to.proto = proto
         to.for_kind = kind
         to.cell.aux = inline_cap
@@ -343,7 +343,7 @@ impl Vm {
         fails Thrown
     {
         let c = self.shape_new(s.proto, s.for_kind, s.cell.aux, s.head_flags())?
-        var to = c.now()
+        let to = mut c.now()
         to.key = key.bits
         to.edge = edge
         to.sflags = s.sflags & (SHAPE_DICTIONARY | SHAPE_SEALED | SHAPE_FROZEN | SHAPE_FIXED_LENGTH)
@@ -462,7 +462,7 @@ impl Vm {
         let c = self.shape_derive(s, key, attrs)?
         let t: Gc<PropTable> = Gc.at(table.bits)
         table_push(mut self, t, PropEntry { key: key.bits, slot: s.slots, attrs })
-        var to = c.now()
+        let to = mut c.now()
         to.table = table
         to.count = s.count + 1
         to.slots = s.slots + 1
@@ -680,7 +680,7 @@ impl Vm {
         let old: Gc<PropTable> = Gc.at(d.table.bits)
         let t = table_copy(mut self, d.table, d.count, d.count - old.cell.shape + 1)?
         for i in 0..t.n { t.entry(i).now().slot = i }
-        var to = d.now()
+        let to = mut d.now()
         to.table = t.link()
         to.count = t.n
         to.slots = t.n
