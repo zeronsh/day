@@ -1,4 +1,4 @@
-use chars.{Chars, ascii_prefix, lanes_where}
+use chars.{Chars, is_ascii, lanes_where}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use first_load.load_begins
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Text, Thrown}
@@ -122,7 +122,7 @@ impl Gc<Source> {
         if bytes.len < SHARED_LEAST || bytes.len < self.bytes as usize / SHARED_PART { return None }
         let kept = self.text.get()?
         let start = place(bytes) -% (kept.bits +% 16)
-        if start -% 1 >= self.bytes || ascii_prefix(bytes) != bytes.len { return None }
+        if start -% 1 >= self.bytes || !is_ascii(bytes) { return None }
         Some((kept.to(), start as usize))
     }
 }

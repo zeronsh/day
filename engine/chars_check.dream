@@ -1,6 +1,6 @@
 use chars.{
-    Chars, Spots, ascii_prefix, is_latin1, narrow, utf8_counted, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
-    utf8_wide, widen
+    Chars, Spots, ascii_prefix, is_ascii, is_latin1, narrow, utf8_counted, utf8_decode,
+    utf8_measure, utf8_narrow, utf8_put, utf8_wide, widen
 }
 use chars.Chars.{Narrow, Wide}
 use names.hash_bytes
@@ -261,7 +261,8 @@ test "widths" {
         expect bytes == bytes_of(units)
         widen(bytes, mut back)
         expect back == units && is_latin1(units)
-        expect ascii_prefix(bytes) == (bytes.iter().position(|b| b >= 0x80) else { len })
+        let first = bytes.iter().position(|b| b >= 0x80)
+        expect ascii_prefix(bytes) == (first else { len }) && is_ascii(bytes) == (first is None)
         expect Chars.Narrow(bytes).hash() == hash_bytes(bytes)
         if len > 0 {
             units[dice.next(len)] = 0x100

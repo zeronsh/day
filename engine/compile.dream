@@ -3,7 +3,7 @@ use scratch.{Mark, PLACE, scratch_for_source}
 use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
-use chars.{Chars, ascii_prefix}
+use chars.{Chars, is_ascii}
 use chars.Chars.Narrow
 use compile_source.{
     Compiled, Inside, Refused, compile as compile_text, compile_eval, compile_waiting
@@ -117,7 +117,7 @@ impl World for Realm {
                 return None
             }
             let Narrow(plain) = chars else { return None }
-            if ascii_prefix(plain) != plain.len { return None }
+            if !is_ascii(plain) { return None }
             told.bytes.extend(plain)
             let k = told.end()
             return Some((k, move told))
@@ -157,7 +157,7 @@ pub fn bytes_of(mut vm: Vm, s: Gc<Text>) -> Vec<u8>
     fails Thrown
 {
     let text = vm.chars(s)?
-    if text is Narrow(plain) && ascii_prefix(plain) == plain.len { return plain.to_vec() }
+    if text is Narrow(plain) && is_ascii(plain) { return plain.to_vec() }
     var bytes: Vec<u8> = [0; text.utf8_len()]
     text.utf8_into(mut bytes)
     bytes
@@ -342,7 +342,7 @@ fn told_put(mut told: Told, mut vm: Vm, v: Value) -> Constant
 {
     let Some(text) = v.string() else { return Constant { bits: v.bits } }
     let chars = vm.chars(text)?
-    if chars is Narrow(plain) && ascii_prefix(plain) == plain.len {
+    if chars is Narrow(plain) && is_ascii(plain) {
         told.bytes.extend(plain)
     } else {
         let from = told.bytes.len
@@ -476,6 +476,7 @@ pub fn op_load_body() {
 
 const EVERY: [u64; 2] = [u64.MAX; 2]
 const EVAL_UNITS: u64 = letters(b"eval")
+
 const PSEUDO_UNITS: [u64; 4] = [
     letters(b"this"), letters(b"super"), letters(b"arguments"), letters(b"new")
 ]

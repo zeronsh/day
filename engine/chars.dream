@@ -726,6 +726,27 @@ pub fn ascii_prefix(bytes: [u8]) -> usize
 }
 
 @noinline
+pub fn is_ascii(bytes: [u8]) -> bool {
+    let n = bytes.len
+    if n >= 32 {
+        var i = clear(bytes, 0, |v| v)
+        while n - i > 32
+            invariant i <= n
+            decreases n - i
+        {
+            if Simd<u8, 32>.load(bytes[i..]).any() { return false }
+            i += 32
+        }
+        return !Simd<u8, 32>.load(bytes[n - 32..]).any()
+    }
+    if n >= 16 {
+        return !(Simd<u8, 16>.load(bytes) | Simd<u8, 16>.load(bytes[n - 16..])).any()
+    }
+    let all = if n >= 8 { bytes.read<u64>(0) | bytes.read<u64>(n - 8) } else { few_bytes(bytes) }
+    all & HIGH == 0
+}
+
+@noinline
 fn wide_reach(units: [u16], cleared: u16) -> usize
     ensures result <= units.len
 {
