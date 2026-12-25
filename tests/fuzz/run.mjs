@@ -30,6 +30,7 @@ shrunk and written to build/fuzz/. When one of them sides with day instead, the 
       --no-corpus      only generated programs
       --coverage       run build/coverage/day (tools/coverage.py build) and report the code that no
                        program reached since it was built
+      --stress PATH    a day that collects all the time: gets the programs the others are quick with, too slow is no failure
   -b, --base PATH      an older day: only programs that it runs otherwise than the new one count
       --references     no day: report programs where neither quickjs-ng nor jsc backs node
       --disputed       print the disputed programs
@@ -51,6 +52,7 @@ const { values: opts, positionals } = parseArgs({
     "no-corpus": { type: "boolean" },
     coverage: { type: "boolean" },
     base: { type: "string", short: "b" },
+    stress: { type: "string" },
     references: { type: "boolean" },
     disputed: { type: "boolean" },
     emit: { type: "boolean" },
@@ -60,7 +62,7 @@ const { values: opts, positionals } = parseArgs({
   },
 });
 
-const OUT = join(BUILD, "fuzz");
+const OUT = join(BUILD, "fuzz"), QUICK = 60, STRESSED = 2000;
 const profiles = opts.profile?.split(",") ?? Object.keys(PROFILES);
 const timeout = +opts.timeout;
 const unknown = profiles.filter((p) => !PROFILES[p]);
@@ -75,6 +77,7 @@ if (opts.emit) {
 
 const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-debug")]).map((p) => ({ command: [resolve(p)] }));
 const base = opts.base && { command: [resolve(opts.base)] };
+if (opts.stress) days.push({ command: [resolve(opts.stress)], stress: true });
 const targets = opts.references ? [REFERENCES.ng] : days;
 for (const t of base ? [...targets, base] : targets) if (!existsSync(t.command[0])) {
   console.error(`missing ${t.command[0]}`);
@@ -101,10 +104,12 @@ function worker(index) {
     if (!modular) writeFileSync(file, source);
     const expected = modular ? runModule(file, timeout) : runNode(source, timeout / 5);
     if (expected.status === "timeout") return { skip: true };
+    const started = Date.now();
     for (const target of targets) {
-      const actual = runEngine(target, file, timeout, /Promise|async/.test(source));
+      if (target.stress && Date.now() - started > QUICK) break;
+      const actual = runEngine(target, file, target.stress ? STRESSED : timeout, /Promise|async/.test(source));
       if (same(expected, actual)) continue;
-      if (actual.status === "timeout" && target.command[0].endsWith("stress")) return { skip: true };
+      if (actual.status === "timeout" && target.stress) return { skip: true };
       if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
       if (opts.references) return { disputed: true, expected, actual, target };
       if (base) {
@@ -215,7 +220,7 @@ else {
       }
       if (--open) return;
       if (total.failures) process.exitCode = 1;
-      console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} disputed by the references (${total.split} with three answers), ${total.skipped} skipped; seed ${seed}`);
+      console.log(`${total.runs} programs in ${((Date.now() - started) / 1000).toFixed(1)}s, ${total.failures} failures, ${total.disputed} ${base ? "unlike node as before" : `disputed by the references (${total.split} with three answers)`}, ${total.skipped} skipped; seed ${seed}`);
       for (const [k, n] of Object.entries(buckets).sort((a, b) => b[1] - a[1])) console.log(`  ${n}x ${k}`);
       if (opts.coverage) spawnSync("python3", [join(HERE, "../../tools/coverage.py"), "report"], { stdio: "inherit" });
     });

@@ -9,7 +9,7 @@ usage() {
 }
 case ${1:-} in ""|-*) usage ;; esac
 for day in "$@"; do [ -x "$day" ] || { echo "fuzz: missing $day"; exit 2; }; done
-node -e 'process.exit(+process.versions.node.split(".")[0] < 24)' || { echo "fuzz: needs node 24 or later"; exit 2; }
+node -e 'process.exit(process.versions.node.split(".")[0] < 24 ? 1 : 0)' || { echo "fuzz: needs node 24 or later"; exit 2; }
 
 if [ -z "${BASE:-}" ]; then
   commit=$(git merge-base HEAD origin/dream) || { echo "fuzz: no origin/dream, give BASE"; exit 2; }
@@ -25,5 +25,5 @@ fi
 [ -x "$BASE" ] || { echo "fuzz: missing $BASE"; exit 2; }
 
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}; [ "$jobs" -le 8 ] || jobs=8
-set -- -d "$1" ${2:+-d "$2"}
+set -- -d "$1" ${2:+--stress "$2"}
 exec node --expose-internals --no-warnings tests/fuzz/run.mjs "$@" --base "$BASE" --time "${TIME:-50}" --jobs "$jobs" --shrink "${SHRINK:-5}" --max 2 --no-corpus ${SEED:+--seed "$SEED"} ${PROFILES:+--profile "$PROFILES"}
