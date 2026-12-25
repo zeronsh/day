@@ -1,14 +1,15 @@
 use ast.What
 use ast.Scope
 use ast.ScopeKind
-use resolve.{LoopId, edit}
-use ast.{Func, OWN_NAME}
+use resolve.{LoopId, NO_ENV, edit}
+use raw.{place, taken_out}
+use ast.{NO_FUNC, OWN_NAME}
 use ast.{Node, FuncId, FuncKind, Id, ScopeId}
 use compiler.Compiler
 use nested.{HEAD, KNOWN_FAR, KNOWN_WORD, KNOWN_WRITTEN, KnownFunction, known_at}
 use names.{ARGUMENTS, CALLEE, FIRST_OWN, NEW_TARGET, Name, THIS, WITH_OBJECT}
 use compile_eval.BIND_KINDS
-use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World}
+use resolve.{BindKind, Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World}
 use unit.{
     Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
     FREE_SOON, FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST, Upvalue,
@@ -272,12 +273,12 @@ impl Compiler {
 }
 
 impl Resolver {
-    fn outer_fn(mut self, parent: FnId, kind: FuncKind, region: RegionId) -> FnId
+    @noinline
+    pub fn outer_fn(mut self, parent: FnId, kind: FuncKind, region: RegionId) -> FnId
         needs Alloc
     {
-        let f = self.fn_made(Func { kind })
-        let top = EnvId { at: self.envs.len as u32 }
-        self.envs.push(Env { fn_id: f, kind: EnvKind.FnTop, region })
+        let f = self.fn_made(kind)
+        let top = self.outer_env(f, FnTop, None, EnvId {}, region)
         let host = self.host_from(kind, parent, f)
         edit(mut self.fns[f.at as usize]) |mut made| {
             made.parent = parent
@@ -293,14 +294,31 @@ impl Resolver {
         f
     }
 
-    fn outer_env(mut self, f: FnId, kind: ScopeKind, parent: EnvId, region: RegionId) -> EnvId
+    @noinline
+    pub fn outer_env(
+        mut self,
+        f: FnId,
+        kind: EnvKind,
+        holds: ScopeKind?,
+        parent: EnvId,
+        region: RegionId
+    ) -> EnvId
         needs Alloc
     {
         let id = EnvId { at: self.envs.len as u32 }
-        let scope = ScopeId { at: self.tree.scopes.len as u32 }
-        self.tree.scopes.push(Scope { kind })
-        self.env_of.push(id)
-        self.envs.push(Env { fn_id: f, scope, parent, region })
+        var scope = ScopeId {}
+        if holds is Some(kind) {
+            scope = ScopeId { at: self.tree.scopes.len as u32 }
+            self.tree.scopes.push(Scope { kind })
+            self.env_of.push(id)
+        }
+        var env: Env = taken_out(place(NO_ENV))
+        env.fn_id = f
+        env.kind = kind
+        env.scope = scope
+        env.parent = parent
+        env.region = region
+        self.envs.push(move env)
         id
     }
 
@@ -346,9 +364,9 @@ impl Resolver {
         let region = self.first_region()
         let base = self.outer_fn(FnId {}, host, region)
         let top = self.fns[base.at as usize].top
-        let outermost = self.outer_env(base, Module, EnvId {}, region)
+        let outermost = self.outer_env(base, Scope, Some(Module), EnvId {}, region)
         self.envs[top.at as usize].parent = outermost
-        let env = self.outer_env(base, FunctionBody, top, region)
+        let env = self.outer_env(base, Scope, Some(FunctionBody), top, region)
         var out = Outside { env, parent: base, itself: [], given: [BindingId {}; upvalues] }
         for in_module in [true, false] {
             let first = self.bindings.len as u32
@@ -388,6 +406,18 @@ impl Resolver {
         out
     }
 
+    pub fn outer_name(mut self, kind: BindKind, text: [u8]) -> Name
+        needs Alloc
+    {
+        match kind {
+            This => THIS
+            NewTarget => NEW_TARGET
+            Arguments => ARGUMENTS
+            Callee => CALLEE
+            _ => self.tree.names.intern(text)
+        }
+    }
+
     @noinline
     fn rebuild_free(
         mut self,
@@ -402,12 +432,7 @@ impl Resolver {
     {
         let kind = BIND_KINDS[free.kind as usize]
         let is_self = free.flags & FREE_SELF != 0
-        let name = match kind {
-            This => THIS
-            NewTarget => NEW_TARGET
-            Arguments => ARGUMENTS
-            _ => self.tree.names.intern(told.of(free.name))
-        }
+        let name = self.outer_name(kind, told.of(free.name))
         let ready = free.flags & FREE_TDZ == 0
         var made = Binding {
             kind

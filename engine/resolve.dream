@@ -1,4 +1,4 @@
-use ast.{all_before, begun, roomy}
+use ast.{NO_FUNC, all_before, begun, roomy}
 use ast.Loop as ForParts
 use ast.{
     Class, ClassId, DeclId, DeclKind, Each, Func, FuncId, FuncKind, HeadKind, Id, List, PropKind,
@@ -286,7 +286,6 @@ pub struct Resolver {
     pub tree: Tree
     pub refs: Vec<Ref>
     pub bindings: Vec<Binding>
-    blank: Binding = Binding {}
     pub bound: Vec<Bound>
     open: Vec<u32> = []
     veils: Vec<Veil>
@@ -331,7 +330,7 @@ pub struct Resolver {
 
 const NO_BINDING: [Binding; 1] = [Binding {}]
 const NO_BOUND: [Bound; 1] = [Bound { name: Name {} }]
-const NO_ENV: [Env; 1] = [Env {}]
+pub const NO_ENV: [Env; 1] = [Env {}]
 const NO_FN: [Fn; 1] = [Fn {}]
 const NO_REGION: [Region; 1] = [Region {}]
 const NO_LOOP: [Loop; 1] = [Loop {}]
@@ -458,7 +457,7 @@ impl Resolver {
     fn next_binding(mut self, bound: Bound) -> BindingId
         needs Alloc
     {
-        self.bindings.push(self.blank)
+        self.bindings.push(taken_out(place(NO_BINDING)))
         self.bound.push(bound)
         BindingId { at: self.bindings.len as u32 - 1 }
     }
@@ -2930,9 +2929,11 @@ impl Resolver {
         BindingId { at: self.notes.find(NOTE_KEY | m.at as u64) else { 0 } }
     }
 
-    pub fn fn_made(mut self, move func: Func) -> FnId
+    pub fn fn_made(mut self, kind: FuncKind) -> FnId
         needs Alloc
     {
+        var func: Func = taken_out(place(NO_FUNC))
+        func.kind = kind
         self.tree.funcs.push(move func)
         self.fn_of.push(FnId {})
         self.new_fn(FuncId { at: self.tree.funcs.len as u32 - 1 })
@@ -2942,14 +2943,14 @@ impl Resolver {
         needs Alloc
     {
         let class = self.tree.class(c)
-        let f = self.fn_made(Func {
-            kind
-            name: class.name
-            is_strict: true
-            simple_params: true
-            pos: class.pos
-            end: class.end
-        })
+        let f = self.fn_made(kind)
+        edit(mut self.tree.funcs[self.fns[f.at as usize].func.at as usize]) |mut func| {
+            func.name = class.name
+            func.is_strict = true
+            func.simple_params = true
+            func.pos = class.pos
+            func.end = class.end
+        }
         edit(mut self.fns[f.at as usize]) |mut made| {
             made.class = c.at
             made.default_ctor = kind == ClassCtor || kind == DerivedCtor

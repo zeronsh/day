@@ -21,6 +21,11 @@ pub const BIND_KINDS: [BindKind; 16] = [
 @inline
 pub fn is_hidden(e: EvalEntry) -> bool { e.kind >= BindKind.Arguments as u8 }
 
+@inline
+pub fn is_pseudo(e: EvalEntry) -> bool {
+    e.kind >= BindKind.Arguments as u8 && e.kind <= BindKind.Callee as u8
+}
+
 const ENV_KINDS: [EnvKind; 6] = [Scope, With, EvalVars, FnTop, Class, Header]
 
 const SCOPE_KINDS: [ScopeKind; 9] = [
@@ -194,23 +199,14 @@ impl Resolver {
         } else {
             Normal
         }
-        self.tree.funcs.push(Func { kind, is_strict: s.modes & EVAL_STRICT != 0 })
-        self.fn_of.push(FnId {})
         self.winding = true
         let region = self.first_region()
-        let f = FnId { at: self.fns.len as u32 }
-        let root = EnvId { at: self.envs.len as u32 }
-        let func = FuncId { at: self.tree.funcs.len as u32 - 1 }
-        self.fns.push(Fn {
-            func
-            host: f
-            create_region: region
-            region
-            top: root
-            in_field_init: s.modes & EVAL_FIELD_INIT != 0
-        })
-        self.envs.push(Env { fn_id: f, kind: FnTop, region })
-        let base = self.bindings.len as u32
+        let f = self.outer_fn(FnId {}, kind, region)
+        let owner = f.at as usize
+        let root = self.fns[owner].top
+        self.fns[owner].apart = true
+        self.fns[owner].in_field_init = s.modes & EVAL_FIELD_INIT != 0
+        self.tree.funcs[self.fns[owner].func.at as usize].is_strict = s.modes & EVAL_STRICT != 0
         var order: Vec<u32> = [NONE; s.entries.len]
         for env in s.envs { for i in env.entries.from..env.entries.to { order[i as usize] = 0 } }
         var made: Vec<BindingId> = [BindingId {}; s.entries.len]
@@ -226,29 +222,10 @@ impl Resolver {
         while at > 0 {
             at -= 1
             let env = s.envs[at]
-            let id = EnvId { at: self.envs.len as u32 }
-            var scope = ScopeId {}
-            if env.has_scope {
-                scope = ScopeId { at: self.tree.scopes.len as u32 }
-                self.tree.scopes.push(Scope {
-                    kind: SCOPE_KINDS[env.scope_kind as usize]
-                    count: env.entries.to - env.entries.from
-                })
-                self.env_of.push(id)
-            }
-            self.envs.push(Env {
-                parent: outermost
-                kind: ENV_KINDS[env.kind as usize]
-                fn_id: f
-                scope
-                region
-            })
+            let holds = if env.has_scope { Some(SCOPE_KINDS[env.scope_kind as usize]) } else { None }
+            let id = self.outer_env(f, ENV_KINDS[env.kind as usize], holds, outermost, region)
             let first = self.bindings.len as u32
-            let home = if env.has_scope && SCOPE_KINDS[env.scope_kind as usize] == Module {
-                root
-            } else {
-                id
-            }
+            let home = if holds == Some(Module) { root } else { id }
             for i in env.entries.from..env.entries.to {
                 if !all && !self.is_named(s.entries[i as usize], told) { continue }
                 made[i as usize] = self.outer_binding(s.entries[i as usize], i, home, region, told)
@@ -257,6 +234,28 @@ impl Resolver {
             if env.object != NONE { self.envs[id.at as usize].obj = made[env.object as usize] }
             outermost = id
         }
+        if s.privates.len != 0 { self.rebuild_privates(s, told, made, root) }
+        let pick = |i: u32| if i == NONE { BindingId {} } else { made[i as usize] }
+        self.fns[owner].this_b = pick(s.this)
+        self.fns[owner].nt_b = pick(s.new_target)
+        self.fns[owner].callee_b = pick(s.callee)
+        self.fns[owner].args_b = pick(s.arguments)
+        if s.field_init != NONE {
+            self.fns[owner].class = self.classes.len as u32
+            self.classes.push(ClassInfo {
+                has_fields: true
+                fields_walked: true
+                init_b: pick(s.field_init)
+            })
+        }
+        if outermost.is_none() { root } else { outermost }
+    }
+
+    @cold
+    @noinline
+    fn rebuild_privates(mut self, s: EvalScope, told: Told, made: [BindingId], root: EnvId)
+        needs Alloc
+    {
         let pick = |i: u32| if i == NONE { BindingId {} } else { made[i as usize] }
         for (i, env) in s.envs.iter().enumerate() {
             let id = EnvId { at: root.at + (s.envs.len - i) as u32 }
@@ -274,24 +273,10 @@ impl Resolver {
                 })
             }
         }
-        let owner = f.at as usize
-        self.fns[owner].this_b = pick(s.this)
-        self.fns[owner].nt_b = pick(s.new_target)
-        self.fns[owner].callee_b = pick(s.callee)
-        self.fns[owner].args_b = pick(s.arguments)
-        if s.field_init != NONE {
-            self.fns[owner].class = self.classes.len as u32
-            self.classes.push(ClassInfo {
-                has_fields: true
-                fields_walked: true
-                init_b: pick(s.field_init)
-            })
-        }
-        if outermost.is_none() { root } else { outermost }
     }
 
     fn is_named(self, e: EvalEntry, told: Told) -> bool {
-        is_hidden(e) || e.name != UNTOLD && self.tree.names.is_known(told.of(e.name))
+        e.name != UNTOLD && (is_hidden(e) || self.tree.names.is_known(told.of(e.name)))
     }
 
     fn outer_binding(
@@ -304,8 +289,8 @@ impl Resolver {
     ) -> BindingId
         needs Alloc
     {
-        let name = self.tree.names.intern(told.of(e.name))
         var kind = BIND_KINDS[e.kind as usize]
+        let name = self.outer_name(kind, told.of(e.name))
         if kind == Import { kind = Const }
         let lexical = kind == Let ||
             kind == Const ||

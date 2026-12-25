@@ -1,4 +1,4 @@
-use compile_eval.is_hidden
+use compile_eval.{is_hidden, is_pseudo}
 use scratch.{Mark, PLACE, scratch_for_source}
 use platform.pages_give_back
 use ast.FuncKind
@@ -39,7 +39,7 @@ use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
-    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told, UNTOLD
+    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, HOLE, LAZY, METHOD, STRICT, Told, UNTOLD
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -475,7 +475,16 @@ pub fn op_load_body() {
 }
 
 const EVERY: [u64; 2] = [u64.MAX; 2]
-const EVAL_UNITS: u64 = 1 << 33 | 1 << 37 | 1 << 44 | 1 << 54
+const EVAL_UNITS: u64 = letters(b"eval")
+const PSEUDO_UNITS: [u64; 4] = [
+    letters(b"this"), letters(b"super"), letters(b"arguments"), letters(b"new")
+]
+
+fn letters(word: [u8]) -> u64 {
+    var units = 0u64
+    for c in word { units |= 1 << (c % 64) as u32 }
+    units
+}
 
 fn units_in(text: [u8]) -> [u64; 2] {
     if text.len > 256 { return EVERY }
@@ -508,14 +517,19 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, text: [u8], mut told: Told) -> EvalScope
         field_init: s.field_init
     }
     let units = if s.private_list().len == 0 { units_in(text) } else { EVERY }
+    let speaks = PSEUDO_UNITS.iter().any(|w| units[1] & w == w)
     for e in s.entry_list() {
         let name = Value { bits: e.name.bits }
-        let unit = first_unit(mut vm, name)?
-        let seen = is_hidden(e) || unit > 127 || units[unit as usize / 64] >> unit % 64 & 1 != 0
-        out.entries.push(EvalEntry {
-            ..e,
-            name: if seen { told_put(mut told, mut vm, name)? } else { UNTOLD }
-        })
+        var told_name = UNTOLD
+        if is_pseudo(e) {
+            if speaks { told_name = HOLE }
+        } else {
+            let unit = first_unit(mut vm, name)?
+            if is_hidden(e) || unit > 127 || units[unit as usize / 64] >> unit % 64 & 1 != 0 {
+                told_name = told_put(mut told, mut vm, name)?
+            }
+        }
+        out.entries.push(EvalEntry { ..e, name: told_name })
     }
     for p in s.private_list() {
         out.privates.push(EvalPrivate {
