@@ -659,13 +659,14 @@ impl Parser {
         fails Bad
     {
         self.expect(LParen)?
-        self.items(RParen)?
+        let _ = self.items(RParen, 0, NO_POS)?
     }
 
-    fn items(mut self, end: Tok)
+    fn items(mut self, end: Tok, from: u32, late: u32) -> Id
         needs Alloc
         fails Bad
     {
+        var due = late
         while self.tok.kind != end {
             if end == RBracket && self.eat(Comma)? {
                 self.push(Id {})
@@ -678,8 +679,13 @@ impl Parser {
                 self.expect(Comma)?
                 self.follow_comma(x)
             }
+            if self.tok.pos > due {
+                due = NO_POS
+                if self.data(from)? is Some(data) { return data }
+            }
         }
         self.lex_next()?
+        Id {}
     }
 
     @noinline
@@ -847,7 +853,12 @@ impl Parser {
             LBracket => {
                 let mark = self.stack.len
                 self.lex_next()?
-                self.items(RBracket)?
+                let due = self.data_due(pos)
+                let data = self.items(RBracket, pos, due)?
+                if data.is_some() {
+                    self.stack.truncate(mark)
+                    return data
+                }
                 let items = self.take(mark)
                 self.node(pos, Array { items })
             }
@@ -1339,6 +1350,7 @@ impl Parser {
         self.lex_next()?
         let mark = self.stack.len
         var seen_proto = false
+        var due = self.data_due(open)
         while self.tok.kind != RBrace {
             let pos = self.tok.pos
             var prop = Id {}
@@ -1369,6 +1381,13 @@ impl Parser {
             if self.tok.kind != RBrace {
                 self.expect(Comma)?
                 self.follow_comma(prop)
+            }
+            if self.tok.pos > due {
+                due = NO_POS
+                if self.data(open)? is Some(data) {
+                    self.stack.truncate(mark)
+                    return data
+                }
             }
         }
         self.lex_next()?

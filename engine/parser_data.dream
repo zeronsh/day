@@ -1,0 +1,258 @@
+use ast.Id
+use json_text.{digits_end, is_hex, meaning, number, skip, string_scan}
+use lexer.{Bad, at, is_digit, word_end}
+use names.Text
+use parser.Parser
+
+const DEEPEST: u32 = 64
+const FROM_ONCE: u32 = 4096
+const FROM_OFTEN: u32 = 0x1_0000
+const LONGEST_INDEX: usize = 15
+
+struct Copy {
+    kept: usize
+    spelled: bool = false
+    out: Vec<u8>
+}
+
+impl Copy {
+    @noinline
+    fn replaced(mut self, text: [u8], from: usize, to: usize, by: [u8])
+        needs Alloc
+    {
+        if self.kept <= from && from <= text.len {
+            self.out.extend(text[self.kept..from])
+        }
+        self.out.extend(by)
+        self.kept = to
+    }
+
+    @noinline
+    fn string(mut self, text: [u8], from: usize) -> usize?
+        needs Alloc
+        requires from < text.len
+        ensures result is Some(end) implies from < end && end <= text.len
+    {
+        let mark = text[from]
+        if mark == b'"' {
+            if try string_scan(text, from + 1) is Ok(body) {
+                self.spelled = body.units != body.end - from - 1
+                return Some(body.end + 1)
+            }
+        } else {
+            self.replaced(text, from, from + 1, b"\"")
+        }
+        self.spelled = false
+        var i = from + 1
+        loop
+            invariant from < i && i <= text.len
+            decreases text.len - i
+        {
+            if i >= text.len || text[i] < 32 { return None }
+            let next = at(text, i + 1)
+            if text[i] == mark {
+                if mark == b'\'' { self.replaced(text, i, i + 1, b"\"") }
+                return Some(i + 1)
+            }
+            if text[i] == b'"' { self.replaced(text, i, i, b"\\") }
+            if text[i] != b'\\' {
+                i += 1
+                continue
+            }
+            self.spelled = true
+            if next == b'\'' {
+                self.replaced(text, i, i + 1, b"")
+                i += 2
+            } else if meaning(next as u32) != 0 {
+                i += 2
+            } else if next == b'u' && (2..6).all(|k| is_hex(at(text, i + k) as u32)) {
+                i += 6
+            } else {
+                return None
+            }
+            if i > text.len { return None }
+        }
+    }
+
+    @noinline
+    fn key(mut self, text: [u8], from: usize) -> usize?
+        needs Alloc
+        ensures result is Some(end) implies from < end && end <= text.len
+    {
+        let mark = at(text, from)
+        let quoted = mark == b'"' || mark == b'\''
+        let (start, end) = if quoted {
+            (from + 1, self.string(text, from)? - 1)
+        } else {
+            (from, word_end(text, from))
+        }
+        if start > end || end > text.len || !quoted && start == end { return None }
+        let name = text[start..end]
+        if name == b"__proto__" || quoted && self.spelled { return None }
+        if quoted { return Some(end + 1) }
+        if is_digit(mark) &&
+            (name.len > 1 && mark == b'0' || name.len > LONGEST_INDEX || digits_end(text, from) != end)
+        {
+            return None
+        }
+        self.replaced(text, from, from, b"\"")
+        self.replaced(text, end, end, b"\"")
+        Some(end)
+    }
+
+    @noinline
+    fn plain(mut self, text: [u8], from: usize) -> usize?
+        needs Alloc
+        requires from < text.len
+        ensures result is Some(end) implies from < end && end <= text.len
+    {
+        let (c, next) = (text[from], at(text, from + 1))
+        if c == b'"' || c == b'\'' { return self.string(text, from) }
+        if c == b'!' && (next == b'0' || next == b'1') {
+            self.replaced(text, from, from + 2, if next == b'0' { b"true" } else { b"false" })
+            return Some(from + 2)
+        }
+        let start = from + (c == b'-') as usize
+        if at(text, start) == b'.' {
+            let end = word_end(text, start + 1)
+            if end <= start + 1 || end > text.len || digits_end(text, start + 1) != end {
+                return None
+            }
+            self.replaced(text, start, start, b"0")
+            return Some(end)
+        }
+        if c == b'-' || is_digit(c) {
+            let Ok((_, end)) = try number(text, from) else { return None }
+            return Some(end)
+        }
+        let end = word_end(text, from)
+        if end <= from || end > text.len { return None }
+        let word = text[from..end]
+        if word == b"true" || word == b"false" || word == b"null" { Some(end) } else { None }
+    }
+
+    fn run(mut self, text: [u8], from: usize) -> usize?
+        needs Alloc
+        requires from <= text.len
+        ensures result is Some(end) implies from < end && end <= text.len
+    {
+        var (i, kinds, depth) = (from, 0u64, 0u32)
+        var named = false
+        loop
+            invariant from <= i && i <= text.len
+        {
+            i = skip(text, i)
+            if named {
+                i = skip(text, self.key(text, i)?)
+                if at(text, i) != b':' { return None }
+                i = skip(text, i + 1)
+            }
+            var c = at(text, i)
+            if c == 0 { return None }
+            if c == b'[' || c == b'{' {
+                if depth == DEEPEST { return None }
+                named = c == b'{'
+                kinds = kinds << 1 | named as u64
+                depth += 1
+                i = skip(text, i + 1)
+                c = at(text, i)
+                if c != b']' && c != b'}' { continue }
+            } else {
+                i = skip(text, self.plain(text, i)?)
+                c = at(text, i)
+            }
+            loop
+                invariant from <= i && i <= text.len
+            {
+                if i >= text.len { return None }
+                if c == b',' {
+                    let next = skip(text, i + 1)
+                    c = at(text, next)
+                    if c != b']' && c != b'}' {
+                        i = next
+                        break
+                    }
+                    self.replaced(text, i, i + 1, b"")
+                    i = next
+                    if i >= text.len { return None }
+                }
+                if c != if kinds & 1 != 0 { b'}' } else { b']' } { return None }
+                kinds >>= 1
+                depth -%= 1
+                named = kinds & 1 != 0
+                i += 1
+                if depth == 0 { return Some(i) }
+                i = skip(text, i)
+                c = at(text, i)
+            }
+        }
+    }
+}
+
+impl Parser {
+    @inline
+    pub fn data_due(self, open: u32) -> u32 {
+        open +| if self.now.can_return || self.now.loops != 0 { FROM_OFTEN } else { FROM_ONCE }
+    }
+
+    @cold
+    @noinline
+    pub fn data(mut self, open: u32) -> Id?
+        needs Alloc
+        fails Bad
+    {
+        let source = self.text
+        let from = open as usize
+        if from > source.len { return None }
+        var copy = Copy { kept: from, out: [] }
+        let end = copy.run(source, from)?
+        let next = skip(source, end)
+        if at(source, next) == b'=' && at(source, next + 1) != b'=' { return None }
+        let text = if copy.kept == from {
+            Text { from: open, len: (end - from) as u32 }
+        } else {
+            copy.replaced(source, end, end, b"")
+            self.tree.names.keep(copy.out)
+        }
+        self.tok.end = end as u32
+        self.pos = end
+        self.lex_next()?
+        Some(self.node(open, Data { text }))
+    }
+}
+
+test "a literal of plain data is spelled as JSON" {
+    let same = [
+        "[]", "\{\}", "[[],\{\}]", "[1, -2.5e3 ,0]", "\{\"a\":\{\"b\":[true,false,null]\}\}",
+        "[\"\\u0041\\n\\/\"]"
+    ]
+    for text in same {
+        var copy = Copy { kept: 0, out: [] }
+        expect copy.run(text.bytes(), 0) == Some(text.len) && copy.kept == 0
+    }
+    let turned = [
+        ("\{a:1,if:2,$_:3,7:4,\}", "\{\"a\":1,\"if\":2,\"$_\":3,\"7\":4\}"),
+        ("[!0,!1,.5,-.25,]", "[true,false,0.5,-0.25]"),
+        ("['a\"b\\'c\\\\', \"d\\'e\"]", "[\"a\\\"b'c\\\\\", \"d'e\"]"),
+        ("\{'x y':\{\}\}", "\{\"x y\":\{\}\}")
+    ]
+    for (text, wanted) in turned {
+        var copy = Copy { kept: 0, out: [] }
+        expect copy.run(text.bytes(), 0) == Some(text.len)
+        copy.replaced(text.bytes(), text.len, text.len, b"")
+        expect copy.out == wanted.bytes().to_vec()
+    }
+}
+
+test "a literal that JSON cannot spell stays code" {
+    let others = [
+        "[", "[1", "\{a:1", "[1,,2]", "[,]", "[1 2]", "[1\}", "\{a:1]", "\{__proto__:1\}",
+        "\{\"__proto__\":1\}", "\{\"\\u0061\":1\}", "\{a\}", "\{a()\{\}\}", "\{01:1\}", "\{1.5:1\}", "[01]",
+        "[0x1]", "[1_0]", "[1n]", "[5.]", "[x]", "[+1]", "['\\x41']", "['a\n']", "['a]",
+        "[...[]]", "[1/*a*/]", "[undefined]", "\{[1]:1\}", "[1+1]", "[-x]", "[tru]", "[`a`]"
+    ]
+    for text in others {
+        var copy = Copy { kept: 0, out: [] }
+        expect copy.run(text.bytes(), 0) is None
+    }
+}

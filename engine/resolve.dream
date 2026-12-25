@@ -872,6 +872,7 @@ impl Resolver {
             what is Class { .. } ||
             what is Object { .. } ||
             what is Array { .. } ||
+            what is Data { .. } ||
             what is Regex { .. } ||
             what is New { .. } ||
             what is Call { .. } ||
@@ -1827,7 +1828,7 @@ impl Resolver {
 
     fn runs_no_code(self, x: Id) -> bool {
         match self.tree.what(x) {
-            Nothing | Function { .. } | Regex { .. } | BigInt { .. } => return true
+            Nothing | Function { .. } | Regex { .. } | BigInt { .. } | Data { .. } => return true
             Paren { x } => return self.runs_no_code(x)
             Array { items } => {
                 for i in self.tree.items(items) { if !self.runs_no_code(i) { return false } }
@@ -2338,7 +2339,7 @@ impl Resolver {
     {
         match self.tree.what(x) {
             Ident { name, slot } => self.walk_name(x, name, slot)
-            Nothing | Num { .. } | Str { .. } | Null | True | False | Regex { .. } => {}
+            Nothing | Num { .. } | Str { .. } | Null | True | False | Regex { .. } | Data { .. } => {}
             _ => self.walk_deeper(x)
         }
     }

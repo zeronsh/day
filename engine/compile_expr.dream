@@ -468,6 +468,15 @@ impl Compiler {
             }
             Array { items } => self.gen_array(items, dst)
             Object { props } => self.gen_object(x, props, dst)
+            Data { text } => {
+                let v = self.text_value(text)
+                let k = self.push_k(v)
+                let mark = self.g.next
+                let t = self.temp()
+                self.emit_bc(LoadK, t, k)
+                self.emit(ToObject, dst, t, 0, 1)
+                self.g.next = mark
+            }
             Function { func } => self.gen_closure(func, Name {}, dst)
             Class { class } => self.gen_class(class, dst, Name {}, NO_REG)
             Unary { op, x: at } => self.gen_unary(x, op, at, dst)

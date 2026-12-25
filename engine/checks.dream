@@ -2,6 +2,7 @@ use bytecode.Ins
 use calls.op_unwind
 use frame.Regs
 use gc.barrier
+use json_parse.{parsed, source_of}
 use key.Key
 use layout.{Cell, Gc, INTERNAL, Object, Thrown}
 use load.Site
@@ -54,11 +55,15 @@ pub fn op_to_object() {
 
 @op
 @cold
-fn op_to_object_slow() { slow_set! { wrapped(mut vm, r.get(i.b())) } }
+fn op_to_object_slow() { slow_set! { wrapped(mut vm, r.get(i.b()), i.has_x()) } }
 
-fn wrapped(mut vm: Vm, v: Value) -> Value
+fn wrapped(mut vm: Vm, v: Value, data: bool) -> Value
     fails Thrown
 {
+    if data {
+        let source = source_of(mut vm, Gc.at(v.bits))?
+        return parsed(mut vm, source)?
+    }
     vm.to_object(v)?.value()
 }
 
