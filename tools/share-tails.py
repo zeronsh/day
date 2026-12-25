@@ -13,7 +13,7 @@ Prints what it did; without OUTPUT the object stays as it is."""
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
 WORTH, FAR_WORTH, PAIR_AHEAD = 5, 6, 9
 OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
-RARE = {"agents", "cli", "compile_module", "dynamic", "first_load", "inspect", "member_table", "module", "module_files", "module_scan", "namespace", "ops_module", "platform", "program", "realm", "system", "test262", "vm"}
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
 
 KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
 
@@ -549,9 +549,10 @@ class Function:
                 if now: state[i] = changed = True
         return state
 
-    def merge(self):
+    def merge(self, rare):
         while True:
             state, groups = self.cold(), collections.defaultdict(list)
+            if rare: state = [fails or not turns for fails, turns in zip(state, self.repeats(self.goals()[0]))]
             keys = [self.key(item) for item in self.items]
             for i, item in enumerate(self.items):
                 if is_last(item.word) and not item.word & 0xFFFFFC1F == 0xD61F0000: groups[keys[i], keys[i - 1] if i else None].append(i)
@@ -627,7 +628,9 @@ class Function:
         self.items = out + self.items[last:]
 
 
-def is_rare(name): return name.removeprefix("_").partition(".")[0] in RARE
+def is_rare(name):
+    name = name.removeprefix("_")
+    return name in RARE or name.partition(".")[0] in RARE
 
 
 def find_parts(functions, names):
@@ -713,7 +716,7 @@ def squeeze(words, size, names, ties):
             if not KEEPS_FRAMES: unread += f.unread_frame()
             if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
             folds += f.folded()
-            f.merge()
+            f.merge(is_rare(names[start]))
             functions.append(f)
         except Odd as why:
             odd[str(why)] += 1
