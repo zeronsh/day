@@ -176,8 +176,8 @@ comptime fn handlers() -> [Handler; 256] {
         (Op.ScanBoth, op_scan<1>),
         (Op.ScanAll, op_scan_all),
         (Op.ScanAllWide, op_scan<2>),
-        (Op.ScanLine, op_scan<1>),
-        (Op.ScanLineWide, op_scan<2>),
+        (Op.ScanLine, op_scan_line<1>),
+        (Op.ScanLineWide, op_scan_line<2>),
         (Op.Next, op_next<1>),
         (Op.NextWide, op_next<2>),
         (Op.ScanRun, op_scan_run),
@@ -774,6 +774,26 @@ fn op_scan_near<const W: usize, const K: usize>() {
         if W == 2 && field_a(i) as u32 & POINTS != 0 && splits_pair(text, there.p) {
             to! { op_scan<W> }
         }
+        s.first().put(0, there.p as u64)
+        let top = top.push(there.p as u64, pc.on(1))
+        let (pc, h) = (pc.on(2), there)
+        go! {}
+    }
+    to! { op_scan<W> }
+}
+
+@op
+fn op_scan_line<const W: usize>() {
+    let (text, width, least) = (h.text, max(W, 1), low_half(pc.word(0)))
+    if !is_full(s, top) {
+        var there = h
+        if h.p >= width {
+            let Some(w) = window<W>(text, h.p - width) else { to! { op_scan<W> } }
+            let hits = w.members<W>(pc.high(i))
+            if !hits.any() { to! { op_scan<W> } }
+            there = Here { text, p: h.p + min(hits.first<W>(), text.len - h.p) }
+        }
+        if text.len - there.p < least { return MISS }
         s.first().put(0, there.p as u64)
         let top = top.push(there.p as u64, pc.on(1))
         let (pc, h) = (pc.on(2), there)
