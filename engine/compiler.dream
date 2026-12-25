@@ -21,8 +21,8 @@ use pool.{Index, Pool, Run}
 use resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
 use unit.{
     ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL, FRESH, Function, GENERATOR, HOLE, Handler, Kind,
-    METHOD, MODULE, NONE, NO_CONSTRUCT, STRICT, ARROW, Span, UNDEFINED, USES_NEW_TARGET, Unit, Upvalue,
-    UPVALUE_LAST
+    METHOD, MODULE, NONE, NO_CONSTRUCT, STRICT, ARROW, Span, UNDEFINED, USES_NEW_TARGET, Unit,
+    Upvalue, UPVALUE_LAST
 }
 
 pub const NO_LABEL: u32 = 0xffff_ffff
@@ -1230,11 +1230,6 @@ impl Compiler {
         let (name, reg, boxed) = (self.r.name_at(b), at.reg, at.boxed)
         let literal = self.r.literal_at(b)
         let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
-        if at.global {
-            let k = self.name_k(name)
-            self.emit_bc(GetGlobal, dst, k)
-            return
-        }
         let f = self.through_callee(b)
         if f.is_some() {
             if f == self.g.fn_id {
