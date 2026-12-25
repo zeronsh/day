@@ -301,7 +301,9 @@ fn cut_of(mut vm: Vm, args: [Value], len: i64) -> Cut
     } else if args.len == 1 {
         len - start
     } else {
-        min(from_number(vm.to_integer(args[1])?), len - start)
+        let v = args[1]
+        let n = if v.is_int() { max(v.to_int() as i64, 0) } else { from_number(vm.to_integer(v)?) }
+        min(n, len - start)
     }
     let changed = len - removed +| after_three(args).len as i64
     if changed > SAFE_LENGTH { fail too_far(mut vm) }
