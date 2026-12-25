@@ -355,7 +355,7 @@ static void crowd(void) {
 #define NO_THREADS_AFTER_FORK
 #endif
 #endif
-static void ends(day_vm *vm) {
+UNUSED static void ends(day_vm *vm) {
 	CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
 }
 static void forked(void) {

@@ -6,6 +6,7 @@ import "base:runtime"
 when EMBED { @(thread_local) stack_override: [2]uintptr }
 
 Thread_Entry :: #type proc "c" (data: rawptr) -> rawptr
+Fork_Step :: #type proc "c" ()
 
 Lock :: distinct u32
 Signal :: distinct u32

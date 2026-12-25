@@ -122,6 +122,7 @@ sys_thread :: proc "contextless" (stack: uint, entry: Thread_Entry, data: rawptr
 	return ok
 }
 sys_yield :: proc "contextless" () { SwitchToThread() }
+sys_forks :: proc "contextless" (begins, ends, made: Fork_Step) -> bool { return true }
 sys_process :: proc "contextless" () -> i32 { return 1 }
 
 @(private = "file") ms_round_up :: proc "contextless" (ns: i64) -> u32 { return u32(clamp((ns + 999_999) / 1_000_000, 0, i64(FOREVER) - 1)) }

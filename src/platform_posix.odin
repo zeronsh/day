@@ -324,6 +324,7 @@ when EMBED {
 	foreign platform_embed {
 		pthread_attr_destroy :: proc(attr: rawptr) -> i32 ---
 		pthread_sigmask :: proc(how: i32, set, old: rawptr) -> i32 ---
+		pthread_atfork :: proc(begins, ends, made: Fork_Step) -> i32 ---
 	}
 	when !DAY_STATIC {
 		@(private = "file", default_calling_convention = "c")
@@ -350,5 +351,6 @@ when EMBED {
 	}
 	sys_thread_join :: proc "contextless" (t: Thread) { posix.pthread_join(transmute(posix.pthread_t)t, nil) }
 	sys_yield :: proc "contextless" () { posix.sched_yield() }
+	sys_forks :: proc "contextless" (begins, ends, made: Fork_Step) -> bool { return pthread_atfork(begins, ends, made) == 0 }
 	sys_process :: proc "contextless" () -> i32 { return i32(posix.getpid()) }
 }
