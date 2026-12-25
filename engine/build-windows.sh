@@ -19,6 +19,12 @@ object() {
   python3 "$root/tools/settle-elf.py" "$1/day.elf" "$1/day.elf" || echo "the object stays as the compiler made it" >&2
   python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
 }
+without_sockets() {
+  [ "$(sed 1,2d "$1/ws2_32.def" 2> /dev/null | sort | xargs)" = "$(printf 'closesocket\nWSAGetLastError\n' | sort | xargs)" ] || return 0
+  echo 'static void never(void) { __builtin_trap(); } void *const __imp_closesocket = never, *const __imp_WSAGetLastError = never;' |
+    clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -x c -c - -o "$1/sockets.obj"
+  rm "$1/ws2_32.def"
+}
 libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${d%.def}.lib"; done; }
 
 program() {
@@ -30,8 +36,9 @@ program() {
     return
   fi
   object "$work/program"
+  without_sockets "$work/program"
   libraries "$work/program"
-  lld-link $flags /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work/program/day.obj" "$work"/program/*.lib
+  lld-link $flags /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
 }
 
 library() {
