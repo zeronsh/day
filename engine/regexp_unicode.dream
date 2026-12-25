@@ -1,5 +1,6 @@
 use unicode.{canonicalize, category as category_of}
 use unicode_data.CATEGORY_RUNS
+use std.cpu.likely
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
 
 const DATA: [u8] = file_bytes! { "regexp_unicode.data" }
@@ -66,6 +67,22 @@ impl Reader {
             n = n << 7 | (b & 127) as u32
             if b < 128 { return n }
         }
+    }
+    @inline
+    fn three(mut self) -> (u32, u32, u32)
+        ensures self.data.len == old(self.data.len)
+        ensures self.at > old(self.at)
+    {
+        if self.at < self.data.len && self.data.len - self.at >= 4 {
+            let x = self.data.read<u32>(self.at)
+            if likely(x & 0x80_8080 == 0) {
+                self.at += 3
+                return (x & 127, x >> 8 & 127, x >> 16 & 127)
+            }
+        }
+        let first = self.number()
+        let second = self.number()
+        (first, second, self.number())
     }
 }
 
@@ -362,9 +379,8 @@ fn case_runs(unicode: bool) -> Iter<CaseRun> {
     var r = Reader { data: section(if unicode { FOLD } else { UPPER }) }
     var start = 0u32
     while r.more() {
-        start = start +% r.number()
-        let shape = r.number()
-        let delta = r.number()
+        let (gap, shape, delta) = r.three()
+        start = start +% gap
         let far = delta >> 1
         yield CaseRun {
             start
@@ -388,7 +404,7 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
         let from = if back { run.start +% run.delta } else { run.start }
         let delta = if back { 0 -% run.delta } else { run.delta }
         let last = from +% (run.count -% 1) *% run.step
-        if from >= end { continue }
+        if from >= end || last < set[0] { continue }
         var n = count_up_to(set, from)
         if n % 2 == 1 { n -= 1 }
         while n + 1 < set.len && set[n] <= last {
