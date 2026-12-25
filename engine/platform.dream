@@ -116,9 +116,13 @@ pub fn pages_ajar(at: usize, bytes: usize) -> bool {
     pages_open(at, bytes)
 }
 
-pub fn pages_touched(at: usize, bytes: usize) {
+@inline
+pub fn pages_touched(at: usize, bytes: usize) { if on_linux() { populate(at, bytes) } }
+
+@noinline
+fn populate(at: usize, bytes: usize) {
     const POPULATE: usize = 23
-    if on_linux() { sys.linux(28, at, bytes, POPULATE, 0, 0, 0) }
+    sys.linux(28, at, bytes, POPULATE, 0, 0, 0)
 }
 
 fn pages_renew(at: usize, bytes: usize) -> bool {

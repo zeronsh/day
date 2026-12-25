@@ -4,7 +4,8 @@ use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc, Object}
 use platform.{
     Registers, memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit,
-    pages_ajar, pages_open, pages_placed, pages_reserve, pages_shut, pages_unmap, registers_save
+    pages_ajar, pages_open, pages_placed, pages_reserve, pages_shut, pages_touched, pages_unmap,
+    registers_save
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, Blocks, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS,
@@ -43,6 +44,8 @@ const FIRST_BLOCKS: u32 = 4096
 const CHUNK_GRANULES: u64 = 1024
 pub const CARD_BYTES: u64 = 512
 pub const LATE: u32 = 0
+const TOUCH_FROM: u32 = 512
+const TOUCHED: u32 = 4
 pub const ALONE: bool = false
 pub const POISON: u64 = 0x0000_dead_dead_dea0
 pub const GRAVE: u64 = 0x5e00_0000_dead_dea0
@@ -791,6 +794,9 @@ impl Heap {
         let next = self.avail[class]
         if next == 0 { self.tails[class] = b }
         let fresh = if self.block(b).clean { 0 } else { FRESH_ALL }
+        if fresh == 0 && b >= TOUCH_FROM && b % TOUCHED == 0 {
+            pages_touched(self.block_at(b) as usize, TOUCHED as usize * BLOCK as usize)
+        }
         let opened = Block {
             state: SMALL,
             class: class as u8,
