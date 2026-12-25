@@ -1,0 +1,120 @@
+use frame.Regs
+use join.{LATIN, from_of}
+use layout.{Gc, Text, Thrown}
+use near.{drop_at, lanes_at}
+use raw.move_bytes
+use space.word_at
+use std.cpu.unlikely
+use string.{char_text, concat, cut_wide, new_narrow, slice}
+use value.Value
+use vm.Vm
+
+const BYTES: u64 = 1024
+const STEP: u64 = 16
+pub const ROOM: u64 = (BYTES + STEP) / 8
+
+pub struct Run {
+    text: Gc<Text>
+    from: u64
+    is_wide: bool
+}
+
+@inline
+pub fn run_of(s: Gc<Text>) -> Run {
+    let head = word_at(s.bits)
+    Run { text: s, from: from_of(s, head), is_wide: head & LATIN == 0 }
+}
+
+pub struct Strip {
+    base: u64
+    at: u64
+    is_wide: bool
+    made: Gc<Text>?= None
+    whole: Run
+    pub by: Run
+}
+
+impl Strip {
+    pub fn over(room: Regs, whole: Run, by: Run) -> Strip {
+        Strip { base: room.at, at: room.at, is_wide: whole.is_wide, whole, by }
+    }
+    @inline
+    pub fn part(mut self, mut vm: Vm, from: u64, to: u64)
+        fails Thrown
+    {
+        self.add(mut vm, self.whole, from, to)?
+    }
+    @inline
+    pub fn add(mut self, mut vm: Vm, run: Run, from: u64, to: u64)
+        fails Thrown
+    {
+        let size = to -% from << self.is_wide as u32
+        if unlikely(run.is_wide != self.is_wide || size > self.base +% BYTES -% self.at) {
+            return self.add_far(mut vm, run, from, to)?
+        }
+        let (at, to) = (run.from +% (from << self.is_wide as u32), self.at)
+        drop_at(to, lanes_at<u8, 16>(at))
+        var k = STEP
+        while k < size
+            decreases size -| k
+        {
+            drop_at(to +% k, lanes_at<u8, 16>(at +% k))
+            k +|= STEP
+        }
+        self.at = to +% size
+    }
+    @noinline
+    fn add_far(mut self, mut vm: Vm, run: Run, from: u64, to: u64)
+        fails Thrown
+    {
+        if run.is_wide && !self.is_wide {
+            self.flush(mut vm)?
+            self.is_wide = true
+        }
+        let size = to -% from << self.is_wide as u32
+        if size > self.base +% BYTES -% self.at { self.flush(mut vm)? }
+        if size > BYTES {
+            let whole = slice(mut vm, run.text, from as usize, to as usize)?
+            return self.join(mut vm, whole)?
+        }
+        if run.is_wide == self.is_wide { return self.add(mut vm, run, from, to)? }
+        var i = from
+        while i < to
+            decreases to -| i
+        {
+            drop_at(self.at +% (i -% from) *% 2, lanes_at<u8, 8>(run.from +% i).to<u16>())
+            i += 8
+        }
+        self.at = self.at +% size
+    }
+    fn join(mut self, mut vm: Vm, s: Gc<Text>)
+        fails Thrown
+    {
+        self.made = Some(if self.made is Some(before) { concat(mut vm, before, s)? } else { s })
+    }
+    @noinline
+    fn flush(mut self, mut vm: Vm)
+        fails Thrown
+    {
+        let size = (self.at -% self.base) as usize
+        if size == 0 { return }
+        let s = if self.is_wide {
+            cut_wide(mut vm, self.base, size / 2)?
+        } else {
+            let s = new_narrow(mut vm, size)?
+            move_bytes(s.bits +% 16, self.base, size)
+            s
+        }
+        self.at = self.base
+        self.join(mut vm, s)?
+    }
+    pub fn joined(mut self, mut vm: Vm) -> Gc<Text>
+        fails Thrown
+    {
+        self.flush(mut vm)?
+        let Some(s) = self.made else { return vm.empty() }
+        if s.len != 1 { return s }
+        let text = vm.chars(s)?
+        char_text(mut vm, text.at_or(0))?
+    }
+}

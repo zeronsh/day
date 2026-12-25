@@ -1,5 +1,5 @@
 let seed = 7;
-const pick = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+const pick = n => ((seed = Math.imul(seed, 1103515245) + 12345 | 0) >>> 8) % n;
 const plain = ["a", " ", "é", "ÿ", "中", "Ā", "\u{1F600}"];
 const spelled = [["\\n", "\n"], ["\\\"", "\""], ["\\\\", "\\"], ["\\/", "/"], ["\\u00e9", "é"], ["\\u4E2d", "中"], ["\\ud83d", "\ud83d"]];
 const same = (made, wanted, of) => {

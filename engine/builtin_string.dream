@@ -1,8 +1,9 @@
 use string.text_most
 use scratch.scratch_open
+use add_text.ROPE_BIT
 use builder.Builder
-use callback.{Callback, callback_open}
-use calls.call
+use callback.{callback_idle, callback_open}
+use calls.{call, stack_low, too_deep}
 use chars.{Chars, Spots}
 use chars.Chars.{Narrow, Wide}
 use function.proto_from
@@ -28,10 +29,12 @@ use roots.ran_out
 use std.alloc.Arena
 use std.cpu.likely
 use string.{
-    TEXT_MOST, char_text, code_point_text, concat, cut_wide, is_latin1_near, leaf_head, leaf_put,
+    TEXT_MOST, char_text, code_point_text, concat, cut_wide, is_latin1_near, leaf_chars, leaf_head,
+    leaf_put,
     new_narrow, new_wide, piece, put_chars, slice, text_of, too_long, units_place, wide_char_text,
     wrapped_text
 }
+use strip.{ROOM, Run, Strip, run_of}
 use throw.{range_error, type_error}
 use unicode.{
     case_near, is_space, is_well_formed, make_well_formed, narrow_case, narrow_same, next_lone,
@@ -711,54 +714,85 @@ fn string_search(mut vm: Vm, this: Value, args: [Value]) -> Value
     through_regexp(mut vm, Search, told, this, args)?
 }
 
-fn substitute(mut out: Builder, mut vm: Vm, template: Chars, text: Chars, at: usize, end: usize)
+@inline
+fn substitute(mut out: Strip, mut vm: Vm, more: u64, at: u64, end: u64, n: u64)
     fails Thrown
-    requires at <= end && end <= text.len()
 {
-    var i = 0usize
-    while i < template.len()
-        invariant i <= template.len()
-        decreases template.len() - i
+    let (put, wide) = (out.by.from, out.by.is_wide)
+    var (done, i) = (0u64, 0u64)
+    while i < more
+        decreases more -| i
     {
-        let next = template.find(DOLLAR, i) else { template.len() }
-        out.chars(mut vm, template.sub(i, next))?
-        if next >= template.len() { return }
-        i = min(next + 2, template.len())
-        let put = match template.at_or(next + 1) {
-            0x24 => DOLLAR
-            0x26 => text.sub(at, end)
-            0x60 => text.sub(0, at)
-            0x27 => text.sub(end, text.len())
-            _ => {
-                i = next + 1
-                DOLLAR
+        var marks = dollars(put +% (i << wide as u32), wide)
+        while marks != 0
+            decreases marks
+        {
+            let mark = i +% marks.trailing_zeros() as u64
+            marks &= marks - 1
+            if mark +% 1 >= more { break }
+            if mark < done { continue }
+            let next = unit_near(put, mark +% 1, wide)
+            let (from, to) = match next {
+                0x24 => (0u64, 0u64)
+                0x26 => (at, end)
+                0x60 => (0, at)
+                0x27 => (end, n)
+                _ => continue
             }
+            out.add(mut vm, out.by, done, mark +% (next == 0x24) as u64)?
+            out.part(mut vm, from, to)?
+            done = mark +% 2
         }
-        out.chars(mut vm, put)?
+        i +|= UNITS
     }
+    out.add(mut vm, out.by, done, more)?
 }
 
 fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     fails Thrown
 {
-    if this.string() is Some(s) &&
-        arg(args, 0).string() is Some(p) &&
-        arg(args, 1).string() is Some(t)
-    {
-        return text_replaced(mut vm, s, p, t, all)?.value()
+    if this.string() is Some(s) && arg(args, 0).string() is Some(p) {
+        let by = arg(args, 1)
+        if by.string() is Some(t) { return text_replaced(mut vm, s, p, t, all)?.value() }
+        if by.is_callable() { return each_replaced(mut vm, s, p, by, all)?.value() }
     }
     replaced_far(mut vm, this, args, all)?
 }
 
+@inline
 pub fn text_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>
     fails Thrown
 {
-    if swapped(mut vm, s, p, t, all, NOWHERE)? is Some(out) { return out }
-    let text = vm.chars_near(s)?
-    let wanted = vm.chars_near(p)?
-    let Some(first) = text.find(wanted, 0) else { return s }
-    let template = vm.chars(t)?
-    woven(mut vm, None, text, wanted, template, first, all, s, p)?
+    put_over(mut vm, s, p, t, all, NOWHERE)?
+}
+
+@noinline
+fn put_over(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool, known: u64) -> Gc<Text>
+    fails Thrown
+{
+    if (word_at(s.bits) | word_at(p.bits) | word_at(t.bits)) & ROPE_BIT != 0 {
+        flat_all(mut vm, s, p, t)?
+    }
+    let spots = Regs { at: vm.top }
+    var count = 1u64
+    if known == NOWHERE {
+        count = spots_of(spots, s, p, 0, all)
+        if count == 0 { return s }
+    } else {
+        spots.put(0, Value { bits: known })
+    }
+    let is_put = known != NOWHERE
+    if count <= SPOTS && swapped(mut vm, s, p, t, spots, count, is_put)? is Some(out) { return out }
+    woven(mut vm, s, p, t.value(), all, count, is_put)?
+}
+
+@noinline
+fn flat_all(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>)
+    fails Thrown
+{
+    vm.chars(s)?
+    vm.chars(p)?
+    vm.chars(t)?
 }
 
 @noinline
@@ -773,30 +807,23 @@ fn replaced_far(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     }
     let s = text_in(mut vm, this)?
     let p = text_in(mut vm, pattern)?
-    if replacement.is_callable() { return each_replaced(mut vm, s, p, replacement, all)? }
+    if replacement.is_callable() { return each_replaced(mut vm, s, p, replacement, all)?.value() }
     let t = vm.to_text(replacement)?
     text_replaced(mut vm, s, p, t, all)?.value()
 }
 
-@noinline
-pub fn each_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, replacement: Value, all: bool) -> Value
+pub fn each_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, by: Value, all: bool) -> Gc<Text>
     fails Thrown
 {
-    let text = vm.chars_near(s)?
-    let wanted = vm.chars_near(p)?
-    let Some(first) = text.find(wanted, 0) else { return s.value() }
-    if !all {
-        let place = Value.int(first as i32)
-        let put = vm.to_text(call(mut vm, replacement, UNDEFINED, [p.value(), place, s.value()])?)?
-        if swapped(mut vm, s, p, put, false, first as u64)? is Some(out) { return out.value() }
-        let ahead = slice(mut vm, s, 0, first)?
-        let rest = slice(mut vm, s, first + wanted.len(), text.len())?
-        return concat(mut vm, concat(mut vm, ahead, put)?, rest)?.value()
-    }
-    let cb = callback_open(mut vm, replacement, UNDEFINED, 3)?
-    let out = try woven(mut vm, Some(cb), text, wanted, Narrow(b""), first, all, s, p)
-    cb.close(mut vm)
-    out?.value()
+    if (word_at(s.bits) | word_at(p.bits)) & ROPE_BIT != 0 { flat_all(mut vm, s, p, s)? }
+    let spots = Regs { at: vm.top }
+    let count = spots_of(spots, s, p, 0, all)
+    if count == 0 { return s }
+    if all { return woven(mut vm, s, p, by, true, count, false)? }
+    let at = spots.pick(0).bits
+    let made = call(mut vm, by, UNDEFINED, [p.value(), Value.int(at as i32), s.value()])?
+    let put = vm.to_text(made)?
+    put_over(mut vm, s, p, put, false, at)?
 }
 
 const SPOTS: u64 = 64
@@ -805,27 +832,58 @@ fn near_place(s: Gc<Text>, wide: bool, mut room: [u16; 16]) -> u64? {
     if wide { units_in(s, mut room) } else { narrow_at(s) }
 }
 
-@inline
-fn spots_of(spots: Regs, text: u64, n: u64, wanted: u64, w: u64, wide: bool, all: bool) -> u64
+@noinline
+fn spots_of(spots: Regs, s: Gc<Text>, p: Gc<Text>, first: u64, all: bool) -> u64
     ensures result <= SPOTS + 1
 {
-    var (count, from) = (0u64, 0u64)
+    var room: [u16; 16] = [0; 16]
+    let head = word_at(s.bits)
+    let (text, wide) = (from_of(s, head), head & LATIN == 0)
+    let (n, w) = (s.len as u64, p.len as u64)
+    let wanted = if w == 0 { None } else { near_place(p, wide, mut room) }
+    if wanted is None && !wide && w != 0 { return 0 }
+    var (count, from) = (0u64, first)
     while count <= SPOTS && from +| w <= n
         invariant count <= SPOTS + 1
         decreases SPOTS + 1 - count
     {
-        let at = if wide {
-            near_wide(FIRST, text, n, wanted, w, from, false)
+        let at = if wanted is Some(wanted) {
+            if wide {
+                near_wide(FIRST, text, n, wanted, w, from, false)
+            } else {
+                first_near<1>(text, n, wanted, w, from)
+            }
         } else {
-            first_near<1>(text, n, wanted, w, from)
+            far_place(s, p, from)
         }
         if at == NOWHERE { break }
         if count < SPOTS { spots.put(count, Value { bits: at }) }
         count += 1
         if !all { break }
-        from = at +| w
+        from = at +| max(w, 1)
     }
     count
+}
+
+@cold
+fn far_place(s: Gc<Text>, p: Gc<Text>, from: u64) -> u64 {
+    if leaf_chars(s).find(leaf_chars(p), from as usize) is Some(at) { at as u64 } else { NOWHERE }
+}
+
+const UNITS: u64 = 16
+
+@inline
+fn dollars(at: u64, wide: bool) -> u32 {
+    if wide {
+        lanes_at<u16, 16>(at).lanes_eq(Simd.splat(b'$' as u16)).mask()
+    } else {
+        lanes_at<u8, 16>(at).lanes_eq(Simd.splat(b'$')).mask()
+    }
+}
+
+@inline
+fn unit_near(at: u64, i: u64, wide: bool) -> u32 {
+    if wide { load_at<u16>(at +% i *% 2) as u32 } else { load_at<u8>(at +% i) as u32 }
 }
 
 fn has_dollar(put: u64, size: u64, wide: bool) -> bool {
@@ -845,28 +903,25 @@ fn has_dollar(put: u64, size: u64, wide: bool) -> bool {
     false
 }
 
-@noinline
-fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool, known: u64) -> Gc<Text>?
+@inline
+fn swapped(
+    mut vm: Vm,
+    s: Gc<Text>,
+    p: Gc<Text>,
+    t: Gc<Text>,
+    spots: Regs,
+    count: u64,
+    is_put: bool
+) -> Gc<Text>?
     fails Thrown
 {
-    if s.is_rope() || p.len == 0 { return None }
     var room: [u16; 16] = [0; 16]
     let head = word_at(s.bits)
     let (text, wide) = (from_of(s, head), head & LATIN == 0)
-    let Some(wanted) = near_place(p, wide, mut room) else { return None }
-    let spots = Regs { at: vm.top }
-    var count = 1u64
-    if known == NOWHERE {
-        count = spots_of(spots, text, s.len as u64, wanted, p.len as u64, wide, all)
-    } else {
-        spots.put(0, Value { bits: known })
-    }
-    if count == 0 { return Some(s) }
-    if count > SPOTS { return None }
     let Some(put) = near_place(t, wide, mut room) else { return None }
     let size = wide as u32
     let more = t.len as u64 << size
-    if known == NOWHERE && has_dollar(put, more, wide) { return None }
+    if !is_put && has_dollar(put, more, wide) { return None }
     let made = s.len as u64 +% count *% t.len as u64 -% count *% p.len as u64
     if made < 2 || made > TEXT_MOST as u64 { return None }
     vm.top = spots.above(count).at
@@ -892,43 +947,65 @@ fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool, known: 
     Some(cut_wide(mut vm, out.bits +% 16, out.len as usize)?)
 }
 
+@noinline
 fn woven(
     mut vm: Vm,
-    each: Callback?,
-    text: Chars,
-    wanted: Chars,
-    template: Chars,
-    first: usize,
-    all: bool,
     s: Gc<Text>,
-    p: Gc<Text>
+    p: Gc<Text>,
+    by: Value,
+    all: bool,
+    count: u64,
+    is_put: bool
 ) -> Gc<Text>
     fails Thrown
-    requires first <= text.len() && wanted.len() <= text.len() - first
 {
-    let plain = template.find(DOLLAR, 0) is None
-    var out = Builder.with_room(mut vm, text.len() + template.len() -| wanted.len())?
-    var at = first
-    var done = 0usize
-    loop
-        invariant done <= at && at <= text.len() && wanted.len() <= text.len() - at
-    {
-        out.chars(mut vm, text.sub(done, at))?
-        let end = at + wanted.len()
-        if each is Some(cb) {
-            let made = cb.element(mut vm, p.value(), at as i64, s.to())?
-            out.text(mut vm, vm.to_text(made)?)?
-        } else if plain {
-            out.chars(mut vm, template)?
-        } else {
-            substitute(mut out, mut vm, template, text, at, end)?
+    let base = Regs { at: vm.top }
+    let out = try pieced(mut vm, s, p, by, all, count, base, is_put)
+    vm.top = base.at
+    out?
+}
+
+@inline
+fn pieced(
+    mut vm: Vm,
+    s: Gc<Text>,
+    p: Gc<Text>,
+    by: Value,
+    all: bool,
+    found: u64,
+    base: Regs,
+    is_put: bool
+) -> Gc<Text>
+    fails Thrown
+{
+    let top = base.above(SPOTS + ROOM)
+    if stack_low(vm, top) { fail too_deep(mut vm) }
+    vm.top = top.at
+    let template = by.string()
+    let each = if template is None { callback_open(mut vm, by, UNDEFINED, 3)? } else { callback_idle(vm) }
+    let (n, w) = (s.len as u64, p.len as u64)
+    var out = Strip.over(base.above(SPOTS), run_of(s), run_of(template.or(s)))
+    var (done, count) = (0u64, found)
+    loop {
+        for k in 0..min(count, SPOTS) {
+            let at = base.pick(k).bits
+            out.part(mut vm, done, at)?
+            done = at +% w
+            if is_put {
+                out.add(mut vm, out.by, 0, Gc<Text>.at(by.bits).len as u64)?
+            } else if template is Some(t) {
+                substitute(mut out, mut vm, t.len as u64, at, done, n)?
+            } else {
+                let made = vm.to_text(each.element(mut vm, p.value(), at as i64, s.to())?)?
+                if made.is_rope() { vm.chars(made)? }
+                out.add(mut vm, run_of(made), 0, made.len as u64)?
+            }
         }
-        done = end
-        if !all { break }
-        at = text.find(wanted, max(end, at + 1)) else { break }
+        if count <= SPOTS { break }
+        count = spots_of(base, s, p, done +% (w == 0) as u64, all)
     }
-    out.chars(mut vm, text.sub(done, text.len()))?
-    out.finish(mut vm)?
+    out.part(mut vm, done, n)?
+    out.joined(mut vm)?
 }
 
 fn string_replace(mut vm: Vm, this: Value, args: [Value]) -> Value
