@@ -9,8 +9,8 @@ use cursor.{
 use function.proto_from
 use gc.{barrier, barrier_moved}
 use iterate.{
-    Iterate, get_method, is_plain_array, iterate_append, iterate_direct, iterate_end, iterate_next,
-    iterator_abandon, iterator_close, not_iterable, skip_by, step_by
+    Iterate, get_method, is_plain_array, iterate_append, iterate_direct, iterate_end,
+    iterator_abandon, iterator_close, next_here, not_iterable, skip_by, step_by
 }
 use key.Key
 use keys.{own_keys, prototype_of}
@@ -278,7 +278,7 @@ fn flat_step(mut vm: Vm, it: Gc<Cursor>) -> Value
     loop {
         if held.element(INNER).get() != EMPTY {
             var inner = inner_of(held)
-            let v = iterate_next(mut vm, mut inner) catch { e => fail abandoned(mut vm, it.a, e) }
+            let v = next_here(mut vm, mut inner) catch { e => fail abandoned(mut vm, it.a, e) }
             if v is Some(v) {
                 held.element(INNER_AT).set(Value.int(inner.index as i32))
                 return v
@@ -286,7 +286,7 @@ fn flat_step(mut vm: Vm, it: Gc<Cursor>) -> Value
             held.element(INNER).set(EMPTY)
             held.element(INNER_NEXT).set(EMPTY)
         }
-        let v = step(mut vm, it.a, it.b)?
+        let v = step_by(mut vm, it.a, it.b)?
         if v == DONE { return DONE }
         let mapped = asked(mut vm, it, held.element(MAPPER).get(), v)?
         let next = inner_opened(mut vm, mapped) catch { e => fail abandoned(mut vm, it.a, e) }
