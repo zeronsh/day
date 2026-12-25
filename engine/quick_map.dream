@@ -11,6 +11,7 @@ use layout.{
     STR_LATIN1, STR_ROPE, STR_SLICE, Text, WEAK_MAP, WEAK_SET
 }
 use names.hash_halves
+use number.truncated_near
 use platform.on_arm
 use quick.{MAP_GET, MAP_HAS, MAP_SET, SET_ADD, SET_HAS}
 use space.{half_at, put_half, put_word, word_at}
@@ -81,7 +82,7 @@ macro word_of(key: Tokens) -> Code {
             }
         } else if $key.bits & $t != 0 && $key.bits < $t {
             let x = as_double($key, $t)
-            let whole = x as i32 as f64
+            let whole = truncated_near(x) as f64
             if whole < x || whole > x { $key.bits } else { NATIVE }
         } else {
             $key.bits

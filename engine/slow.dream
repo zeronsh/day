@@ -16,6 +16,7 @@ use interp.{
 use layout.{BOX, Box, Gc, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use math.pow
 use near.lanes_at
+use number.{truncated, truncated_near}
 use space.{byte_at, word_at}
 use std.cpu.{likely, unlikely}
 use step
@@ -134,9 +135,9 @@ pub fn op_mod_slow<const F: usize>() {
     let (x, y) = (f.abs(), g.abs())
     let quotient = x / y
     if !(quotient < PRECISE) || y > f64.MAX { jump! { op_arith_slow<MOD, F> } }
-    let rest = (-(quotient as i64 as f64)).mul_add(y, x)
+    let rest = (-(truncated(quotient) as f64)).mul_add(y, x)
     let acc = (if rest < 0.0 { rest + y } else { rest }).copysign(f)
-    let whole = acc as i32
+    let whole = truncated_near(acc)
     r.set(i.target(), if whole as f64 == acc && (whole != 0 || acc.to_bits() == 0) {
         Value { bits: t | (whole as u32) as u64 }
     } else {

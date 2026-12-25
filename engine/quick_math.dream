@@ -3,6 +3,7 @@ use frame.Regs
 use interp.{EXP, FAR, RR, as_double, as_number, from_double, narrowed, narrowed_whole}
 use layout.{Gc, NativeFunction}
 use math.round
+use number.truncated
 use quick.{NUMBER_IS_FINITE, NUMBER_IS_NAN, NUMBER_IS_SAFE}
 use slow.op_arith_slow
 use step.{go, jump, op}
@@ -100,7 +101,7 @@ pub fn op_imul() {
     let (whole, other) = if a.bits >= t { (a, b) } else { (b, a) }
     let x = as_double(other, t)
     if whole.bits < t || other.bits & t == 0 || !(x.abs() < FAR) { jump! { op_call_instead } }
-    r.set(i.target(), Value { bits: t | (whole.bits as u32 *% x as i64 as u32) as u64 })
+    r.set(i.target(), Value { bits: t | (whole.bits as u32 *% truncated(x) as u32) as u64 })
     let pc = pc.on(1)
     go! {}
 }

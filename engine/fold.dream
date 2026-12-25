@@ -1,15 +1,8 @@
 use ast.{BinaryOp, Id, Node, What}
+use convert.f64_to_int32
 use resolve.Resolver
 
 const MOST_NESTED: u32 = 64
-
-pub fn to_int32(f: f64) -> i32 {
-    if f >= -2147483648.0 && f <= 2147483647.0 { return f as i32 }
-    if f - f != 0.0 { return 0 }
-    var m = f.trunc() % 4294967296.0
-    if m < 0.0 { m += 4294967296.0 }
-    m as u32 as i32
-}
 
 impl Resolver {
     pub fn const_number(self, x: Id, depth: u32 = 0) -> f64? {
@@ -30,7 +23,7 @@ impl Resolver {
                 let n = self.const_number(x, depth + 1)?
                 Some(match op {
                     Neg => -n
-                    BitNot => (~to_int32(n)) as f64
+                    BitNot => (~f64_to_int32(n)) as f64
                     _ => n
                 })
             }
@@ -85,7 +78,7 @@ fn apply(op: BinaryOp, l: f64, r: f64) -> f64 {
         Div => return l / r
         _ => {}
     }
-    let (a, b) = (to_int32(l), to_int32(r))
+    let (a, b) = (f64_to_int32(l), f64_to_int32(r))
     let shift = b as u32 & 31
     match op {
         BitAnd => (a & b) as f64
@@ -98,6 +91,6 @@ fn apply(op: BinaryOp, l: f64, r: f64) -> f64 {
 }
 
 test "numbers wrap into 32 bits" {
-    expect to_int32(4294967296.0) == 0 && to_int32(-1.5) == -1 && to_int32(2147483648.0) == i32.MIN
-    expect to_int32(f64.NAN) == 0 && to_int32(-4294967297.0) == -1 && to_int32(1e300) == 0
+    expect f64_to_int32(4294967296.0) == 0 && f64_to_int32(-1.5) == -1 && f64_to_int32(2147483648.0) == i32.MIN
+    expect f64_to_int32(f64.NAN) == 0 && f64_to_int32(-4294967297.0) == -1 && f64_to_int32(1e300) == 0
 }

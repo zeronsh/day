@@ -11,6 +11,7 @@ use slow.{
 }
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
+use number.{truncated, truncated_near}
 use platform.on_arm
 use step.{give, give_double, given, go, jump, op, opened, unsealed}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
@@ -50,6 +51,7 @@ const YES: u64 = 1
 const UNKNOWN: u64 = 2
 
 pub const FAR: f64 = 4611686018427387904.0
+const HALF_WAY: i64 = 1 << 62
 
 @inline
 pub fn boxed(t: u64, i: i32) -> Value { Value { bits: t | (i as u32) as u64 } }
@@ -91,7 +93,7 @@ fn narrowed_far(f: f64, t: u64) -> Value { narrowed_whole(f, t) }
 
 @inline
 pub fn narrowed_whole(f: f64, t: u64) -> Value {
-    let i = f as i32
+    let i = truncated_near(f)
     if i as f64 == f && (i != 0 || f.to_bits() == 0) { boxed(t, i) } else { from_double(f, t) }
 }
 
@@ -360,9 +362,9 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
     }
     if is_bits<A>() && both_numbers(a, b, t) {
         let (f, g) = (as_number(a, t), if F == RI { 0.0 } else { as_number(b, t) })
-        if f.abs() < FAR && g.abs() < FAR {
-            let q = if F == RI { y } else { g as i64 as u32 as i32 }
-            let z = bits_of<A>(f as i64 as u32 as i32, q)
+        let (p, q) = (truncated(f), if F == RI { y as i64 } else { truncated(g) })
+        if (p +% HALF_WAY | q +% HALF_WAY) >= 0 {
+            let z = bits_of<A>(p as i32, q as i32)
             if A == USHR && z < 0 {
                 give! { from_double(z as u32 as f64, t) }
             }

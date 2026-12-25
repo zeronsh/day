@@ -5,6 +5,7 @@ use interp.{as_double, type_code}
 use key.Key
 use layout.{Declared, Gc, NON_EXTENSIBLE, Object, STRING, STR_HASHED, Text, Thrown}
 use load.Jumps
+use number.truncated_near
 use object.Desc
 use property.{global_lexical, global_lexical_declare}
 use shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE, PLAIN, WRITABLE}
@@ -32,7 +33,7 @@ pub fn op_switch() {
     if v.bits < t {
         if v.bits & t == 0 { jump! { op_switch_text } }
         let f = as_double(v, t)
-        x = f as i32
+        x = truncated_near(f)
         if x as f64 != f { go! {} }
     }
     let at = (x -% table.low) as u32

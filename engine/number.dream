@@ -1,7 +1,9 @@
 use number_table.{LEAST_TEN, MOST_TEN, NEAR_TEN, near_power, power_of_ten}
 use std.limbs.{Divisor, divide_one_here}
+use platform.on_arm
 use std.cpu.{likely, unlikely}
 
+const BELOW_TWO_63: f64 = 9223372036854774784.0
 pub const F64_ROOM: usize = 32
 pub const INT_ROOM: usize = 24
 
@@ -273,6 +275,16 @@ fn seventeen(d: Decimal) -> Decimal
     r
 }
 
+@inline
+pub fn truncated_near(f: f64) -> i32 {
+    if on_arm() { f as i32 } else { 2147483647.0.min(f) as i32 }
+}
+
+@inline
+pub fn truncated(f: f64) -> i64 {
+    if on_arm() { f as i64 } else { BELOW_TWO_63.min(f) as i64 }
+}
+
 pub fn f64_write(mut out: [u8], x: f64) -> usize
     requires out.len >= F64_ROOM
     ensures result <= 26
@@ -280,13 +292,13 @@ pub fn f64_write(mut out: [u8], x: f64) -> usize
     let minus = (x < 0.0) as usize
     out[0] = b'-'
     if unlikely(x - x != 0.0) || unlikely(x == 0.0) { return odd_write(mut out, x) }
-    let whole = x as i64
+    let whole = truncated(x)
     if whole as f64 == x && whole.magnitude() < 2 * HIDDEN {
         return minus + u64_write(mut out[minus..], whole.magnitude())
     }
     let size = if x < 0.0 { 0.0 - x } else { x }
     let scaled = size * 10000.0
-    let parts = scaled as i64
+    let parts = truncated(scaled)
     if parts as f64 == scaled && parts.magnitude() < E12 && scaled / 10000.0 == size {
         return minus + price_write(mut out[minus..], parts.magnitude())
     }
@@ -858,8 +870,8 @@ pub fn f64_radix(mut out: [u8], x: f64, radix: u32) -> usize
     var from = POINT
     var end = POINT
     if size < 9007199254740992.0 {
-        var whole = size as i64 as u64
-        let part = size - size as i64 as f64
+        var whole = truncated(size) as u64
+        let part = size - whole as i64 as f64
         if part != 0.0 {
             let (stop, carry) = fraction_write(mut out, size, part, radix)
             end = stop
@@ -911,7 +923,7 @@ fn fraction_write(mut out: [u8], size: f64, part: f64, radix: u32) -> (usize, bo
         rest *= by
         delta *= by
         let below = rest.floor()
-        let digit = below as i64
+        let digit = truncated(below)
         out[end] = letter(digit as u64)
         end += 1
         rest -= below
@@ -1040,4 +1052,16 @@ fn digit_at(text: [u8; 64], from: usize, i: i32) -> u8
     requires from <= 1
 {
     if 0 <= i && i < 17 { text[from + i as usize] } else { b'0' }
+}
+
+test "a number short of 63 bits is cut to its whole part, no other passes for a near one" {
+    for f in [0.0, -0.0, 0.5, -0.5, 1.9, -1.9, 4503599627370497.5, -4611686018427387904.0] {
+        expect truncated(f) == f as i64
+    }
+    for f in [f64.INFINITY, f64.MAX, 9223372036854775808.0, -f64.INFINITY, -f64.MAX] {
+        expect truncated(f) +% (1 << 62) < 0
+    }
+    for f in [0.0, 0.5, -1.9, 2147483647.5, 1e300, -2147483648.0, -1e300, f64.INFINITY] {
+        expect truncated_near(f) == f as i32
+    }
 }

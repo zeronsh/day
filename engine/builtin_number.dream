@@ -9,7 +9,7 @@ use protos
 use quick
 use number.{
     LONG_ROOM, TEXT_ROOM, WHOLE_ROOM, GROUPED_ROOM, whole_grouped, f64_exponential, f64_fixed,
-    f64_grouped, f64_precision, f64_radix, whole_radix
+    f64_grouped, f64_precision, f64_radix, truncated, whole_radix
 }
 use number_read
 use numbers.number_text
@@ -192,9 +192,9 @@ fn number_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     let f = this_number(mut vm, this)?
     let radix = radix_arg(mut vm, arg(args, 0))?
     if radix == 10 { return number_text(mut vm, f)?.value() }
-    if f.abs() < 9007199254740992.0 && f as i64 as f64 == f {
+    if f.abs() < 9007199254740992.0 && truncated(f) as f64 == f {
         var out = [0u8; WHOLE_ROOM]
-        let from = whole_radix(mut out, f as i64, radix)
+        let from = whole_radix(mut out, truncated(f), radix)
         return text_of(mut vm, Narrow(out[from..]))?.value()
     }
     in_radix(mut vm, f, radix)?
@@ -299,11 +299,11 @@ fn to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     }
     if least == 0 &&
         f.abs() < 9007199254740992.0 &&
-        f as i64 as f64 == f &&
+        truncated(f) as f64 == f &&
         f.to_bits() != 1 << 63
     {
         var few = [0u8; GROUPED_ROOM]
-        let from = whole_grouped(mut few, f as i64)
+        let from = whole_grouped(mut few, truncated(f))
         return text_of(mut vm, Narrow(few[from..]))?.value()
     }
     var out = [0u8; LONG_ROOM]
