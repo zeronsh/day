@@ -2,6 +2,7 @@ use gc.{
     alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
     external, finalizer, idle, limit_set, shape_cell, trim
 }
+use first_load.all_stay
 use heap.PURGE
 use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
@@ -711,6 +712,30 @@ test "no run of free cells holds the list after it"(seed: u64) {
         most = max(most, vm.heap.live)
     }
     expect most < 0x10000
+    close(mut vm)
+}
+
+test "what stays as a whole is old and hides nothing young"(seed: u64) {
+    var (vm, m) = open(seed)
+    vm.heap.watcher = Some(watch)
+    vm.heap.young_limit = i64.MAX
+    for _ in 0..3 {
+        grow(mut vm, mut m, 200)
+        all_stay(mut vm)
+        vm.heap.young_limit = i64.MAX
+        for node in m.nodes[1..] { expect vm.heap.is_marked(node.at) }
+        let _ = check(m)
+    }
+    let told = vm.heap.live
+    collect_young(mut vm)
+    expect vm.heap.live <= told && vm.heap.live >= told / 8 * 7
+    let _ = check(m)
+    for _ in 0..4 {
+        grow(mut vm, mut m, 1000)
+        let _ = check(m)
+    }
+    collect(mut vm)
+    let _ = check(m)
     close(mut vm)
 }
 

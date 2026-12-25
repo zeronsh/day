@@ -1,5 +1,6 @@
 use chars.{Chars, lanes_where}
 use gc.{alloc, alloc_leaf, barrier_cell}
+use first_load.load_begins
 use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
 use string.text_of_bytes
 use system.file_fill
@@ -103,6 +104,8 @@ pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
         counted: 0
     })
     if size == 0 { return s }
+    load_begins(mut vm.heap, 0)
+    defer vm.heap.loading = 0
     let kept = alloc_leaf(mut vm, CELL_HEAD + size, BYTES)?
     s.now().text = kept.link()
     s.now().bytes = size as u64

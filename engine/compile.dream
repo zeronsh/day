@@ -13,6 +13,7 @@ use nested.own_length
 use raw.{held_at, here, place}
 use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
 use image_write.{Keep, write}
+use first_load.{load_begins, load_ends}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
 use parser.{Form, Goal, Options}
@@ -155,6 +156,8 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
 {
     work_claim(mut vm, source, 0, source.bytes)?
     if source.bytes > SMALL { later_leaves(mut vm, source.bytes) }
+    load_begins(mut vm.heap, source.bytes as i64)
+    defer load_ends(mut vm)
     let mark = scratch_open(mut vm, source.bytes as usize)?
     var used = usize.MAX
     defer vm.scratch.close(source.bytes > SMALL, used)

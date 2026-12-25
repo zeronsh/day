@@ -1,5 +1,6 @@
 use atom.Atoms
 use cache.caches_worn
+use first_load.load_stays
 use heap.{
     BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
     MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STALE, STEP_BYTES, SWEEP,
@@ -164,6 +165,7 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
     if !forced && (vm.heap.young < room || vm.heap.young_used() < room) { return true }
     let grown = vm.heap.young + pending
     let urgent = vm.heap.total() + grown >= vm.heap.limit_at
+    if vm.heap.loading != 0 && !forced && !urgent && load_stays(mut vm, pending) { return true }
     if vm.heap.cycle.phase != IDLE {
         if urgent {
             gc_enter(mut vm, FULL, 0, NEVER)
@@ -498,12 +500,7 @@ fn sweep_done(mut h: Heap) {
     if h.cycle.full {
         h.stats.major += 1
         h.pace.density = h.cycle.done / (h.live / 1024 + 1)
-        let weight = finals_weight(h)
-        let growth = total - swept.leaves / 4 * 3 + weight
-        h.pace.major_at = total +
-            weight +
-            (if h.busy() { growth + growth / 32 } else { growth / 2 }) +
-            h.major_least()
+        major_plan(mut h, total)
         let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
         h.pace.lead = if work < ONE_STEP_WORK {
             0
@@ -511,7 +508,6 @@ fn sweep_done(mut h: Heap) {
             min(work / SLICE_WORK * SLICE_BYTES, h.pace.major_at / 8)
         }
         h.pace.settled = total
-        h.pace.leaves = swept.leaves
         if h.below_limit(total) { h.limit_at = h.limit }
         let grown = h.free_blocks() as i64 - h.cycle.free_before as i64
         let spare = max((total + h.major_least()) / BLOCK as i64, grown)
@@ -521,10 +517,24 @@ fn sweep_done(mut h: Heap) {
     } else {
         h.stats.minor += 1
     }
+    nursery_plan(mut h, total, steady)
+}
+
+pub fn major_plan(mut h: Heap, total: i64) {
+    let weight = finals_weight(h)
+    let growth = total - h.swept.leaves / 4 * 3 + weight
+    h.pace.major_at = total +
+        weight +
+        (if h.busy() { growth + growth / 32 } else { growth / 2 }) +
+        h.major_least()
+    h.pace.leaves = h.swept.leaves
+}
+
+pub fn nursery_plan(mut h: Heap, total: i64, steady: bool) {
     let nursery = if steady && h.pace.mark_work >= MARK_WORK_HIGH && h.finals.len == 0 {
         i64.MAX
     } else {
-        ((total - swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
+        ((total - h.swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
     }
     let room = h.pace.major_at - h.pace.lead - total + h.passing.texts
     let room = if h.pace.survival < DYING { max(room, min(total / 4, DYING_MOST)) } else { room }

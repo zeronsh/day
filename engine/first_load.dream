@@ -1,0 +1,99 @@
+use heap.{Heap, IDLE, LARGE, MIXED, MIXED_HEAD, NURSERY_CALM, SMALL}
+use layout.{BYTES, FREE, GC_BLACK, STRING}
+use gc.{Swept, major_plan, nursery_plan}
+use sizes.{BLOCK, CLASS_LEAF, GRANULE, MARK_WORDS}
+use space.{put_word, word_at}
+use vm.Vm
+
+const PART: i64 = 3
+const BLACK: u64 = (GC_BLACK as u64) << 48
+
+pub fn load_begins(mut h: Heap, own: i64) { h.loading = max(h.young - own, 0) + 1 }
+
+pub fn load_ends(mut vm: Vm) {
+    let _ = load_stays(mut vm, 0)
+    vm.heap.grounded |= vm.heap.live != 0
+    vm.heap.loading = 0
+}
+
+pub fn load_stays(mut vm: Vm, pending: i64) -> bool {
+    let from = vm.heap.loading
+    if from == 0 || vm.heap.grounded || vm.heap.young + pending < NURSERY_CALM / 2 { return false }
+    let is_whole = vm.heap.stats.minor + vm.heap.stats.major == 0 &&
+        vm.heap.cycle.phase == IDLE &&
+        !vm.heap.cycle.running &&
+        vm.heap.disabled == 0 &&
+        vm.heap.stress == 0
+    let grown = vm.heap.young_used() + pending
+    if !is_whole || grown < NURSERY_CALM / 2 || (grown - from) * PART < grown { return false }
+    all_stay(mut vm)
+    vm.heap.loading = 1
+    true
+}
+
+@noinline
+pub fn all_stay(mut vm: Vm) {
+    let unused = vm.heap.young - vm.heap.young_used()
+    var held = Swept {}
+    for b in 1..vm.heap.count { block_stays(vm.heap, b, mut held) }
+    let total = max(held.live - unused, 0) + vm.heap.outside
+    vm.heap.young = unused
+    vm.heap.live = total - vm.heap.outside
+    vm.heap.pace.large = held.large
+    vm.heap.swept = held
+    vm.atoms.young.cut(0)
+    vm.heap.cycle.finals_old = vm.heap.finals.len
+    major_plan(mut vm.heap, total)
+    nursery_plan(mut vm.heap, total, false)
+}
+
+fn block_stays(h: Heap, b: u32, mut held: Swept) {
+    let info = h.block(b)
+    let start = h.block_at(b)
+    if info.state == LARGE {
+        let bytes = info.bytes as i64
+        held.live += bytes
+        held.large += bytes
+        let kind = (word_at(start) / 0x1_0000_0000 % 256) as u8
+        if kind == BYTES || kind == STRING { held.leaves += bytes }
+        if h.mark_only(start -% h.base) { put_word(start, word_at(start) | BLACK) }
+    } else if info.state == MIXED {
+        held.live += info.sweep as i64 * GRANULE as i64
+        mixed_stays(h, b, start)
+    } else if info.state == SMALL {
+        let run = h.bump[info.class as usize % h.bump.len]
+        let within = run.cur != run.end && run.cur -% start < BLOCK
+        let end = if within { run.cur -% start } else { info.sweep as u64 * GRANULE }
+        let step = max(info.units as u64, 1) * GRANULE
+        let is_leaf = info.class as usize >= CLASS_LEAF
+        held.live += end as i64
+        var at = start
+        while at < start + end {
+            if h.mark_only(at -% h.base) && !is_leaf { put_word(at, word_at(at) | BLACK) }
+            at += step
+        }
+    }
+}
+
+fn mixed_stays(h: Heap, b: u32, start: u64) {
+    let marks = h.tables.marks
+    let first = b as usize *% MARK_WORDS as usize
+    for i in 0..MARK_WORDS {
+        let old = marks.read(first +% i as usize)
+        var fresh = word_at(start +% i *% 8) & ~old
+        if i == 0 { fresh &= u64.MAX << MIXED_HEAD as u32 }
+        var kept = old
+        while fresh != 0
+            decreases fresh
+        {
+            let at = start +% (i * 64 + fresh.trailing_zeros() as u64) *% GRANULE
+            let head = word_at(at)
+            if (head / 0x1_0000_0000 % 256) as u8 != FREE {
+                put_word(at, head | BLACK)
+                kept |= fresh & ~(fresh - 1)
+            }
+            fresh &= fresh - 1
+        }
+        marks.write(first +% i as usize, kept)
+    }
+}
