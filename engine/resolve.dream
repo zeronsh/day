@@ -464,7 +464,6 @@ impl Resolver {
     fn next_binding(mut self, bound: Bound) -> BindingId
         needs Alloc
     {
-        if self.bindings.len == self.bindings.capacity() { return self.binding_beyond(bound) }
         self.bindings.push(taken_out(place(NO_BINDING)))
         self.bound.push(bound)
         BindingId { at: self.bindings.len as u32 - 1 }
@@ -472,20 +471,26 @@ impl Resolver {
 
     @cold
     @noinline
-    fn binding_beyond(mut self, bound: Bound) -> BindingId
+    fn binds_beyond(mut self) -> bool
         needs Alloc
     {
-        if !self.has_room(extent(self.bindings), extent(self.bound).bytes * 2) {
-            return BindingId { at: self.bindings.len as u32 - 1 }
-        }
+        if !self.has_room(extent(self.bindings), extent(self.bound).bytes * 2) { return false }
         self.bindings.reserve(1)
         self.bound.reserve(1)
-        self.next_binding(bound)
+        true
+    }
+
+    @inline
+    fn binds(mut self) -> bool
+        needs Alloc
+    {
+        self.bindings.len != self.bindings.capacity() || self.binds_beyond()
     }
 
     pub fn new_binding(mut self, name: Name, kind: BindKind, env: EnvId) -> BindingId
         needs Alloc
     {
+        if !self.binds() { return BindingId { at: self.bindings.len as u32 - 1 } }
         let f = self.envs[env.at as usize].fn_id
         let owned_next = self.fns[f.at as usize].owned
         let id = self.next_binding(Bound { name, owned_next })
@@ -626,7 +631,7 @@ impl Resolver {
         var d = scope.first
         if !self.room_for_names() { return }
         var owned = self.fns[home.at as usize].owned
-        while d.is_some() {
+        while d.is_some() && self.binds() {
             let decl = self.tree.decl(d)
             let (name, annexb, func, next) = (decl.name, decl.annexb, decl.func, decl.next)
             let kind: BindKind = if func.is_some() {
@@ -2120,6 +2125,7 @@ impl Resolver {
     {
         let name = self.name_at(b)
         let (hides, env) = (self.open[name.at as usize], self.bindings[b.at as usize].env)
+        if !self.binds() { return }
         let after = self.next_binding(Bound { name, hides })
         self.open[name.at as usize] = after.at
         self.edit(after) |mut made| {
