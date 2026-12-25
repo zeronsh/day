@@ -29,15 +29,9 @@ impl Wanted {
         Wanted { a: v.bits, b: v.bits, c: v.bits }
     }
     fn number(f: f64) -> Wanted {
-        if f == 0.0 {
-            return Wanted {
-                a: Value.int(0).bits,
-                b: Value.double(0.0).bits,
-                c: Value.double(-0.0).bits
-            }
-        }
-        let (a, b) = (Value.number(f).bits, Value.double(f).bits)
-        Wanted { a, b, c: b }
+        let same = f + 0.0
+        let (a, b) = (Value.number(same).bits, Value.double(same).bits)
+        Wanted { a, b, c: if same < 0.0 || same > 0.0 { b } else { b | SIGN } }
     }
     @inline
     fn is(self, x: u64) -> bool { x == self.a || x == self.b || x == self.c }
@@ -250,4 +244,7 @@ test "what is searched for is found first and last"(xs: [u8], wanted: u8) {
     let any = Wanted.number((wanted % 8) as f64)
     expect any.first(words) == words.find(Value.int((wanted % 8) as i32).bits)
     expect any.last(words) == words.rfind(Value.int((wanted % 8) as i32).bits)
+    let none = Value.double(f64.NAN).bits
+    words.push(if wanted % 2 == 0 { none } else { none | SIGN })
+    expect Wanted.number(f64.NAN).first(words) == Some(xs.len)
 }
