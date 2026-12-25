@@ -117,6 +117,7 @@ pub struct Binding {
     pub absent: bool = false
     pub sorted: bool = false
     pub guarded: bool = false
+    late: bool = false
     pub init_tick: u32 = 0
     pub noted: u32 = 0
     in_loop: LoopId = LoopId {}
@@ -149,6 +150,11 @@ impl Private {
 struct Region {
     parent: RegionId = RegionId {}
     last: u32 = u32.MAX
+}
+
+fn is_loud(name: [u8]) -> bool {
+    for c in name { if c >= b'a' && c <= b'z' { return false } }
+    true
 }
 
 struct Loop {
@@ -774,9 +780,9 @@ impl Resolver {
         self.declare_scope(env)
         if kind != Module && !strict { self.drop_shadowed_functions(env) }
         if outer.is_some() && !strict { self.bind_eval_vars(f, env) }
-        if kind == Script {
-            self.mark_guarded(env)
-            self.has_late = self.defers_late && self.mark_late(env, body)
+        if kind == Script { self.mark_guarded(env) }
+        if (kind == Script || kind == Module) && self.defers_late {
+            self.has_late = self.mark_late(env, body)
             if self.has_late && !self.defers {
                 self.defers = true
                 self.only_late = true
@@ -814,8 +820,23 @@ impl Resolver {
 
     @noinline
     fn mark_late(mut self, e: EnvId, body: List) -> bool {
-        var (ran, any) = (false, false)
-        for stmt in self.tree.items(body) {
+        var (ran, any) = (self.module, false)
+        for each in self.tree.items(body) {
+            var stmt = each
+            match self.tree.what(each) {
+                Export { decl, .. } => if decl.is_some() { stmt = decl }
+                Import { specs, .. } => {
+                    for spec in self.tree.items(specs) {
+                        let ImportSpec { local, .. } = self.tree.what(spec) else { continue }
+                        if !is_loud(self.tree.name_bytes(local)) { continue }
+                        let b = self.find(e, local)
+                        self.bindings[b.at as usize].late = true
+                        any = true
+                    }
+                    continue
+                }
+                _ => {}
+            }
             ran = ran || self.runs_code(stmt)
             let Var { kind, decls } = self.tree.what(stmt) else { continue }
             if kind == Var { continue }
@@ -825,7 +846,9 @@ impl Resolver {
                 ran = ran || !simple || !self.runs_no_code(init)
                 if !ran || !simple || kind != Const || self.is_never_plain(init) { continue }
                 let b = self.find(e, self.name_of(target))
-                self.bindings[b.at as usize].early = true
+                let module = self.module
+                self.bindings[b.at as usize].late = true
+                if !module { self.bindings[b.at as usize].early = true }
                 any = true
             }
         }
@@ -1129,8 +1152,9 @@ impl Resolver {
             f = self.fns[f.at as usize].parent
         }
         if kind == Import {
-            if inner.is_some() { self.note_free(b, true) }
-            return true
+            let unknown = self.at(b).literal.is_none()
+            if inner.is_some() { self.note_free(b, unknown) }
+            return unknown
         }
         if inner.is_none() && kind == FnName { return false }
         if inner.is_some() { return self.touch_captured(b, mode, inner, home) }
@@ -1303,7 +1327,7 @@ impl Resolver {
         for (i, at) in self.pool.of(self.fn_at(f).free).iter().enumerate() {
             if i % 2 != 0 { continue }
             let b = self.at(BindingId { at })
-            if b.global && b.early { return true }
+            if b.late { return true }
         }
         false
     }

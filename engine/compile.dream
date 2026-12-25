@@ -20,6 +20,7 @@ use parser.{Form, Goal, Options}
 use resolve.{BindKind, World}
 use property.global_lexical
 use key.Key
+use module.{BOX_CONST, module_of}
 use seen_code.WHOLE
 use shape.{ACCESSOR, WRITABLE}
 use roots.ran_out
@@ -37,11 +38,10 @@ use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
-    FREE_MODULE, Free, GENERATOR, LAZY, METHOD, STRICT, Told
+    FREE_MODULE, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
-use module.module_of
 use ops_module.box_bound
 
 pub const HOSTS: [FuncKind; 12] = [
@@ -131,8 +131,16 @@ fn settled(mut vm: Vm, key: Key) -> Value?
     fails Thrown
 {
     let (box, mutable) = global_lexical(mut vm, key)??
-    let v = box.value
-    if mutable || v == EMPTY { return None }
+    if mutable { None } else { plain(box.value) }
+}
+
+fn bound(source: Gc<Source>, slot: u32) -> Value? {
+    let box = module_of(source.module)?.slot(slot as usize).box.get()?
+    if box.cell.aux & BOX_CONST != 0 { plain(box.value) } else { None }
+}
+
+fn plain(v: Value) -> Value? {
+    if v == EMPTY { return None }
     if v.string() is Some(text) { return if text.len <= TEXT_COPIED { Some(v) } else { None } }
     if v.is_cell() { None } else { Some(v) }
 }
@@ -340,11 +348,18 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     var free: Vec<Free> = []
     for x in wait.known() {
         var (found, flags) = (x.value, x.flags)
-        if flags & (FREE_GLOBAL | FREE_LITERAL) == FREE_GLOBAL && x.kind == BindKind.Const as u8 {
-            if settled(mut vm, Key { bits: x.name.bits })? is Some(v) {
-                found = v
-                flags += FREE_LITERAL
-            }
+        let known = if flags & FREE_MODULE != 0 {
+            bound(source, x.value.to_int() as u32)
+        } else if flags & (FREE_GLOBAL | FREE_LITERAL) == FREE_GLOBAL &&
+            x.kind == BindKind.Const as u8
+        {
+            settled(mut vm, Key { bits: x.name.bits })?
+        } else {
+            None
+        }
+        if known is Some(v) {
+            found = v
+            flags = flags & ~(FREE_MODULE | FREE_TDZ) | FREE_LITERAL
         }
         let value = if flags & FREE_MODULE != 0 {
             Constant.of(Module, found.to_int() as u32)
