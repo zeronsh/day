@@ -1,5 +1,5 @@
 const OWNERS = ["Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "JSON", "Reflect", "Proxy", "Map", "Set", "WeakMap", "WeakSet", "Date", "RegExp", "Error", "AggregateError", "ArrayBuffer", "DataView", "Uint8Array", "Float64Array", "BigInt64Array", "Uint8ClampedArray", "Iterator", "Promise", "Atomics", "SharedArrayBuffer"];
-const SKIP = /random|isRawJSON|getPrototypeOf|now|[lL]ocale|captureStackTrace|stackTrace|wait|notify|pause|caller|arguments|parse$|prepareStack|__|input|lastMatch|lastParen|leftContext|rightContext|\$|escape|isError|getOrInsert|concat$|zip|metadata|try$|sumPrecise|rawJSON|Hex|Base64/;
+const SKIP = /random|getPrototypeOf|now|[lL]ocale|captureStackTrace|stackTrace|wait|notify|pause|caller|arguments|parse$|prepareStack|__|input|lastMatch|lastParen|leftContext|rightContext|\$|metadata|Temporal/;
 const HELPERS = ["map", "filter", "take", "drop", "flatMap", "reduce", "toArray", "forEach", "some", "every", "find", "next", "return", "throw"];
 
 function names(owner, proto) {
@@ -29,6 +29,8 @@ const CALLBACKS = ["(x) => x", "(a, b) => b - a", "(a, b) => a + b", "(...a) => 
 const LISTS = ["[]", "[1, 2]", "[[1, 2], [3, 4]]", "['a', 'b']", "IT(2)", "gen()", "new Set([1, 5])", "'xy'", "{ length: 2, 0: 1 }", "P2([4, 5])", "new Map([[1, 2]])", "new Uint8Array([7, 8])", "{ size: 2, has(x) { L('has'); return x === 1; }, keys() { L('keys'); return [1, 9].values(); } }"];
 const BAGS = ["{ value: 1 }", "{ get() { return 5; } }", "{ value: 1, writable: true, enumerable: true, configurable: true }", "P2({ value: 1, get a() { return 1; } })", "{ a: { value: 1 }, b: { get() { return 2; } } }", "{ cause: 0 }", "{ maxByteLength: V(16) }", "{ mode: 'longest', padding: [] }", "{ [Symbol.species]: Array }", "{ start: 0, end: 1 }", "/b/g", "new ArrayBuffer(8)", "new Uint8Array(4)", "new Float64Array([1.5, NaN])", "new BigInt64Array(2)"];
 
+const ROUNDED = /^(a?(cos|sin|tan)h?|atan2|cbrt|expm1|exp|log\w*|hypot|pow)$/;
+
 export function builtins(r) {
   const any = (depth = 1) => r.weighted([[5, () => r.pick(COMMON)], [2, () => r.pick(CALLBACKS)], [2, () => r.pick(LISTS)], [1.5, () => r.pick(BAGS)], [1, () => r.pick(RECEIVERS[r.pick(Object.keys(RECEIVERS))])]])().replace(/\bT\b/g, "Int16Array");
   const wrap = (x) => (/^(function|class|async|\{)/.test(x) ? `(${x})` : x);
@@ -39,6 +41,7 @@ export function builtins(r) {
     `function L(...v) { if (LOG.length < 60) LOG.push(v.join("/")); }`,
     `function V(x) { return { valueOf() { L("valueOf"); return x; }, toString() { L("toString"); return String(x); } }; }`,
     `var BAD = { valueOf() { L("bad"); throw new EvalError("bad"); }, toString() { L("badString"); throw new URIError("bad"); }, get length() { L("badLength"); throw new SyntaxError("len"); } };`,
+    `function near(x) { return x ? +x.toPrecision(14) : x; }`,
     `function f2(a, b) { "use strict"; L("f2", typeof this, arguments.length); return b; }`,
     `function* gen() { try { yield 1; yield 2; yield 3; } finally { L("fin"); } }`,
     `function IT(n) { var i = 0; return { [Symbol.iterator]() { L("iter"); return this; }, get next() { L("get next"); return () => { L("next"); return { done: i >= n, value: i++ }; }; }, get return() { L("get return"); return () => { L("return"); return {}; }; } }; }`,
@@ -55,7 +58,7 @@ export function builtins(r) {
     const steps = r.list(r.range(1, 3), () => {
       const call = r.weighted([
         [m.protos.length ? 8 : 0, () => { const k = r.pick(m.protos), d = Object.getOwnPropertyDescriptor(globalThis[m.owner].prototype, k); return d && d.get ? `Reflect.get(${m.owner}.prototype, ${typeof k === "symbol" ? k.description : JSON.stringify(k)}, o)` : `${m.owner}.prototype${key(k)}.call(o${((a) => (a ? ", " + a : ""))(/[sS]ort/.test(String(k)) ? r.pick(["", "undefined", "null", "(a, b) => b - a", "(a, b) => a - b", "1", "() => { throw new RangeError(); }"]) : args())})`; }],
-        [m.statics.length ? (m.protos.length ? 2 : 8) : 0, () => { const k = r.pick(m.statics), f = globalThis[m.owner][k]; if (typeof f !== "function") return `${m.owner}${key(k)}`; const rest = args(); return `${m.owner}${key(k)}(${r.chance(0.6) ? `o${rest ? ", " + rest : ""}` : rest})`; }],
+        [m.statics.length ? (m.protos.length ? 2 : 8) : 0, () => { const k = r.pick(m.statics), f = globalThis[m.owner][k]; if (typeof f !== "function") return `${m.owner}${key(k)}`; const rest = args(), call = `${m.owner}${key(k)}(${r.chance(0.6) ? `o${rest ? ", " + rest : ""}` : rest})`; return m.owner === "Math" && ROUNDED.test(k) ? `near(${call})` : call; }],
         [/^(Math|JSON|Reflect|Atomics|Date|Function|Proxy)$/.test(m.owner) ? 0 : 1.5, () => (/^(Symbol|BigInt|Iterator)$/.test(m.owner) || r.chance(0.3) ? `${m.owner}(${args()})` : `new ${m.owner}(${args()})`)],
         [m.owner === "Iterator" ? 6 : 0, () => `o.${r.pick(HELPERS)}(${args()})`],
       ]);
