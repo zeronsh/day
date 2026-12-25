@@ -15,7 +15,7 @@ RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF,
 WORTH, FAR_WORTH, PAIR_AHEAD, NEAR_BY = 5, 6, 9, 850_000
 STOPS = 0xD43FE000
 FAILS = 0x54000002
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
 
 KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
 

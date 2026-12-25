@@ -7,7 +7,7 @@ Apple cores tell loads apart by a
 hash of their address when they predict which store a load waits for, so two handlers whose loads
 share a hash slow each other down. They tell the ways that led to a jump apart by bits 2 to 5 of the jumps
 before it, so copies of a handler, which exist to be told apart, never end alike there. The handlers in
-tools/dream-handler-heat.txt come first, as many as fit in the first page of the program, and no two
+tools/handler-heat.txt come first, as many as fit in the first page of the program, and no two
 handlers of a page clash. The start address moves pages at random, so clashes between pages are made as
 unlikely as the padding allows. A handler that found no good place gives way to colder ones PASSED times."""
 
@@ -17,7 +17,7 @@ CLASH, ALIKE = 20, 0.2
 PAD_COST, TURN_COST = 1e-4, 1e-4
 NOP = 0xD503201F
 NUMBERED = re.compile(r"#\d+")
-HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
+HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "handler-heat.txt")
 KIND = {"plain": 0xC0, "scaled": 0}
 
 

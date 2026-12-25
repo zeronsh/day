@@ -4,12 +4,12 @@ import bisect, collections, heapq, os, re, struct, sys
 USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
 Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
-short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
+short as they can be, and functions stand without gaps. The handlers in tools/handler-heat.txt come
 first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
 anew each time, and they lie in few cache lines. Behind them
 follow the functions a small text runs through once from parsing to its first call, those in
-tools/dream-compile-functions.txt, then all others; jumps of short loops are kept off these places too.
-The modules and functions in tools/dream-rare.txt also share the ends of paths that succeed, and runs of
+tools/compile-functions.txt, then all others; jumps of short loops are kept off these places too.
+The modules and functions in tools/rare.txt also share the ends of paths that succeed, and runs of
 instructions outside their loops are called from one place. No other path that succeeds gets an
 instruction more.
 With --fixed the object is for a program with a fixed address.
@@ -25,7 +25,7 @@ CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
 LEAST = 8
 LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
-HEAT, TOGETHER, RARE = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("dream-handler-heat.txt", "dream-compile-functions.txt", "dream-rare.txt"))
+HEAT, TOGETHER, RARE = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("handler-heat.txt", "compile-functions.txt", "rare.txt"))
 
 
 class Odd(Exception): pass

@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")/.."
 [ "$(uname)" = Linux ] || [ "$1" = hard ] || { echo "usage: tests/orders.sh hard [SECONDS]; the other parts run on Linux" >&2; exit 2; }
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
-seconds=${SECONDS_EACH:-8}; export seconds; export dream="${DREAM:-dream}" from="$PWD"
+seconds=${SECONDS_EACH:-8}; export seconds; root=$PWD; . tools/dream.sh; export dream from="$PWD"
 
 cat > "$work/one.sh" <<'R'
 file=$1 name=$2 test=$3 change=$4
@@ -32,12 +32,12 @@ R
 cat > "$work/told.sh" <<'R'
 file=$1 name=$2 hosts=$3 change=$4
 at=$(mktemp -d "$work/XXXXXX")
-cp -R "$from/engine" "$from/tools" "$at"; cd "$at/engine"
+cp -R "$from/build.sh" "$from/engine" "$from/tools" "$at"; cd "$at/engine"
 [ -z "$file" ] || { cp "$file" ../was; perl -0777 -pi -e "$change" "$file"; ! cmp -s "$file" ../was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }; }
 perl "$from/tests/orders/told.pl"
 printf '#!/bin/sh\nexec "%s" "$@" --accept-assume\n' "$(command -v "$dream")" > ../dream; chmod +x ../dream
 told="-include $from/tests/orders/told.h"
-DREAM=$at/dream CC="clang $told" sh build.sh lib "$at/lib" > ../log 2>&1 || { cat ../log; exit 1; }
+DREAM=$at/dream CC="clang $told" sh ../build.sh lib "$at/lib" > ../log 2>&1 || { cat ../log; exit 1; }
 status=1
 for host in $hosts; do
   clang -g -O1 -DLOAD=300 -DSLACK=20000 -DBUDGET=2000 -DSMALL_STACKS=0 -DCROWD=4 -DNO_THREADS_AFTER_FORK $told -I"$from/include" "$from/tests/embed/$host.c" "$at/lib/libday.a" -lm -ldl -lpthread -o "$at/$host"
@@ -70,7 +70,7 @@ told() { xargs -0 -P 1 -n 4 sh "$work/told.sh"; }
 run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
 case ${1:-all} in all|state)
-  sh engine/build.sh lib "$work/lib"
+  ./build.sh lib "$work/lib"
   objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }' | sort > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac

@@ -10,13 +10,14 @@ usage() {
 }
 case ${1:-} in -*) usage ;; esac
 [ $# -gt 0 ] || set -- late late-7 late-113 alone-7 alone-113 clock
-export dream="${DREAM:-dream}" work="$PWD/build/graves" limit="${SECONDS_EACH:-20}"
+root=$PWD; . tools/dream.sh
+export dream work="$PWD/build/graves" limit="${SECONDS_EACH:-20}"
 mkdir -p "$work"
 built() {
   kind=$1 copy="$work/$1.d"; late=50 alone=false
   case $kind in late*) ;; alone*) alone=true ;; clock) late=0 ;; *) usage ;; esac
   case $kind in *-1) late=1000 stress=1 ;; *-*) stress=${kind#*-} ;; *) stress=0 ;; esac
-  rm -rf "$copy" "$work/$kind"; mkdir -p "$copy"; cp -R engine tools "$copy"
+  rm -rf "$copy" "$work/$kind"; mkdir -p "$copy"; cp -R build.sh engine tools "$copy"
   perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub stress: u32 = 0/pub stress: u32 = $stress/" "$copy/engine/heap.dream"
   [ "$kind" != clock ] || { perl -0777 -pi -e '
     s/pub fn clock_nanos\(\) -> u64 \{ sys\.nanos\(Steady\) \}/pub const DICE: u64 = 0x80_0000_0000
@@ -38,7 +39,7 @@ pub fn dice_begin(seed: u64) {
   if [ "$kind" = clock ]; then
     (cd "$copy/engine" && "$dream" build -O gc_script.dream -o "$work/$kind")
   else
-    sh "$copy/engine/build.sh" release "$work/$kind"
+    sh "$copy/build.sh" release "$work/$kind"
   fi > "$work/$kind.log" 2>&1 || { grep -A6 error "$work/$kind.log"; echo "$kind was not built"; return 1; }
   rm -rf "$copy"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, sys
+import os, sys
 
 ucd, out_path = sys.argv[1], sys.argv[2]
 LIMIT = 0x110000
@@ -14,6 +14,41 @@ def span(text):
     a, _, b = text.partition('..')
     return int(a, 16), int(b or a, 16)
 
+category = ['Cn'] * LIMIT
+upper, lower, combining, decomposition = {}, {}, {}, {}
+range_start = None
+for f in rows('UnicodeData.txt'):
+    cp = int(f[0], 16)
+    if f[1].endswith(', First>'):
+        range_start = cp
+    for c in range(range_start if f[1].endswith(', Last>') else cp, cp + 1):
+        category[c] = f[2]
+    if f[12]:
+        upper[cp] = int(f[12], 16)
+    if f[13]:
+        lower[cp] = int(f[13], 16)
+    if f[3] != '0':
+        combining[cp] = int(f[3])
+    if f[5]:
+        parts = f[5].split()
+        compat = parts[0].startswith('<')
+        decomposition[cp] = (compat, [int(x, 16) for x in parts[compat:]])
+special = {int(f[0], 16): [int(x, 16) for x in f[3].split()] for f in rows('SpecialCasing.txt') if len(f) < 6 or not f[4]}
+special = {c: m for c, m in special.items() if m != [upper.get(c, c)]}
+folded = {int(f[0], 16): int(f[2], 16) for f in rows('CaseFolding.txt') if f[1] in 'CS'}
+has = {}
+for name in ('PropList.txt', 'DerivedCoreProperties.txt', 'DerivedNormalizationProps.txt'):
+    for f in rows(name):
+        if len(f) == 2 or f[1] in ('NFC_QC', 'NFKC_QC'):
+            a, b = span(f[0])
+            has.setdefault('+'.join(f[1:]), set()).update(range(a, b + 1))
+del lower[0x130]
+
+KINDS = sorted(set(category))
+assert len(KINDS) == 30
+ALTERNATING, CHUNK = 30, 32
+CASES = {'Lu', 'Ll'}
+
 def varint(n):
     parts = [n & 127]
     n >>= 7
@@ -22,259 +57,310 @@ def varint(n):
         n >>= 7
     return parts[::-1]
 
-category = ['Cn'] * LIMIT
-simple_upper = {}
-bidi_mirrored = set()
-range_start = None
-for f in rows('UnicodeData.txt'):
-    cp = int(f[0], 16)
-    if f[1].endswith(', First>'):
-        range_start = cp
-    first = range_start if f[1].endswith(', Last>') else cp
-    for c in range(first, cp + 1):
-        category[c] = f[2]
-        if f[9] == 'Y':
-            bidi_mirrored.add(c)
-    if f[12]:
-        simple_upper[cp] = int(f[12], 16)
-
-full_upper = {int(f[0], 16): [int(x, 16) for x in f[3].split()] for f in rows('SpecialCasing.txt') if len(f) < 6 or not f[4]}
-
-gc_aliases, script_aliases = [], []
-for f in rows('PropertyValueAliases.txt'):
-    if f[0] == 'gc':
-        gc_aliases.append(list(dict.fromkeys(f[1:])))
-    if f[0] == 'sc':
-        script_aliases.append(list(dict.fromkeys(f[1:])))
-leaf_order = sorted(set(category))
-assert len(leaf_order) == 30
-groups = {'LC': ['Lu', 'Ll', 'Lt'], 'L': ['Lu', 'Ll', 'Lt', 'Lm', 'Lo'], 'M': ['Mn', 'Mc', 'Me'], 'N': ['Nd', 'Nl', 'No'],
-          'P': ['Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po'], 'S': ['Sm', 'Sc', 'Sk', 'So'], 'Z': ['Zs', 'Zl', 'Zp'],
-          'C': ['Cc', 'Cf', 'Cs', 'Co', 'Cn']}
-gc_names, gc_masks = [], []
-for names in gc_aliases:
-    gc_names.append(names)
-    gc_masks.append(sum(1 << leaf_order.index(l) for l in groups.get(names[0], [names[0]])))
-
-gc_runs = []
-ALTERNATING = 30
-i = 0
-while i < LIMIT:
+def alternates(i):
     j = i
-    while j + 1 < LIMIT and {category[j], category[j + 1]} == {'Lu', 'Ll'}:
+    while j + 1 < LIMIT and {category[j], category[j + 1]} == CASES:
         j += 1
-    if j - i >= 2:
-        kind, n = ALTERNATING + (category[i] == 'Ll'), j - i + 1
-    else:
-        j = i
-        while j + 1 < LIMIT and category[j + 1] == category[i]:
-            j += 1
-        kind, n = leaf_order.index(category[i]), j - i + 1
-        if n > 1 and j + 1 < LIMIT and {category[j], category[j + 1]} == {'Lu', 'Ll'}:
-            k = j
-            while k + 1 < LIMIT and {category[k], category[k + 1]} == {'Lu', 'Ll'}:
-                k += 1
-            if k - j >= 2:
-                n -= 1
-    if n <= 7:
-        gc_runs.append(kind << 3 | n - 1)
-    else:
-        gc_runs += [kind << 3 | 7] + varint(n - 8)
-    i += n
+    return j - i + 1
 
-script_names = [a for a in script_aliases if a[0] not in ('Zzzz', 'Hrkt')]
-script_index = {n: i for i, a in enumerate(script_names) for n in a}
-UNKNOWN = len(script_names)
-script = [UNKNOWN] * LIMIT
-for f in rows('Scripts.txt'):
-    a, b = span(f[0])
-    for c in range(a, b + 1):
-        script[c] = script_index[f[1]]
-script_runs = []
-i = 0
-while i < LIMIT:
-    j = i
-    while j < LIMIT and script[j] == script[i]:
-        j += 1
-    script_runs += varint(j - i) + [script[i]]
-    i = j
-
-extensions = {}
-for f in rows('ScriptExtensions.txt'):
-    a, b = span(f[0])
-    for c in range(a, b + 1):
-        extensions[c] = sorted(script_index[s] for s in f[1].split())
-extension_runs, last = [], 0
-for a in sorted(extensions):
-    if a < last:
-        continue
-    b = a
-    while extensions.get(b + 1) == extensions[a]:
-        b += 1
-    extension_runs += varint(a - last) + varint(b - a) + [len(extensions[a])] + extensions[a]
-    last = b + 1
-
-binary = {}
-for name in ('PropList.txt', 'DerivedCoreProperties.txt', 'emoji-data.txt', 'DerivedNormalizationProps.txt'):
-    for f in rows(name):
-        if len(f) == 2:
-            a, b = span(f[0])
-            binary.setdefault(f[1], set()).update(range(a, b + 1))
-binary['Bidi_Mirrored'] = bidi_mirrored
-wanted = '''ASCII_Hex_Digit Alphabetic Bidi_Control Bidi_Mirrored Case_Ignorable Cased Changes_When_Casefolded Changes_When_Casemapped
-Changes_When_Lowercased Changes_When_NFKC_Casefolded Changes_When_Titlecased Changes_When_Uppercased Dash Default_Ignorable_Code_Point
-Deprecated Diacritic Emoji Emoji_Component Emoji_Modifier Emoji_Modifier_Base Emoji_Presentation Extended_Pictographic Extender
-Grapheme_Base Grapheme_Extend Hex_Digit IDS_Binary_Operator IDS_Trinary_Operator ID_Continue ID_Start Ideographic Join_Control
-Logical_Order_Exception Lowercase Math Noncharacter_Code_Point Pattern_Syntax Pattern_White_Space Quotation_Mark Radical
-Regional_Indicator Sentence_Terminal Soft_Dotted Terminal_Punctuation Unified_Ideograph Uppercase Variation_Selector White_Space
-XID_Continue XID_Start'''.split()
-short = {f[1]: f[0] for f in rows('PropertyAliases.txt')}
-short.update({f[1]: f[2] for f in rows('PropertyAliases.txt') if len(f) > 2 and f[1] == 'White_Space'})
-short.update({'Emoji_Component': 'EComp', 'Emoji_Modifier': 'EMod', 'Emoji_Modifier_Base': 'EBase', 'Emoji_Presentation': 'EPres', 'Extended_Pictographic': 'ExtPict'})
-
-def boundaries(cps):
-    out, prev = [], 0
-    for a, b in ranges(cps):
-        out += varint(a - prev) + varint(b - a)
-        prev = b + 1
-    return out
-
-def ranges(cps):
-    res = []
-    for c in sorted(cps):
-        if res and res[-1][1] == c - 1:
-            res[-1][1] = c
+def category_runs():
+    i = 0
+    while i < LIMIT:
+        n = alternates(i)
+        if n >= 3:
+            yield i, ALTERNATING + (category[i] == 'Ll'), n
         else:
-            res.append([c, c])
-    return res
+            j = i
+            while j + 1 < LIMIT and category[j + 1] == category[i]:
+                j += 1
+            n = j - i + 1
+            if n > 1 and alternates(j) >= 3:
+                n -= 1
+            yield i, KINDS.index(category[i]), n
+        i += n
 
-binary_names, binary_data, binary_offsets = [], [], [0]
-for name in wanted:
-    binary_names.append(list(dict.fromkeys([name, short.get(name, name)])))
-    binary_data += boundaries(binary[name])
-    binary_offsets.append(len(binary_data))
+data, starts = [], []
 
-def upper_canonical(c):
-    full = full_upper.get(c)
-    if full and len(full) != 1:
-        return c
-    u = simple_upper.get(c, c)
-    if u > 0xffff or (c >= 128 and u < 128):
-        return c
-    return u
+def put_run(at, kind, n):
+    if len(data) % CHUNK == 0:
+        starts.append(at)
+    item = [kind << 3 | n - 1] if n <= 7 else [kind << 3 | 7] + varint(n - 8)
+    if len(data) % CHUNK + len(item) > CHUNK:
+        data.append(kind << 3 | 5)
+        put_run(at + 6, kind, n - 6)
+    else:
+        data.extend(item)
 
-upper_map = {c: upper_canonical(c) for c in range(0x10000) if upper_canonical(c) != c}
-fold_map = {int(f[0], 16): int(f[2], 16) for f in rows('CaseFolding.txt') if f[1] in 'CS'}
+for run in category_runs():
+    put_run(*run)
 
-def case_runs(m):
-    keys, out, used = sorted(m), [], set()
-    for c in keys:
-        if c in used:
+def category_of(c):
+    k = max(i for i, s in enumerate(starts) if s <= c)
+    at, i = starts[k], k * CHUNK
+    while True:
+        kind, n = data[i] >> 3, (data[i] & 7) + 1
+        i += 1
+        if n == 8:
+            extra = 0
+            while True:
+                extra = extra << 7 | data[i] & 127
+                i += 1
+                if data[i - 1] < 128:
+                    break
+            n += extra
+        if c < at + n:
+            return KINDS[kind] if kind < ALTERNATING else ('Lu', 'Ll')[(kind + c - at) % 2]
+        at += n
+
+for c in list(range(0, 0x3400)) + list(range(0x9f00, 0x20000)) + list(range(0x20000, LIMIT, 251)):
+    assert category_of(c) == category[c], hex(c)
+
+def of_kinds(*kinds):
+    return {c for c in range(LIMIT) if category[c] in kinds}
+
+START_MORE = {0x1885, 0x1886, 0x2118, 0x212e, 0x309b, 0x309c}
+CONTINUE_MORE = {0xb7, 0x387, 0x19da, 0x200c, 0x200d, 0x30fb, 0xff65, *range(0x1369, 0x1372)}
+letters = of_kinds('Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Nl') - {0x2e2f}
+assert letters | START_MORE == has['ID_Start']
+assert letters | of_kinds('Mn', 'Mc', 'Nd', 'Pc') | START_MORE | CONTINUE_MORE == has['ID_Continue']
+IGNORABLE_MORE = {0x27, 0x2e, 0x3a, 0xb7, 0x387, 0x55f, 0x5f4, 0x2018, 0x2019, 0x2024, 0x2027, 0xfe13, 0xfe52, 0xfe55, 0xff07, 0xff0e, 0xff1a}
+CASED_MORE = {0xaa, 0xba, *range(0x2160, 0x2180), *range(0x24b6, 0x24ea), *range(0x1f130, 0x1f14a), *range(0x1f150, 0x1f16a), *range(0x1f170, 0x1f18a)}
+ignorable = of_kinds('Mn', 'Me', 'Cf', 'Lm', 'Sk') | IGNORABLE_MORE
+assert ignorable == has['Case_Ignorable']
+assert of_kinds('Lu', 'Ll', 'Lt') | CASED_MORE == has['Cased'] - ignorable
+
+UP, DOWN, ALTERNATE, TITLE = 0, 1, 2, 3
+
+def shift(c):
+    return lower.get(c, c) - c, 0 if c in special else upper.get(c, c) - c
+
+def case_runs():
+    c = 0
+    while c < 0x20000:
+        both = shift(c)
+        if both == (0, 0):
+            c += 1
             continue
-        best = None
-        for step in (1, 2):
-            n = 1
-            while c + n * step in m and c + n * step not in used and m[c + n * step] - (c + n * step) == m[c] - c:
-                n += 1
-            if best is None or n > best[0]:
-                best = (n, step)
-        n, step = best
-        used.update(c + k * step for k in range(n))
-        out.append((c, n, step, m[c] - c))
-    return out
+        alternate, same = 0, 1
+        while shift(c + alternate) == ((0, -1) if alternate % 2 else (1, 0)):
+            alternate += 1
+        while shift(c + same) == both:
+            same += 1
+        if alternate >= max(same, 2):
+            yield c, alternate, ALTERNATE, 0
+            c += alternate
+        else:
+            assert both[0] == 0 or both[1] == 0 or both == (1, -1)
+            yield c, same, TITLE if all(both) else UP if both[0] else DOWN, both[0] or both[1]
+            c += same
 
-single, with_vs, keycaps, flags, tags, modifiers = set(), set(), [], [], [], []
-for f in rows('emoji-sequences.txt'):
-    kind = f[1]
-    if '..' in f[0] or ' ' not in f[0]:
-        a, b = span(f[0])
-        assert kind == 'Basic_Emoji'
-        single.update(range(a, b + 1))
-        continue
-    seq = [int(x, 16) for x in f[0].split()]
-    if kind == 'Basic_Emoji':
-        assert len(seq) == 2 and seq[1] == 0xfe0f
-        with_vs.add(seq[0])
-    elif kind == 'Emoji_Keycap_Sequence':
-        assert seq[1:] == [0xfe0f, 0x20e3]
-        keycaps.append(seq[0])
-    elif kind == 'RGI_Emoji_Flag_Sequence':
-        flags += [seq[0] - 0x1f1e6, seq[1] - 0x1f1e6]
-    elif kind == 'RGI_Emoji_Tag_Sequence':
-        assert seq[0] == 0x1f3f4 and seq[-1] == 0xe007f
-        tags.append(''.join(chr(c - 0xe0000) for c in seq[1:-1]))
-    elif kind == 'RGI_Emoji_Modifier_Sequence':
-        modifiers.append(tuple(seq))
+runs = list(case_runs())
+assert all(n <= 256 for _, n, _, _ in runs)
+assert max(max(lower), max(upper)) < 0x20000
+
+def cased(c, up):
+    found = [r for r in runs if r[0] <= c < r[0] + r[1]]
+    if not found:
+        return c
+    start, _, kind, delta = found[0]
+    if kind == ALTERNATE:
+        odd = (c - start) % 2
+        return c + (0 if odd != up else -1 if up else 1)
+    if kind == TITLE:
+        return c - 1 if up else c + 1
+    return c & 0x10000 | (c + delta) & 0xffff if (kind == DOWN) == up else c
+
+ODD_FOLDS = {0x131: 0x131, 0x1fd3: 0x390, 0x1fe3: 0x3b0, 0xfb05: 0xfb06}
+
+def fold(c):
+    if c in ODD_FOLDS:
+        return ODD_FOLDS[c]
+    if 0x13a0 <= c < 0x1400 or 0xab70 <= c < 0xabc0:
+        return cased(c, True)
+    return cased(cased(c, True), False)
+
+for c in sorted(set(upper) | set(lower) | set(special) | set(folded)):
+    assert cased(c, False) == lower.get(c, c), hex(c)
+    assert cased(c, True) == (c if c in special else upper.get(c, c)), hex(c)
+    assert fold(c) == folded.get(c, c), hex(c)
+
+def iota(c):
+    return [0x1f08 + (0, 0x20, 0x60)[(c - 0x1f80) >> 4] + (c & 7), 0x399]
+
+for c in range(0x1f80, 0x1fb0):
+    assert special.pop(c) == iota(c)
+tails = sorted({tuple((m + [0])[1:3]) for m in special.values()})
+
+RATE, HALF, SLOTS, LEAST, MOST = 4, 2048, 128, 31, 4095
+
+class Coder:
+    def __init__(self):
+        self.odds, self.low, self.range, self.shifts, self.log = {}, 0, 0xffffffff, 0, []
+    def bit(self, slot, b):
+        p = HALF if slot is None else self.odds.get(slot, HALF)
+        bound = (self.range >> 12) * p
+        if b:
+            self.low += bound
+            self.range -= bound
+            p += LEAST - p >> RATE
+        else:
+            self.range = bound
+            p += MOST - p >> RATE
+        if slot is not None:
+            self.odds[slot] = p
+        if self.range < 1 << 24:
+            self.low <<= 8
+            self.range <<= 8
+            self.shifts += 1
+    def number(self, model, v):
+        self.log.append((model, v))
+        base = model * SLOTS
+        self.bit(base, int(v != 0))
+        if v == 0:
+            return
+        size, node = v.bit_length(), 1
+        assert size <= 20
+        for i in reversed(range(5)):
+            b = size >> i & 1
+            self.bit(base + node, b)
+            node = node * 2 + b
+        node = 1
+        for i in reversed(range(size - 1)):
+            b = v >> i & 1
+            self.bit(base + 32 + size * 4 + node if node < 4 else None, b)
+            node = node * 2 + b
+    def bytes(self):
+        return self.low.to_bytes(self.shifts + 4, 'big').rstrip(b'\0')
+
+class Decoder:
+    def __init__(self, data):
+        self.odds, self.range, self.at = {}, 0xffffffff, 4
+        self.data = data + bytes(8)
+        self.code = int.from_bytes(self.data[:4], 'big')
+    def bit(self, slot):
+        p = HALF if slot is None else self.odds.get(slot, HALF)
+        bound = (self.range >> 12) * p
+        b = self.code >= bound
+        if b:
+            self.code -= bound
+            self.range -= bound
+            p += LEAST - p >> RATE
+        else:
+            self.range = bound
+            p += MOST - p >> RATE
+        if slot is not None:
+            self.odds[slot] = p
+        if self.range < 1 << 24:
+            self.range <<= 8
+            self.code = self.code << 8 | self.data[self.at]
+            self.at += 1
+        assert self.code < self.range and self.range >> 24
+        return int(b)
+    def number(self, model):
+        base, node, v = model * SLOTS, 1, 1
+        if not self.bit(base):
+            return 0
+        for _ in range(5):
+            node = node * 2 + self.bit(base + node)
+        for _ in range(node - 33):
+            v = v * 2 + self.bit(base + 32 + (node - 32) * 4 + v if v < 4 else None)
+        return v
+
+GAP, SHAPE, PART, CLASS_GAP, CLASS_LAST, CLASS = 0, 2, 4, 12, 13, 14
+SINGLE, PAIR, EXCLUDED, UNSTABLE, RESTLESS = 0, 1, 2, 3, 4
+
+def pair_shape(c):
+    if c in excluded:
+        return EXCLUDED
+    if c in has['NFC_QC+M']:
+        return RESTLESS
+    assert c not in has['NFC_QC+N'] and c not in has['NFKC_QC+M']
+    return UNSTABLE if c in has['NFKC_QC+N'] else PAIR
+
+coder = Coder()
+class_runs = []
+for c in sorted(combining):
+    if class_runs and class_runs[-1][1] == c - 1 and combining[c - 1] == combining[c]:
+        class_runs[-1][1] = c
     else:
-        raise SystemExit(kind)
-assert sorted(map(chr, keycaps)) == list('#*0123456789')
-bases_without_rgi = binary['Emoji_Modifier_Base'] - {b for b, _ in modifiers}
-assert set(modifiers) == {(b, m) for b in binary['Emoji_Modifier_Base'] - bases_without_rgi for m in range(0x1f3fb, 0x1f400)}
+        class_runs.append([c, c, combining[c]])
+at = 0
+for first, last, value in class_runs:
+    coder.number(CLASS_GAP, first - at)
+    coder.number(CLASS_LAST, last - first)
+    coder.number(CLASS, value)
+    at = last + 1
 
-TONES = range(0x1f3fb, 0x1f400)
-zwj = {tuple(int(x, 16) for x in f[0].split()) for f in rows('emoji-zwj-sequences.txt')}
-templates = []
-rest = set(zwj)
-for seq in sorted(zwj):
-    if seq not in rest:
-        continue
-    slots = [i for i, c in enumerate(seq) if c in TONES]
-    group = {seq}
-    for s in slots:
-        group = {g[:s] + (t,) + g[s + 1:] for g in group for t in TONES}
-    if slots and group <= rest:
-        rest -= group
-        templates.append([-1 if i in slots else c for i, c in enumerate(seq)])
-    else:
-        rest.discard(seq)
-        templates.append(list(seq))
-alphabet = sorted({c for t in templates for c in t if c != -1})
-assert len(alphabet) < 254
-zwj_data = []
-for t in templates:
-    zwj_data += [0 if c == -1 else alphabet.index(c) + 1 for c in t] + [255]
+excluded = has['Full_Composition_Exclusion']
+canonical = [c for c in sorted(decomposition) if not decomposition[c][0]]
+compatible = [c for c in sorted(decomposition) if decomposition[c][0]]
+shape, gap, moved = 0, 0, [0, 0]
+assert all(len({t >> 16 for t in ts[1:]}) < 2 for _, ts in decomposition.values())
+MOST_PARTS = max(len(t) for _, t in decomposition.values())
+latest = [0] * MOST_PARTS
+for group in (canonical, compatible):
+    at = 0
+    for c in group:
+        compat, target = decomposition[c]
+        coder.number(GAP + min(gap, 1), c - at)
+        gap = c - at
+        at = c + 1
+        now = len(target) - 1
+        if not compat:
+            assert now < 2
+            if now:
+                now = pair_shape(c)
+            else:
+                assert c in excluded
+        coder.number(SHAPE + min(shape, 1), now)
+        shape = now
+        for i, t in enumerate(target):
+            delta = t - latest[i]
+            coded = delta * 2 if delta >= 0 else -delta * 2 - 1
+            later = min(i, 1)
+            coder.number(PART + later * 4 + min(len(target) - 1, 1) * 2 + min(moved[later], 1), coded)
+            latest[i], moved[later] = t, coded
+packed = coder.bytes()
+decoder = Decoder(packed)
+assert all(decoder.number(model) == v for model, v in coder.log)
 
-out = ['package day', '']
-total = 0
+seconds = {t[1] for c, (k, t) in decomposition.items() if not k and len(t) == 2 and c not in excluded}
 
-def emit(name, typ, values, size):
-    global total
-    total += size * len(values)
-    out.append(f'@(rodata) {name} := [{len(values)}]{typ}{{')
-    line = ''
+seconds |= {*range(0x1161, 0x1176), *range(0x11a8, 0x11c3)}
+
+def places(entries):
+    keys = set(entries) | set(combining) | seconds
+    assert all(k < 0x20000 or 0x2f800 <= k < 0x2fc00 for k in keys)
+    return len({k >> 5 for k in keys}) + 3, sum(1 + len(decomposition[c][1]) + (not decomposition[c][0] and len(decomposition[c][1]) == 2 and c not in excluded) for c in entries) + 1
+
+out = []
+
+def emit(name, typ, values):
+    out.append(f'pub const {name}: [{typ}; {len(values)}] = [')
+    line = '   '
     for v in values:
-        item = f'{v},'
-        if len(line) + len(item) > 150:
+        item = f' {v},'
+        if len(line) + len(item) > 101:
             out.append(line)
-            line = ''
+            line = '   '
         line += item
-    out.append(line)
-    out.append('}')
+    out.append(line.rstrip(','))
+    out.append(']')
+    out.append('')
 
-def emit_names(name, groups):
-    global total
-    text = ';'.join(','.join(g) for g in groups) + ';'
-    total += len(text)
-    out.append(f'{name} :: "{text}"')
-
-emit('UCD_CATEGORY_RUNS', 'u8', gc_runs, 1)
-emit_names('UCD_CATEGORY_NAMES', gc_names)
-emit('UCD_CATEGORY_MASKS', 'u32', gc_masks, 4)
-emit('UCD_SCRIPT_RUNS', 'u8', script_runs, 1)
-emit_names('UCD_SCRIPT_NAMES', script_names + [['Unknown', 'Zzzz']])
-emit('UCD_SCRIPT_EXTENSION_RUNS', 'u8', extension_runs, 1)
-emit_names('UCD_BINARY_NAMES', binary_names)
-emit('UCD_BINARY_OFFSETS', 'u16', binary_offsets, 2)
-emit('UCD_BINARY_RANGES', 'u8', binary_data, 1)
-emit('UCD_EMOJI_SINGLE', 'u8', boundaries(single), 1)
-emit('UCD_EMOJI_WITH_VS', 'u8', boundaries(with_vs), 1)
-emit('UCD_EMOJI_FLAGS', 'u8', flags, 1)
-emit('UCD_EMOJI_BASES_WITHOUT_RGI', 'u32', sorted(bases_without_rgi), 4)
-emit_names('UCD_EMOJI_TAGS', [[t] for t in tags])
-emit('UCD_EMOJI_ZWJ_ALPHABET', 'u32', alphabet, 4)
-emit('UCD_EMOJI_ZWJ', 'u8', zwj_data, 1)
-out.append('Case_Run :: struct { start: u32, count: u16, step: u16, delta: i32 }')
-emit('UCD_UPPER_RUNS', 'Case_Run', ['{%d,%d,%d,%d}' % r for r in case_runs(upper_map)], 12)
-emit('UCD_FOLD_RUNS', 'Case_Run', ['{%d,%d,%d,%d}' % r for r in case_runs(fold_map)], 12)
-open(out_path, 'w').write('\n'.join(l for l in out if l != '' or l == out[1]) + '\n')
-print('table bytes:', total, {n: len(v) for n, v in dict(gc=gc_runs, sc=script_runs, scx=extension_runs, binary=binary_data, zwj=zwj_data, upper=case_runs(upper_map), fold=case_runs(fold_map)).items()})
+emit('CATEGORY_RUNS', 'u8', data)
+emit('CATEGORY_STARTS', 'u32', starts)
+emit('CASE_RUNS', 'u32', [start << 15 | n - 1 << 2 | kind for start, n, kind, _ in runs])
+emit('CASE_SHIFTS', 'u16', [delta & 0xffff for _, _, _, delta in runs])
+emit('LONGER', 'u16', sorted(special))
+emit('LONGER_FIRST', 'u16', [special[c][0] for c in sorted(special)])
+emit('LONGER_REST', 'u8', [tails.index(tuple((special[c] + [0])[1:3])) for c in sorted(special)])
+emit('LONGER_TAILS', '(u16, u16)', [f'({a}, {b})' for a, b in tails])
+emit('FORMS', 'u8', packed)
+for name, value in (('CLASS_RUNS', len(class_runs)), ('CANONICAL', len(canonical)), ('COMPATIBLE', len(compatible)), ('MOST_PARTS', MOST_PARTS)):
+    out.append(f'pub const {name}: usize = {value}')
+for name, entries in (('CANONICAL_ROOM', canonical), ('WHOLE_ROOM', decomposition)):
+    out.append(f'pub const {name}: (usize, usize) = {places(entries)}')
+open(out_path, 'w').write('\n'.join(out) + '\n')
+sizes = dict(categories=len(data), starts=len(starts) * 4, cases=len(runs) * 6, longer=len(special) * 5 + len(tails) * 4, forms=len(packed))
+print(sizes, sum(sizes.values()), out[-8:])

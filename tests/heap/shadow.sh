@@ -1,6 +1,5 @@
 #!/bin/sh
 root=$(cd "$(dirname "$0")/../.." && pwd)
-dream=${DREAM:-dream}
 out=$root/build/shadow
 if [ "$1" = --one ]; then
 	file=$2 name=$(basename "${2%.*}") limit=
@@ -20,6 +19,7 @@ if [ "$1" = --one ]; then
 	fi
 	exit 0
 fi
+. "$root/tools/dream.sh"
 rm -rf "$out"
 mkdir -p "$out/said" "$out/engine"
 cp -R "$root"/engine/[!.]* "$out/engine"

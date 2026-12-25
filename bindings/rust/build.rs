@@ -85,20 +85,19 @@ fn sha256(bytes: &[u8]) -> String {
     state.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-fn sources(root: &Path, engine: &str) -> Option<Vec<String>> {
-    let (dirs, kinds): (&[&str], &[&str]) = if engine == "dream" { (&["engine"], &["c", "data", "dream", "h"]) } else { (&["lib", "src"], &["odin"]) };
-    let mut files = Vec::new();
-    for dir in dirs {
-        let names = std::fs::read_dir(root.join(dir)).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-        files.extend(names.filter(|name| name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && kinds.contains(&kind))).map(|name| format!("{dir}/{name}")));
-    }
+fn sources(root: &Path) -> Option<Vec<String>> {
+    let names = std::fs::read_dir(root.join("engine")).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    let mut files: Vec<String> = names
+        .filter(|name| name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && ["c", "data", "dream", "h"].contains(&kind)))
+        .map(|name| format!("engine/{name}"))
+        .collect();
     files.sort();
     Some(files)
 }
 
-fn source_hash(root: &Path, engine: &str) -> Option<String> {
+fn source_hash(root: &Path) -> Option<String> {
     let mut lines = String::new();
-    for file in sources(root, engine)? {
+    for file in sources(root)? {
         let mut text = std::fs::read(root.join(&file)).ok()?;
         text.retain(|&byte| byte != b'\r');
         lines += &format!("{file} {}\n", sha256(&text));
@@ -114,26 +113,22 @@ fn platform() -> Option<&'static str> {
     let get = |name: &str| env::var(name).unwrap_or_default();
     Some(match (&*get("CARGO_CFG_TARGET_OS"), &*get("CARGO_CFG_TARGET_ARCH"), &*get("CARGO_CFG_TARGET_ENV")) {
         ("macos", "aarch64", _) => "macos-arm64",
-        ("macos", "x86_64", _) => "macos-amd64",
         ("linux", "aarch64", "gnu") if get("CARGO_CFG_TARGET_ENDIAN") == "little" => "linux-arm64",
         ("linux", "x86_64", "gnu") if get("CARGO_CFG_TARGET_POINTER_WIDTH") == "64" => "linux-amd64",
         ("linux", "aarch64", "musl") => "linux-arm64-musl",
         ("linux", "x86_64", "musl") => "linux-amd64-musl",
-        ("windows", "x86_64", "msvc") => "windows-amd64",
+        ("windows", "x86_64", _) => "windows-amd64",
         _ => return None,
     })
 }
 
-fn download(root: &Path, engine: &str, target: &str) -> Result<PathBuf, String> {
+fn download(root: &Path, target: &str) -> Result<PathBuf, String> {
     let platform = platform().ok_or_else(|| format!("There is no prebuilt library for {target}."))?;
-    if prebuilt("engine").unwrap_or("odin") != engine {
-        return Err(format!("This version has no prebuilt library of the engine in {engine}."));
-    }
     let sum = prebuilt(platform).ok_or_else(|| format!("This version has no prebuilt library for {target}."))?;
-    if source_hash(root, engine).as_deref() != prebuilt("source") {
+    if source_hash(root).as_deref() != prebuilt("source") {
         return Err("The engine source differs from the last release, so its prebuilt library does not fit.".into());
     }
-    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("prebuilt-{engine}"));
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("prebuilt");
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     fetch(&dir.join("libday.a"), &format!("libday-{platform}.a"), sum)?;
     Ok(dir)
@@ -161,21 +156,12 @@ fn fetch(file: &Path, asset: &str, sum: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn baseline(os: &str, arch: &str) -> &'static str {
-    match (os, arch) {
-        (_, "x86_64") => "x86-64-v2",
-        ("macos", _) => "apple-m1",
-        _ => "generic",
-    }
-}
-
 fn main() {
     println!("cargo::rerun-if-env-changed=DAY_LIB_DIR");
     println!("cargo::rerun-if-env-changed=DAY_LIB_MODE");
     println!("cargo::rerun-if-env-changed=DAY_CPU");
     println!("cargo::rerun-if-env-changed=DAY_DOWNLOAD");
     println!("cargo::rerun-if-env-changed=DAY_FROM_SOURCE");
-    println!("cargo::rerun-if-env-changed=DAY_ENGINE");
     println!("cargo::rerun-if-env-changed=DREAM");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=prebuilt.txt");
@@ -193,20 +179,17 @@ fn main() {
     if !root.join("build.sh").is_file() {
         fail(format!("{} is not the Day repository.\nSet DAY_LIB_DIR to a directory with libday.a.", root.display()));
     }
-    let engine = env::var("DAY_ENGINE").unwrap_or_else(|_| prebuilt("engine").unwrap_or("odin").into());
-    let watched = match &*engine {
-        "odin" => vec!["src".into(), "lib".into()],
-        "dream" => sources(&root, &engine).unwrap_or_default().into_iter().chain(["engine/build.sh".into(), "engine/objects.sh".into()]).collect(),
-        other => fail(format!("DAY_ENGINE is {other:?}, it has to be odin or dream")),
-    };
-    for path in watched.iter().map(String::as_str).chain(["build.sh"]) {
+    for path in sources(&root).unwrap_or_default().iter().map(String::as_str).chain(["build.sh", "engine/objects.sh", "tools/dream.txt"]) {
         println!("cargo::rerun-if-changed={}", root.join(path).display());
+    }
+    if get("CARGO_CFG_TARGET_OS") == "macos" && get("CARGO_CFG_TARGET_ARCH") == "x86_64" {
+        fail("Day does not run on Macs with Intel processors.");
     }
     let own = ["DAY_FROM_SOURCE", "DAY_LIB_MODE", "DAY_CPU"].iter().any(|name| env::var_os(name).is_some());
     let missing = if own {
         "A build from source was asked for.".into()
     } else {
-        match download(&root, &engine, &get("TARGET")) {
+        match download(&root, &get("TARGET")) {
             Ok(dir) => return link(&dir),
             Err(reason) => reason,
         }
@@ -214,17 +197,16 @@ fn main() {
     if get("TARGET") != get("HOST") {
         fail(format!("{missing}\nFrom source, Day is built for the machine it is built on, not for {}.\nBuild it there with ./build.sh lib and set DAY_LIB_DIR to the directory with libday.a.", get("TARGET")));
     }
-    let (compiler, from) = if engine == "dream" { (env::var("DREAM").unwrap_or_else(|_| "dream".into()), "") } else { ("odin".into(), ", from https://odin-lang.org") };
+    let compiler = env::var("DREAM").unwrap_or_else(|_| "dream".into());
     if !on_path(&compiler) {
-        fail(format!("{missing}\nBuilding it from source needs `{compiler}` on PATH{from}.\nOr set DAY_LIB_DIR to a directory with a libday.a."));
+        let told = std::fs::read_to_string(root.join("tools/dream.txt")).unwrap_or_default();
+        let version = told.lines().find_map(|line| line.strip_prefix("version ")).unwrap_or_default();
+        fail(format!("{missing}\nBuilding it from source needs `{compiler}` {version} on PATH, from https://github.com/zeronsh/dream/releases.\nOr set DAY_LIB_DIR to a directory with a libday.a."));
     }
     let mode = env::var("DAY_LIB_MODE").unwrap_or_else(|_| "lib".into());
     let out = Path::new(&get("OUT_DIR")).join("day");
     let mut build = Command::new("sh");
-    build.arg("build.sh").arg(&mode).arg(&out).env("DAY_ENGINE", &engine).current_dir(&root);
-    if engine == "odin" && env::var_os("DAY_CPU").is_none() {
-        build.env("DAY_CPU", baseline(&get("CARGO_CFG_TARGET_OS"), &get("CARGO_CFG_TARGET_ARCH")));
-    }
+    build.arg("build.sh").arg(&mode).arg(&out).current_dir(&root);
     match build.output() {
         Ok(output) if output.status.success() => link(&out),
         Ok(output) => fail(format!("./build.sh {mode} failed:\n{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))),

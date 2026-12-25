@@ -31,10 +31,8 @@ while [ $attempt -lt 6 ]; do
   fi
   git diff --stat origin/main HEAD
   ./build.sh debug build/day-push
-  for target in windows_amd64 linux_arm64 darwin_arm64; do
-    odin check cmd/day -target:$target
-    odin check lib -target:$target -no-entry-point -define:DAY_EMBED=true
-  done
+  root=$PWD; . tools/dream.sh
+  for target in x86_64-linux aarch64-linux aarch64-macos x86_64-windows; do "$dream" check "--target=$target" engine/library.dream; done
   if git push -q origin HEAD:main; then echo "pushed $(git rev-parse --short HEAD)"; exit 0; fi
   sleep $((attempt * 2))
 done

@@ -1,7 +1,7 @@
 #!/bin/sh
 cd "$(dirname "$0")/../engine" || exit 2
 case ${1:-} in -*) echo "usage: [DREAM=PATH] [JOBS=N] tests/units.sh [module...]; without names every module that no other one uses is tested, and with it all it uses"; exit 2 ;; esac
-export dream="${DREAM:-dream}"
+root=..; . ../tools/dream.sh; export dream
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 used=$(sed -nE 's/^ *(pub )?use ([a-z_0-9]+).*/\2/p' [a-z]*.dream | sort -u)
 [ $# -gt 0 ] || set -- $(ls [a-z]*.dream | grep -v '\..*\.' | sed 's/\.dream$//' | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })

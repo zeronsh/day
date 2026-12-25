@@ -1,9 +1,10 @@
 #!/bin/sh
 set -e
-[ $# -eq 3 ] || { echo "usage: engine/objects.sh day|lib|lib-stress TARGET DIRECTORY, with CC as the C compiler for TARGET" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "usage: engine/objects.sh release|stress|lib|lib-stress TARGET DIRECTORY, with CC as the C compiler for TARGET" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 kind=$1 target=$2; mkdir -p "$3"; out=$(cd "$3" && pwd)
-dream=${DREAM:-dream} cc=${CC:-clang}
+. "$root/tools/dream.sh"
+cc=${CC:-clang}
 first() { for tool in "$@"; do ! command -v "$tool" || return 0; done; echo "engine/objects.sh needs $1" >&2; exit 2; }
 ar=$(first ar llvm-ar)
 work=$(mktemp -d)
@@ -38,13 +39,13 @@ settled() {
 mkdir "$work/engine"
 cp -R "$root"/engine/[!.]* "$work/engine"
 cd "$work/engine"
-[ "$kind" != lib-stress ] || perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream
+case $kind in *stress) perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream ;; esac
 ! grep -q "pub stress: u32 = 0$" heap.dream || perl -pi -e "s/const STRESSES: bool = true/const STRESSES: bool = false/" heap.dream
 case $target in x86_64-*) perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" step.dream ;; esac
 case $target in aarch64-*) perl -pi -e "s/const TURNS: bool = false/const TURNS: bool = true/" peephole.dream ;; esac
 c older.c "$work/older.o"
 case $kind in
-  day)
+  release|stress)
     c program.c "$out/main.o"
     compiled program.dream
     shorter

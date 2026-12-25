@@ -9,9 +9,8 @@ case ${1:-} in
   build)
     rm -rf "$dist"
     sh tools/dist.sh
-    [ "$(sums | wc -l)" -eq "$([ "${DAY_ENGINE:-odin}" = dream ] && echo 6 || echo 7)" ] || stop "not every target was built"
+    [ "$(sums | wc -l)" -eq 6 ] || stop "not every target was built"
     {
-      [ "${DAY_ENGINE:-odin}" = odin ] || echo "engine $DAY_ENGINE"
       echo "source $(python3 tools/source-hash.py)"
       sums
     } > "$list"

@@ -7,33 +7,28 @@ if [ "$system" = Darwin ]; then
   [ -n "$llvm" ] || { echo "faults: needs llvm-objcopy, brew install llvm@22"; exit 1; }
   cc="$llvm/clang -isysroot $(xcrun --show-sdk-path)"; limits=
 fi
-export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
 work=build/faults; jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}; shards=8
-case ${DAY_ENGINE:-odin} in dream) usual="lib stress" ;; *) usual="lib tiny asan stress" ;; esac
-variants=${1:-$usual}; seconds=${2:-20}; seed=${3:-1}
+variants=${1:-"lib stress"}; seconds=${2:-20}; seed=${3:-1}
 rm -rf "$work"; mkdir -p "$work/limits" "$work/packages"
 
-small="-define:DAY_FIRST_BLOCKS=512 -define:DAY_GROW_BLOCKS=512"
 wrap="-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=mmap,--wrap=munmap,--wrap=pthread_create"
 library() {
   case $1 in
     lib)    ./build.sh lib "$work/$1" ;;
-    tiny)   DAY_DEFINES=$small ./build.sh lib "$work/$1" ;;
-    asan)   DAY_DEFINES=$small ./build.sh lib-asan "$work/$1"; flags="-fsanitize=address" ;;
-    stress) DAY_DEFINES=$small DAY_GC_STRESS=400 ./build.sh lib-stress "$work/$1" ;;
+    stress) DAY_GC_STRESS=400 ./build.sh lib-stress "$work/$1" ;;
   esac
   for t in faults/sweep embed/chaos; do
     program="$work/$1-$(basename $t)"
     if [ "$system" = Darwin ]; then
-      $cc -DFAULTS -g -O1 $flags -Wall -Wextra -Werror -Iinclude -c "tests/$t.c" -o "$program.o"
+      $cc -DFAULTS -g -O1 -Wall -Wextra -Werror -Iinclude -c "tests/$t.c" -o "$program.o"
       for f in malloc calloc realloc free mmap munmap pthread_create; do echo "___real_$f _$f"; done > "$program.real"
       for f in malloc calloc realloc free mmap munmap pthread_create; do echo "_$f ___wrap_$f"; done > "$program.wrap"
       "$llvm/llvm-objcopy" --redefine-syms="$program.real" "$program.o"
       "$llvm/llvm-objcopy" --redefine-syms="$program.wrap" "$work/$1/libday.a" "$program.a"
-      $cc $flags "$program.o" "$program.a" -o "$program"
+      $cc "$program.o" "$program.a" -o "$program"
       continue
     fi
-    $cc -D_GNU_SOURCE -DFAULTS -g -O1 $flags -Wall -Wextra -Werror -Iinclude "tests/$t.c" "$work/$1/libday.a" $wrap -lm -ldl -lpthread -o "$program"
+    $cc -D_GNU_SOURCE -DFAULTS -g -O1 -Wall -Wextra -Werror -Iinclude "tests/$t.c" "$work/$1/libday.a" $wrap -lm -ldl -lpthread -o "$program"
   done
 }
 for v in $variants; do library "$v" & done; wait
@@ -42,7 +37,7 @@ node tests/packages/run.mjs --bench "$work/packages" > "$work/packages.log" 2>&1
 
 for v in $variants; do
   echo "$v create 0"
-  case $v in asan) kinds="corpus saved packages chaos" ;; stress) kinds="corpus saved chaos" ;; *) kinds="corpus saved packages $limits chaos" ;; esac
+  case $v in stress) kinds="corpus saved chaos" ;; *) kinds="corpus saved packages $limits chaos" ;; esac
   i=0; while [ $i -lt $shards ]; do
     for kind in $kinds; do echo "$v $kind $i"; done
     i=$((i + 1))
