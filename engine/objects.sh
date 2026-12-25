@@ -60,12 +60,7 @@ case $kind in
       *)
         shorter
         settled
-        case $target in
-          x86_64-*)
-            renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"'
-            renamed 's/(\xb8\x01\0\0\0\x87\x45\0\x41\x89\xc5\x85\xc0)\x75/$1\xeb/g == 1 or die "the runtime sets its signal handlers in another way\n"' ;;
-          aarch64-*) renamed 's/(\x34\xfd\x0b\xc8\xcb\xff\xff\x35\xf4\x03\x0a\xaa)(..\0\xb5)/$1 . pack("V", 0x14000000 | unpack("V", $2) >> 5 & 0x7ffff)/gse == 1 or die "the runtime sets its signal handlers in another way\n"' ;;
-        esac ;;
+        case $target in x86_64-*) renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' ;; esac ;;
     esac
     case $target in
       *-macos) cp "$work/dream.o" "$out/lib.o"; cp "$work/own.o" "$work/older.o" "$out" ;;
