@@ -10,7 +10,7 @@ in the first page of the program, and no two handlers of a page clash. The start
 at random, so clashes between pages are made as unlikely as the padding allows.
 Prints what it did; without OUTPUT the object stays as it is."""
 
-PAGE, BASE, ALIGN = 16384, 2048, 9
+PAGE, BASE, ALIGN = 16384, 4096, 12
 NEAR, AHEAD = 64, 8
 CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
 PAD_COST, TURN_COST = 1e-4, 1e-4
