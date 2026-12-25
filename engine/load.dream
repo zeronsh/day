@@ -21,7 +21,8 @@ use names.{Name, Text as Extent}
 use trace_lines.{lines_at, source_new}
 use std.alloc.Arena
 use std.intrinsics.size_of
-use string.{new_narrow, new_wide, text_of_bytes}
+use join.LATIN
+use string.{new_narrow, new_wide, slice_of, text_of_bytes}
 use throw.syntax_error
 use unit.{
     ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE, FREE_SOON,
@@ -182,10 +183,13 @@ fn unique(mut vm: Vm, text: Gc<Text>) -> Value
 }
 
 @noinline
-fn word_new(mut vm: Vm, made: Compiled, at: u32, as_name: bool) -> Value
+fn word_new(mut vm: Vm, source: Gc<Source>, made: Compiled, at: u32, as_name: bool) -> Value
     fails Thrown
 {
     let bytes = made.text(at)
+    if at >= FRESH && !as_name && source.part(bytes) is Some((text, start)) {
+        return slice_of(mut vm, text, LATIN, start, bytes.len)?.value()
+    }
     let key = if !as_name {
         Key.of_index(0)
     } else if at < FRESH {
@@ -206,7 +210,7 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             if as_name { unique(mut vm, text)? } else { text.value() }
         }
         Made(made, memo, covered) => {
-            if covered != ALL && at >= covered { return word_new(mut vm, made, at, as_name)? }
+            if covered != ALL && at >= covered { return word_new(mut vm, l.source, made, at, as_name)? }
             let i = if at < FRESH {
                 at as u64
             } else {
@@ -216,7 +220,7 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
                 if !as_name || text.flags & STR_ATOM != 0 { return text.value() }
                 unique(mut vm, text)?
             } else {
-                word_new(mut vm, made, at, as_name)?
+                word_new(mut vm, l.source, made, at, as_name)?
             }
             memo.put(i, v)
             barrier_cell(mut vm, Gc.at(memo.at - 8))

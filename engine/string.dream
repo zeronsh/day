@@ -487,7 +487,13 @@ fn buffer_wider(mut vm: Vm, held: Gc<Text>, a: Gc<Text>, more: usize) -> bool {
 fn new_slice(mut vm: Vm, parent: Gc<Text>, start: usize, n: usize) -> Gc<Text>
     fails Thrown
 {
-    let s = alloc_headed(mut vm, 32, SLICE_HEAD & (~LATIN | word_at(parent.bits)))?
+    slice_of(mut vm, parent, word_at(parent.bits), start, n)?
+}
+
+pub fn slice_of(mut vm: Vm, parent: Gc<Text>, form: u64, start: usize, n: usize) -> Gc<Text>
+    fails Thrown
+{
+    let s = alloc_headed(mut vm, 32, SLICE_HEAD & (~LATIN | form))?
     put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
     put_word(s.bits +% 16, parent.bits)
     put_word(s.bits +% 24, start as u64)

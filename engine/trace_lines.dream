@@ -1,7 +1,8 @@
-use chars.{Chars, lanes_where}
+use chars.{Chars, ascii_prefix, lanes_where}
 use gc.{alloc, alloc_leaf, barrier_cell}
 use first_load.load_begins
-use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Thrown}
+use layout.{BYTES, Cell, Code, Gc, INTERNAL, Link, Source, Text, Thrown}
+use raw.place
 use string.text_of_bytes
 use system.file_fill
 use value.EMPTY
@@ -111,6 +112,19 @@ pub fn source_room(mut vm: Vm, name: [u8], size: usize) -> Gc<Source>
     s.now().bytes = size as u64
     barrier_cell(mut vm, cell)
     s
+}
+
+const SHARED_LEAST: usize = 4096
+const SHARED_PART: usize = 4
+
+impl Gc<Source> {
+    pub fn part(self, bytes: [u8]) -> (Gc<Text>, usize)? {
+        if bytes.len < SHARED_LEAST || bytes.len < self.bytes as usize / SHARED_PART { return None }
+        let kept = self.text.get()?
+        let start = place(bytes) -% (kept.bits +% 16)
+        if start -% 1 >= self.bytes || ascii_prefix(bytes) != bytes.len { return None }
+        Some((kept.to(), start as usize))
+    }
 }
 
 pub fn put_source(s: Gc<Source>, at: usize, part: Chars) -> usize {
