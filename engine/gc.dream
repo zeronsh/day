@@ -431,10 +431,12 @@ fn cycle_finish(mut vm: Vm) {
 
 @noinline
 fn sweep_blocks(mut h: Heap, most: u32) {
-    let end = min(h.cycle.sweep_end, h.cycle.sweep_at +| most)
+    let end = h.cycle.sweep_end
+    var left = most
     let full = h.cycle.full
     var b = h.cycle.sweep_at
-    while b < end {
+    while b < end && left > 0 {
+        left -= 1
         let info = h.block(b)
         let free = info.state == FREE_BLOCK
         var n = 1u32
@@ -489,7 +491,7 @@ fn sweep_blocks(mut h: Heap, most: u32) {
         b += n
     }
     h.cycle.sweep_at = b
-    if b >= h.cycle.sweep_end { sweep_done(mut h) }
+    if b >= end { sweep_done(mut h) }
 }
 
 fn sweep_done(mut h: Heap) {
