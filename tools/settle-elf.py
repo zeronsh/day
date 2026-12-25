@@ -5,7 +5,8 @@ USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
 Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
 short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
-first and lie in as few cache lines as they can. A path that succeeds never gets an instruction more.
+first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
+anew each time, and they lie in few cache lines. A path that succeeds never gets an instruction more.
 With --fixed the object is for a program with a fixed address.
 The result is read again and walked beside the object it came from: every path has to run the same
 instructions. Whatever is not understood ends the script and leaves the object as it is.
@@ -14,7 +15,8 @@ Prints what it did; without OUTPUT nothing is written."""
 ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
-LINE, LONG = 64, 512
+LINE, WINDOW, LONG = 64, 32, 512
+CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
 NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 
@@ -522,6 +524,46 @@ def varint(value):
 def plain_name(name): return re.sub(r"\.link$", "", name).replace(",_", ", ")
 
 
+def fuses(text):
+    at = 1 if text[0] & 0xF0 == 0x40 else 0
+    op = text[at]
+    return op < 0x40 and op & 7 < 6 or op in (0x80, 0x81, 0x83, 0x84, 0x85, 0xA8, 0xA9) or op == 0xFF and text[at + 1] >> 3 & 7 < 2
+
+
+def jumps(f):
+    out, before, share = [], None, 1.0
+    for item in f.items:
+        if item.kind not in (PLAIN, PLACE, TRAP):
+            first = before if item.kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else item
+            out.append((first.seat, item.seat + item.size(), share))
+        if item.kind == AWAY:
+            if share < 1: break
+            share /= 2
+        before = item
+    return out
+
+
+def torn_at(f, at): return [share for a, b, share in f.jumps if (at + a) // WINDOW != (at + b) // WINDOW]
+
+
+def placed(left, at):
+    out, padding, torn = [], 0, 0
+    for f in left: f.jumps = jumps(f)
+
+    def cost(turn, pad):
+        f, here = left[turn], at + pad
+        crossed = (here + f.size - 1) // LINE - here // LINE + 1 - -(-f.size // LINE)
+        return min(crossed * CROSS + sum(torn_at(f, here)), WORST) + pad * PAD + turn * TURN, turn, pad
+
+    while left:
+        _, turn, pad = min(cost(turn, pad) for turn, f in enumerate(left[:CHOICES]) for pad in range(WINDOW if f.size <= LONG else 1))
+        f = left.pop(turn)
+        f.place = at + pad
+        padding, torn, at = padding + pad, torn + len(torn_at(f, f.place)), f.place + f.size
+        out.append(f)
+    return out, at, padding, torn
+
+
 def settle(obj, fixed):
     code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
     first, names, trap_rows = obj.trap_table()
@@ -572,18 +614,17 @@ def settle(obj, fixed):
         for item in f.items:
             if isinstance(item.aim, tuple) and item.aim[0] == "home": item.aim = homes[item.aim[1:]]
         f.direct()
+        f.sweep()
     with open(HEAT) as f: heat = f.read().split("\n\n")[0].split("\n")
     known = {plain_name(obj.starts[f.start][1]): f for f in functions}
     heat = [name for name in heat if not NUMBERED.search(name)]
     hot = [known[name] for name in heat if name in known]
     chosen = {f.start for f in hot}
-    order = hot + [shared] + [f for f in functions if f.start not in chosen]
-    at, padding = head, 0
-    for f in order:
-        f.settle()
-        lines = -(-f.size // LINE)
-        pad = -at % LINE if f.start in chosen and f.size <= LONG and at % LINE + f.size > lines * LINE else 0
-        padding, at = padding + pad, at + pad
+    rest = [shared] + [f for f in functions if f.start not in chosen]
+    for f in hot + rest: f.settle()
+    hot, at, padding, torn = placed(hot, head)
+    order = hot + rest
+    for f in rest:
         f.place = at
         at += f.size
     size = at
@@ -637,6 +678,7 @@ def settle(obj, fixed):
     stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
     stats["padding"] = padding
+    stats["torn jumps"] = torn
     stats["shared ends"] = f"{shared.size} bytes"
     stats["trap table"] = f"{names - first} -> {len(table)}"
     sizes = {f.start: f.size for f in functions}
