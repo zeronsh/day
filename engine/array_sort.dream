@@ -1,6 +1,6 @@
 use bytecode.{Op, Op.Return, Op.Sub}
 use callback.callback_open
-use gc.{alloc_leaf, barrier_moved}
+use gc.{alloc_leaf, barrier_cell, barrier_moved}
 use layout.{BYTES, CLASS_CTOR, FUNCTION, Function, Gc, Object, Thrown}
 use native.arg
 use key_sort.sort_by_keys
@@ -162,7 +162,7 @@ pub fn array_sort(mut vm: Vm, this: Value, args: [Value]) -> Value
     let n = held.count()
     if vm.is_loose(o, n) {
         o.put_all(0, held.values())
-        barrier_moved(mut vm, o.cell())
+        barrier_cell(mut vm, o.cell())
     } else {
         write_all(mut vm, o, 0, held.values())?
     }

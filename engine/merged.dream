@@ -1,5 +1,5 @@
 use callback.{Callback, callback_idle}
-use gc.{alloc_leaf, barrier_moved}
+use gc.{alloc_leaf, barrier_cell, barrier_moved}
 use layout.{BYTES, Gc, Link, Object, Thrown}
 use raw.room
 use sort.merge_sort
@@ -33,7 +33,7 @@ impl Judge {
     {
         if self.calls {
             barrier_moved(mut vm, Gc.at(self.list.bits))
-            barrier_moved(mut vm, Gc.at(self.spare.bits))
+            barrier_cell(mut vm, Gc.at(self.spare.bits))
             let r = self.by.compared(mut vm, Value { bits: x }, Value { bits: y })?
             if likely(r.is_int()) { return r.to_int() > 0 }
             self.by.back(mut vm)
