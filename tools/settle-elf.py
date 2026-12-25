@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import collections, os, re, struct, sys
+import bisect, collections, heapq, os, re, struct, sys
 
 USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
 Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
@@ -9,7 +9,9 @@ first. Few of their jumps cross or end at a multiple of 32 bytes, where many Int
 anew each time, and they lie in few cache lines. Behind them
 follow the functions a small text runs through once from parsing to its first call, those in
 tools/dream-compile-functions.txt, then all others; jumps of short loops are kept off these places too.
-A path that succeeds never gets an instruction more.
+The modules and functions in tools/dream-rare.txt also share the ends of paths that succeed, and runs of
+instructions outside their loops are called from one place. No other path that succeeds gets an
+instruction more.
 With --fixed the object is for a program with a fixed address.
 The result is read again and walked beside the object it came from: every path has to run the same
 instructions. Whatever is not understood ends the script and leaves the object as it is.
@@ -20,10 +22,10 @@ PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
 LINE, WINDOW, LONG = 64, 32, 512
 CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
+LEAST = 8
 LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
-HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
-TOGETHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-compile-functions.txt")
+HEAT, TOGETHER, RARE = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("dream-handler-heat.txt", "dream-compile-functions.txt", "dream-rare.txt"))
 
 
 class Odd(Exception): pass
@@ -159,6 +161,33 @@ def loads_address(text):
     return None
 
 
+def of_stack(text):
+    at = rex = vector = 0
+    while text[at] in (0x66, 0xF2, 0xF3, 0xF0, 0x64, 0x65): at += 1
+    if text[at] in (0xC4, 0xC5, 0x62):
+        vector, at = True, at + {0xC5: 2, 0xC4: 3, 0x62: 4}[text[at]]
+        if text[at] == 0x77 and len(text) == at + 1: return False, 0
+    elif text[at] & 0xF0 == 0x40: rex, at = text[at], at + 1
+    b, at = text[at], at + 1
+    if not vector:
+        if b in range(0x50, 0x60) or b in (0x68, 0x6A) or b == 0xFF and text[at] >> 3 & 7 in (2, 3, 6) or b == 0x8F: return True, 0
+        if b & 0xF8 == 0xB8: return b & 7 == 4 and not rex & 1, 0
+        if b == 0x0F:
+            b, at = text[at], at + 1
+            if b in (0x38, 0x3A): vector, at = True, at + 1
+            elif b not in TWO_MODRM and b not in TWO_BYTE and b not in (0xBC, 0xBD): return b not in TWO_BARE and b != 0x01, 0
+            else: vector = b not in range(0x40, 0x50) and b not in range(0xA0, 0xC2) and b != 0xC7
+        elif b not in MODRM and b not in MODRM_BYTE and b not in MODRM_WORD and b not in (0xF6, 0xF7, 0xFE, 0xFF): return False, 0
+    m = text[at]
+    own = not vector and m >> 3 & 7 == 4 and not rex & 4
+    if m >> 6 == 3: return own or not vector and m & 7 == 4 and not rex & 1, 0
+    if m & 7 != 4 or text[at + 1] & 7 != 4 or rex & 1: return own, 0
+    return True, int.from_bytes(text[at + 2:at + (3 if m >> 6 == 1 else 6)], "little", signed=True) if m >> 6 else 0
+
+
+def under_stack(item): return item.kind in (PLAIN, PLACE) and of_stack(item.text)[1] < 0
+
+
 def leads_to(text):
     if len(text) == 7 and text[0] & 0xFB == 0x48 and text[1] == 0x8D and text[2] & 0xC7 == 5: return (text[0] & 4) << 1 | text[2] >> 3 & 7
     return None
@@ -194,7 +223,7 @@ class Function:
     def __init__(self, start, items):
         self.start, self.items, self.became, self.known = start, items, {}, {i.old for i in items}
         self.landings = {i.aim for i in items if i.kind == PLACE and i.aim in self.known and i.aim != start}
-        self.held = frozenset()
+        self.held, self.rare = frozenset(), False
 
     def label(self, a):
         while a in self.became: a = self.became[a]
@@ -249,9 +278,38 @@ class Function:
                 if now: state[i] = changed = True
         return state
 
+    def once(self):
+        n, index = len(self.items), {item.old: i for i, item in enumerate(self.items)}
+        if not self.rare: return [False] * n
+        rows = [index[self.label(a)] for a in self.landings | self.held if self.label(a) in index]
+        goals = [([index[self.aim_of(item)]] if item.kind in (BRANCH, JUMP) and self.inside(item) else []) + ([i + 1] if item.kind not in ENDS and i + 1 < n else []) + (rows if item.kind == AWAY else []) for i, item in enumerate(self.items)]
+        seen, low, held, out, stack, count = [0] * n, [0] * n, [False] * n, [True] * n, [], 0
+        for root in range(n):
+            work = [] if seen[root] else [(root, 0)]
+            while work:
+                i, k = work.pop()
+                if k: low[i] = min(low[i], low[goals[i][k - 1]])
+                else:
+                    count += 1
+                    seen[i], held[i] = count, True
+                    low[i] = count
+                    stack.append(i)
+                while k < len(goals[i]):
+                    to, k = goals[i][k], k + 1
+                    if not seen[to]:
+                        work += (i, k), (to, 0)
+                        break
+                    if held[to]: low[i] = min(low[i], seen[to])
+                else:
+                    if low[i] != seen[i]: continue
+                    ring = stack[stack.index(i):]
+                    del stack[-len(ring):]
+                    for j in ring: held[j], out[j] = False, len(ring) == 1 and j not in goals[j]
+        return out
+
     def merge(self):
         while True:
-            items, state, groups = self.items, self.cold(), collections.defaultdict(list)
+            items, state, groups = self.items, [a or b for a, b in zip(self.cold(), self.once())], collections.defaultdict(list)
             keys = [self.key(item) for item in items]
             for i, item in enumerate(items):
                 if item.kind in ENDS and item.kind != AWAY: groups[keys[i], keys[i - 1] if i else None].append(i)
@@ -291,9 +349,9 @@ class Function:
     def tails(self):
         state = self.cold()
         for i, item in enumerate(self.items):
-            if item.kind != RET or not state[i]: continue
+            if item.kind != RET and not (self.rare and (item.kind == AWAY or item.kind == JUMP and not self.inside(item))) or not (state[i] or self.rare): continue
             first = i
-            while first > 0 and state[first - 1] and self.items[first - 1].kind in (PLAIN, CALL, PLACE): first -= 1
+            while first > 0 and (state[first - 1] or self.rare) and self.items[first - 1].kind in (PLAIN, CALL, PLACE) and not self.inside(self.items[first - 1]): first -= 1
             yield first, i
 
     def share(self, choose):
@@ -318,6 +376,25 @@ class Function:
                 out.append(Item(b"", JUMP, ("home", home, j), (), old))
             last = i + 1
         self.items = out + self.items[last:]
+
+    def movable(self):
+        used, state, near = self.used(), [a or b for a, b in zip(self.cold(), self.once())], any(under_stack(item) for item in self.items)
+        for i, item in enumerate(self.items):
+            if i == 0 or item.old in used: yield None
+            if near or not state[i] or self.inside(item) or item.kind not in (PLAIN, PLACE, CALL): yield None
+            else: yield item, (item.key, item.aim), item.kind == CALL, item.kind != CALL and of_stack(item.text)[0]
+
+    def part(self, instead):
+        out = []
+        for item in self.items:
+            aim = instead.get(item.old, 0)
+            if aim == 0: out.append(item)
+            elif aim is not None:
+                old = "part", item.old
+                self.known.add(old)
+                self.became[item.old] = old
+                out.append(Item(b"\xe8\0\0\0\0", CALL, aim, (), old))
+        self.items = out
 
     def direct(self):
         counts, falls = collections.Counter(), {self.label(self.start)} | {self.label(a) for a in self.landings}
@@ -417,6 +494,56 @@ class Tails:
 
         for root in sorted(above[None], key=lambda c: (-self.counts[c], c)): put(root, None)
         return items, seats
+
+
+def parts(functions):
+    line, ids = [], {}
+    for f in functions:
+        line += f.movable()
+        line.append(None)
+    keys = [-1 if one is None or one[3] else ids.setdefault(one[1], len(ids)) for one in line]
+    groups, n, found = collections.defaultdict(list), 1, []
+    for i, key in enumerate(keys):
+        if key >= 0: groups[key].append(i)
+    while groups:
+        n += 1
+        longer = collections.defaultdict(list)
+        for k, places in enumerate(groups.values()):
+            if len(places) < 2 or line[places[0] + n - 2][2]: continue
+            for i in places:
+                if keys[i + n - 1] >= 0: longer[k, keys[i + n - 1]].append(i)
+        groups = {k: places for k, places in longer.items() if len(places) > 1}
+        for places in groups.values():
+            found.append((places, n, sum(line[places[0] + j][0].size() for j in range(n)), not line[places[0] + n - 1][2]))
+    won = lambda k, count: count * (found[k][2] - 5) - found[k][2] - found[k][3]
+    heap = [(-won(k, len(places)), k) for k, (places, *_) in enumerate(found) if won(k, len(places)) > LEAST]
+    heapq.heapify(heap)
+    taken, instead, items, count = bytearray(len(line)), {}, [], 0
+    while heap:
+        hoped, k = heapq.heappop(heap)
+        places, n, _, returns = found[k]
+        free, end = [], 0
+        for i in places:
+            if i >= end and not any(taken[i:i + n]):
+                free.append(i)
+                end = i + n
+        real = won(k, len(free))
+        if real <= LEAST: continue
+        if real < -hoped:
+            heapq.heappush(heap, (-real, k))
+            continue
+        for i in free:
+            taken[i:i + n] = b"\1" * n
+            for j in range(n): instead[line[i + j][0].old] = None if j else ("part", count, 0)
+        for j in range(n):
+            item = line[free[0] + j][0]
+            last = item.kind == CALL
+            items.append(Item(b"\xe9" + item.text[1:] if last and item.tie else b"" if last else item.text, JUMP if last else item.kind, item.aim, item.tie, ("part", count, j)))
+            if last and item.tie: items[-1].long = True
+        if returns: items.append(Item(b"\xc3", RET, None, (), ("part", count, n)))
+        count += 1
+    for f in functions: f.part(instead)
+    return items, count
 
 
 class Object:
@@ -529,6 +656,10 @@ def varint(value):
 def plain_name(name): return re.sub(r"\.link$", "", name).replace(",_", ", ")
 
 
+def rare_names():
+    with open(RARE) as f: return frozenset(f.read().split())
+
+
 def fuses(text):
     at = 1 if text[0] & 0xF0 == 0x40 else 0
     op = text[at]
@@ -604,7 +735,7 @@ def settle(obj, fixed):
     code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
     first, names, trap_rows = obj.trap_table()
     traps = {at: ("trap",) + what for _, rows in trap_rows for at, what in rows}
-    head, functions = obj.starts[0][0], []
+    head, functions, rare = obj.starts[0][0], [], rare_names()
     doors = {obj.in_text(s, add) for i, (_, rows) in obj.relocations.items() if i != obj.text for _, _, s, add in rows} - {None} - obj.starts.keys()
     for start in obj.order[1:]:
         end, at, items = start + obj.starts[start][0], start, []
@@ -616,6 +747,7 @@ def settle(obj, fixed):
         f = Function(start, items)
         f.held = frozenset(a for a in doors if start < a < end)
         f.landings |= f.held
+        f.rare = plain_name(obj.starts[start][1]) in rare or obj.starts[start][1].partition(".")[0] in rare
         if not f.held <= f.known: raise Odd(f"an address inside an instruction of {obj.starts[start][1]}")
         for item in items:
             if item.aim is not None and item.aim not in obj.starts and (item.kind == CALL or item.aim not in f.known): raise Odd(f"{obj.starts[start][1]} reaches into a function")
@@ -644,7 +776,9 @@ def settle(obj, fixed):
         f.sweep()
         f.merge()
     items, homes = tails.homes()
-    shared = Function(None, items)
+    pieces, count = parts(functions)
+    stats["parts"] = count
+    shared = Function(None, items + pieces)
     shared.label = lambda a: a
     for f in functions:
         for item in f.items:
@@ -685,7 +819,7 @@ def settle(obj, fixed):
                 if kind == BRANCH: text = b"\x0f" + bytes((0x80 | item.text[0],)) + distance.to_bytes(4, "little", signed=True) if item.long else bytes((0x70 | item.text[0],)) + distance.to_bytes(1, "little", signed=True)
                 else: text = b"\xe9" + distance.to_bytes(4, "little", signed=True) if item.long else b"\xeb" + distance.to_bytes(1, "little", signed=True)
             elif item.aim is not None:
-                field, goal = item.tie[0] if item.tie else 1, f.place + f.seats[f.aim_of(item)].seat if f.inside(item) else places[item.aim]
+                field, goal = item.tie[0] if item.tie else 1, f.place + f.seats[f.aim_of(item)].seat if f.inside(item) else shared.place + shared.seats[item.aim].seat if isinstance(item.aim, tuple) else places[item.aim]
                 if len(item.tie) == 2:
                     rows.append((seat + field, ABS32, obj.text_symbol, goal))
                     text = item.text
@@ -840,11 +974,44 @@ def same(old, new):
             if found[1].kind != JUMP or found[1].tie: return place, found
             place = found[1].aim
 
+    unsafe = {}
+
+    def lies_under(place):
+        k = bisect.bisect_right(old.order, place) - 1
+        if k not in unsafe:
+            at, end, unsafe[k] = old.order[k], old.order[k] + old.starts[old.order[k]][0], False
+            while at < end:
+                at, item = read_item(a, at, end, ties_a, traps_a)
+                unsafe[k] |= under_stack(item)
+        return unsafe[k]
+
+    def through(place, x):
+        place, back = place if isinstance(place, tuple) else (place, None)
+        while True:
+            place, (stop, item, trap) = at(b, cache_b, ties_b, traps_b, place) if back is None else one(place)
+            if back is None:
+                if item.kind != CALL or item.tie or item.aim in new.starts: return place, (stop, item, trap)
+                if lies_under(x): raise Odd("a call writes over what lies under the stack")
+                place, back = item.aim, stop
+            elif item.kind == RET: place, back = back, None
+            elif item.kind == JUMP:
+                if not item.tie and item.aim not in new.starts: raise Odd("a part goes astray")
+                return place, (back, Item(b"\xe8\0\0\0\0", CALL, item.aim, item.tie, item.old), trap)
+            elif item.kind not in (PLAIN, PLACE) or of_stack(item.text)[0]: raise Odd("a part of another kind")
+            else: return place, ((stop, back), item, trap)
+
+    def one(place):
+        found = cache_b.get(place)
+        if found is None:
+            stop, item = read_item(b, place, len(b), ties_b, traps_b)
+            found = cache_b[place] = stop, item, traps_b.get(place)
+        return place, found
+
     steps = 0
     while todo:
         x, y = todo.pop()
         x, (stop_a, p, trap_a) = at(a, cache_a, ties_a, traps_a, x)
-        y, (stop_b, q, trap_b) = at(b, cache_b, ties_b, traps_b, y)
+        y, (stop_b, q, trap_b) = through(y, x)
         steps += 1
         kind = p.kind
         if kind == BRANCH and q.kind == BRANCH:
