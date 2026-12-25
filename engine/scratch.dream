@@ -9,6 +9,7 @@ use sharing.{Lent, SCRATCH as SHARED, Sharing, alone}
 use vm.Vm
 
 pub const PLACE: usize = 0x4000_0000
+const WIDEST: usize = 0x10_0000_0000
 const PLACES: usize = 32
 const PLACES_NEAR: usize = 24
 pub const NEAR_BYTES: usize = PLACES_NEAR * PLACE
@@ -24,6 +25,7 @@ const ENOUGH: usize = 0x10_0000_0000
 const STEP: usize = 0x1_0000
 const WANTED_PER_BYTE: usize = 256
 const NEEDED_PER_BYTE: usize = 48
+const MOST_PER_BYTE: usize = 1024
 const SHARE_OF_ADDRESSES: usize = 4
 
 pub struct Room {
@@ -45,37 +47,37 @@ pub struct Scratch {
 
 pub struct Mark {
     at: usize
-    room: usize
-    invariant room <= PLACE
+    all: usize
 }
 
 impl Mark {
-    pub fn none() -> Mark { Mark { at: 0, room: 0 } }
-    fn of(room: Room) -> Mark { Mark { at: room.at, room: min(room.bytes, PLACE) } }
+    pub fn none() -> Mark { Mark { at: 0, all: 0 } }
+    fn of(room: Room) -> Mark { Mark { at: room.at, all: room.bytes } }
     pub fn start(self) -> usize { self.at }
     @inline
     pub fn room(self) -> usize
-        ensures result == self.room && result <= PLACE
+        ensures result == min(self.all, PLACE) && result <= PLACE
     {
-        self.room
+        min(self.all, PLACE)
     }
     pub fn place(self) -> mut [u8; PLACE] { held_at<[u8; PLACE]>(self.at as u64) }
+    pub fn whole(self) -> mut [u8] { room_at<u8>(self.at as u64, self.all) }
     pub fn bytes(self, from: usize, to: usize) -> [u8]
-        requires from <= to && to <= self.room
+        requires from <= to && to <= min(self.all, PLACE)
         ensures result.len == to - from
     {
         items_at<u8>((self.at + from) as u64, to - from)
     }
     @inline
     pub fn space(self, from: usize, to: usize) -> mut [u8]
-        requires from <= to && to <= self.room
+        requires from <= to && to <= min(self.all, PLACE)
         ensures result.len == to - from
     {
         room_at<u8>((self.at + from) as u64, to - from)
     }
     @inline
     pub fn words(self, at: usize, n: usize) -> mut [u64]
-        requires at <= self.room / 8 && n <= self.room / 8 - at
+        requires at <= min(self.all, PLACE) / 8 && n <= min(self.all, PLACE) / 8 - at
         ensures result.len == n
     {
         room_at<u64>((self.at + at * 8) as u64, n)
@@ -221,6 +223,20 @@ impl Scratch {
         }
         mark
     }
+    @cold
+    @noinline
+    fn enlarge(mut self, bytes: usize) -> Mark? {
+        let i = self.used -% 1
+        if i >= PLACES { return None }
+        let (room, far) = (self.rooms[i], room_new(bytes))
+        if far.bytes <= room.bytes {
+            if far.at != 0 { pages_unmap(far.at, far.bytes) }
+            return None
+        }
+        if room.at != 0 && !self.is_left(room) { pages_unmap(room.at, room.bytes) }
+        self.rooms[i] = far
+        Some(Mark.of(far))
+    }
     fn gives_back(mut self) -> bool {
         self.closed +|= 1
         self.closed == 1 || self.closed % OFTEN == 0
@@ -251,11 +267,20 @@ pub fn scratch_open(mut vm: Vm, bytes: usize) -> Mark
     let mark = vm.scratch.open() else {
         fail if vm.scratch.is_deep() { too_deep(mut vm) } else { starved(mut vm) }
     }
-    if mark.room == PLACE { return mark }
+    if mark.all >= PLACE { return mark }
     widened(mut vm, mark, bytes) else {
         vm.scratch.close(false)
         fail ran_out(mut vm)
     }
+}
+
+pub fn scratch_for_source(mut vm: Vm, bytes: usize) -> Mark
+    fails Thrown
+{
+    let mark = scratch_open(mut vm, bytes)?
+    if bytes <= PLACE / MOST_PER_BYTE { return mark }
+    let most = min(WIDEST, addresses() / SHARE_OF_ADDRESSES)
+    vm.scratch.enlarge(min(min(bytes, PLACE) * MOST_PER_BYTE, most)) else { mark }
 }
 
 @cold
@@ -268,9 +293,9 @@ fn widened(mut vm: Vm, mark: Mark, bytes: usize) -> Mark? {
     loop
         decreases wanted
     {
-        if wanted <= mark.room { break }
+        if wanted <= mark.all { break }
         let wide = vm.scratch.widen(mark, wanted)
-        if wide.room > mark.room { return Some(wide) }
+        if wide.all > mark.all { return Some(wide) }
         if wanted <= least { return None }
         wanted = max(wanted / 2, least)
     }
@@ -302,4 +327,20 @@ test "a room kept aside is never handed out again"(steps: [u8]) {
         for i in 0..rooms.used { if i < PLACES { expect rooms.rooms[i].at != kept || kept == 0 } }
     }
     rooms.free()
+}
+
+test "a room for a large source is whole and goes back to its usual size"(more: u8, spare: bool) {
+    var rooms = scratch_over(0, 0, ENOUGH)
+    if spare { let _ = rooms.open() }
+    let Some(first) = rooms.open() else { return }
+    let bytes = PLACE + (more as usize + 1) * STEP
+    let Some(far) = rooms.enlarge(bytes) else { return }
+    pages_commit(far.start() + bytes - STEP, STEP)
+    expect far.whole().len == bytes && far.room() == PLACE
+    room_at<u8>((far.start() + bytes - 1) as u64, 1).fill(more)
+    expect items_at<u8>((far.start() + bytes - 1) as u64, 1) == [more]
+    rooms.close(true)
+    let Some(again) = rooms.open() else { return }
+    expect again.start() == far.start() && again.whole().len == PLACE
+    expect first.whole().len == PLACE
 }

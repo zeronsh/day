@@ -1,4 +1,4 @@
-use scratch.{Mark, PLACE, scratch_open}
+use scratch.{Mark, PLACE, scratch_for_source}
 use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
@@ -211,10 +211,23 @@ pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     vm.scratch.soiled |= source.bytes > MIDDLE as u64
     load_begins(mut vm.heap, source.bytes as i64)
     defer load_ends(mut vm)
-    let mark = scratch_open(mut vm, source.bytes as usize)?
+    let mark = scratch_for_source(mut vm, source.bytes as usize)?
     var used = usize.MAX
     defer vm.scratch.close(source.bytes > SMALL, used)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    compile_within(mut mark.whole(), mark, mut used, mut vm, source, options)?
+}
+
+fn compile_within(
+    mut space: [u8],
+    mark: Mark,
+    mut used: usize,
+    mut vm: Vm,
+    source: Gc<Source>,
+    options: Options
+) -> Gc<Code>
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
     let stack = room(vm)
     let made = made_of(mut vm, source, Options {
         ..options,
@@ -276,7 +289,13 @@ fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
     fails Thrown
 {
     let mark = vm.scratch.aside_mark()
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    compile_more(mut mark.whole(), mark, mut vm, c, f)?
+}
+
+fn compile_more(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, f: u32)
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
     let below: Vec<u8> = Vec.with_capacity(vm.later.used)
     below.leak()
     let (memo, covered) = (vm.later.memo, vm.later.covered)
@@ -360,9 +379,17 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         work_claim(mut vm, source, c.from as u64, c.to as u64)?
         if vm.later.has(source.link()) { return compile_later(mut vm, c, wait.f)? }
     }
-    let mark = scratch_open(mut vm, own as usize + wait.inside().len)?
+    let mark = scratch_for_source(mut vm, own as usize + wait.inside().len)?
     defer vm.scratch.close(own > MIDDLE)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    compile_alone(mut mark.whole(), mark, mut vm, c, own)?
+}
+
+fn compile_alone(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, own: u32)
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let source: Gc<Source> = Gc.at(c.source.bits)
     var told = Told {}
     var free: Vec<Free> = []
     for x in wait.known() {
@@ -477,9 +504,21 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, mut told: Told) -> EvalScope
 fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<Code>
     fails Thrown
 {
-    let mark = scratch_open(mut vm, text.len as usize)?
+    let mark = scratch_for_source(mut vm, text.len as usize)?
     defer vm.scratch.close(text.len as u64 > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    eval_within(mut mark.whole(), mut vm, caller, s, text)?
+}
+
+fn eval_within(
+    mut space: [u8],
+    mut vm: Vm,
+    caller: Gc<Code>,
+    s: Gc<Scope>,
+    text: Gc<Text>
+) -> Gc<Code>
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
     let from: Gc<Source> = Gc.at(caller.source.bits)
     let source = source_of(mut vm, b"eval", text)?
     source.now().module = from.module
@@ -744,9 +783,24 @@ pub fn compile_image(
 ) -> Value
     fails Thrown
 {
-    let mark = scratch_open(mut vm, text.len)?
+    let mark = scratch_for_source(mut vm, text.len)?
     defer vm.scratch.close(true)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    image_within(mut mark.whole(), mut vm, name, text, given, keep, to)?
+}
+
+@cold
+fn image_within(
+    mut space: [u8],
+    mut vm: Vm,
+    name: [u8],
+    text: [u8],
+    given: Options,
+    keep: Keep,
+    to: fn(mut Vm, [u8]) -> Value fails Thrown
+) -> Value
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
     let source = source_new(mut vm, name, text, [])?
     let stack = room(vm)
     let options = Options { ..given, stack }
