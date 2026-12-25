@@ -3,7 +3,7 @@ const run = body => {
   const results = ["", far].map(filler => {
     try { return String(Function("absent", "a", "b", "o", body.replaceAll("FAR", filler))(null, 1, 2, { x: 1, f() { return this.x } })) } catch (e) { return e.name + ": " + e.message }
   });
-  console.log(results[0], results[0] === results[1]);
+  console.log(results[0], results[0] === results[1] || results[1]);
 };
 run("with (o) { x += 5; b = f() } FAR return [o.x, b]");
 run("eval('var v = 1'); v += 2; FAR return [v, delete v, typeof v]");
