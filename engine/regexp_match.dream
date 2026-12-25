@@ -1064,11 +1064,11 @@ fn retry_far<const W: usize>() {
 fn op_lazy_near<const W: usize, const K: usize>() {
     let text = h.text
     let Some(goal) = goal_of<W, K>(i, pc) else { to! { op_lazy<W> } }
-    if !is_full(s, top) && h.p < text.len && has_room(h, W) {
+    if !is_full(s, top) {
         let sets = pc.word(0)
-        let first = unit_at<W>(text, h.p)
-        var (unit, there) = (min(first, 256), h)
-        if !goal.is_hit(first) {
+        var there = h
+        var unit = letter! { W, h }
+        if h.p < text.len && has_room(h, W) && !goal.is_hit(unit_at<W>(text, h.p)) {
             let Some(w) = window<W>(text, h.p) else { to! { op_lazy<W> } }
             let (hits, left) = (goal.hits(w), text.len - h.p)
             if !hits.any() && left > NEAR * W { to! { op_lazy<W> } }
