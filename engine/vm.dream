@@ -66,6 +66,8 @@ pub const CACHE_BYTES: usize = MEGA_BYTES * 2
 const INSTANCES_BYTES: usize = 0x400
 const LINE: usize = 0x40
 const PAGE: usize = 0x1000
+const LOW_BITS: usize = 0x4000
+const BEHIND_FIELDS: usize = 0x440
 
 @ordered
 pub struct Vm {
@@ -203,7 +205,7 @@ fn places(more: usize) -> Places
     let marks = young + YOUNG_BYTES
     let counted = marks + MARKS_BYTES
     let instances = counted + COUNTED_BYTES
-    let stack = instances + INSTANCES_BYTES
+    let stack = rounded(instances + INSTANCES_BYTES, LOW_BITS) + BEHIND_FIELDS
     let caches = stack + STACK_BYTES
     let late = rounded(caches + CACHE_BYTES, PAGE)
     let spare = rounded(late + LATE_BYTES, PAGE)
