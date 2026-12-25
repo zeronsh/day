@@ -28,7 +28,7 @@ CROSS, PAD, TURN, CHOICES = 0.5, 0.06, 0.02, 30
 LEAST = 8
 LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
-LOST, HEAVY, TORN, FIRST, ENTER = 2.0, 1.5, 48, 15, 1.0
+LOST, HEAVY, TORN, FIRST, ENTER, BREAK = 2.0, 1.5, 16, 15, 1.0, 1.0
 WAITS = 20, 12, 28, 36
 HEAT, TOGETHER, RARE, WAYS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("handler-heat.txt", "compile-functions.txt", "rare.txt", "handler-turns.txt"))
 
@@ -706,13 +706,17 @@ def walks(f):
                 front.append(j)
     for i, item in enumerate(f.items):
         if item.kind != AWAY: continue
-        runs, last = [], i
+        runs, ends, last = [], [], i
         while i in came and i is not None:
+            if f.items[i].kind not in (PLAIN, PLACE, TRAP):
+                before = f.items[i - 1] if i and came[i] == i - 1 else None
+                first = before if f.items[i].kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else f.items[i]
+                ends.append((first.seat, f.items[i].seat + f.items[i].size()))
             if came[i] != i - 1:
                 runs.append((f.items[i].seat, f.items[last].seat + f.items[last].size() - 1))
                 last = came[i]
             i = came[i]
-        out.append(runs)
+        out.append((runs, ends))
     return out
 
 
@@ -757,11 +761,12 @@ def placed(left, at, ways, wait):
     for i, f in enumerate(left):
         f.heat, f.rank, f.jumps, f.aways = FIRST / (FIRST + i), i, jumps(f), [item.seat + item.size() for item in f.items if item.kind == AWAY]
         paths = list(zip(walks(f), ways.taken.get(f.name, [])))
-        f.entered = [sum(((at + b) // LINE - (at + a) // LINE) * often for runs, often in paths for a, b in runs) for at in range(LINE)]
+        f.entered = [sum(((at + b) // LINE - (at + a) // LINE) * often for (runs, _), often in paths for a, b in runs) for at in range(LINE)]
+        f.broken = [sum(often for (_, ends), often in paths for a, b in ends if (at + a) // WINDOW != (at + b) // WINDOW) for at in range(WINDOW)]
 
     def cost(f, here):
         crossed = (here + f.size - 1) // LINE - here // LINE + 1 - -(-f.size // LINE)
-        return crossed * CROSS + f.entered[here % LINE] * ENTER + sum(torn_at(f, here)) * (1 + TORN * f.heat)
+        return crossed * CROSS + f.entered[here % LINE] * ENTER + f.broken[here % WINDOW] * BREAK + sum(torn_at(f, here)) * (1 + TORN * f.heat)
 
     while left:
         best = float("inf"), 0, 0
