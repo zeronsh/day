@@ -1,6 +1,6 @@
 use gc.{
     alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
-    external, finalizer, idle, limit_set, shape_cell, trim
+    external, finalizer, idle, limit_set, nursery_plan, shape_cell, trim
 }
 use first_load.all_stay
 use heap.PURGE
@@ -588,6 +588,31 @@ fn give_back_once(mut vm: Vm, cell: Gc<Cell>) {
     if bytes == 0 { panic("a cell is given back twice") }
     put_word(cell.bits + 8, 0)
     external(mut vm, -bytes)
+}
+
+fn give_nothing(mut vm: Vm, _: Gc<Cell>) { vm.heap.wanted = false }
+
+test "a few finalizers leave the nursery alone, many end that at once" {
+    var vm = vm_new() else { panic("no memory") }
+    let (live, cell) = (vm.heap.live, made(try alloc(mut vm, 32, INTERNAL)))
+    vm.heap.live = 0x400_0000
+    vm.heap.pace.major_at = 0x800_0000
+    vm.heap.pace.mark_work = 100
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    let alone = vm.heap.young_limit
+    expect alone >= 0x3f0_0000
+    for _ in 0..4096 {
+        if try finalizer(mut vm, cell, give_nothing) is Err(_) { panic("no memory") }
+        expect vm.heap.young_limit == alone
+    }
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    expect vm.heap.young_limit == alone
+    if try finalizer(mut vm, cell, give_nothing) is Err(_) { panic("no memory") }
+    expect vm.heap.young_limit <= alone / 2 + 0x10_0000
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    expect vm.heap.young_limit <= alone / 2 + 0x10_0000
+    vm.heap.live = live
+    vm.close()
 }
 
 test "what is outside goes once when the heap ends in the middle of it"(seed: u64) {

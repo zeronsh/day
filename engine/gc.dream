@@ -30,6 +30,8 @@ const LEAVES_GATHERED: i64 = 0x2_0000
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
+
+const FINALS_FEW: i64 = 64
 const OUTSIDE_MOST: i64 = 1 << 48
 const MARK_WORK_HIGH: i64 = 50
 const DYING: i64 = 10
@@ -113,6 +115,7 @@ pub struct Pace {
     pub trimmed: bool = false
     pub rested_at: u64 = 0
     pub tidied: bool = false
+    pub free: bool = false
     pub wiping: bool = false
     pub wiped_at: i64 = 0
 }
@@ -154,6 +157,8 @@ impl Heap {
 
 @inline
 fn finals_weight(h: Heap) -> i64 { h.finals.len as i64 *% FINAL_WEIGHT }
+
+fn finals_few(h: Heap) -> bool { finals_weight(h) <= h.total() / FINALS_FEW }
 
 pub fn poll(mut vm: Vm, pending: i64) -> bool {
     var forced = false
@@ -533,7 +538,8 @@ pub fn major_plan(mut h: Heap, total: i64) {
 }
 
 pub fn nursery_plan(mut h: Heap, total: i64, steady: bool) {
-    let nursery = if steady && h.pace.mark_work >= MARK_WORK_HIGH && h.finals.len == 0 {
+    h.pace.free = steady && h.pace.mark_work >= MARK_WORK_HIGH && finals_few(h)
+    let nursery = if h.pace.free {
         i64.MAX
     } else {
         ((total - h.swept.leaves / 4 * 3) / 2).clamp(h.pace.least, NURSERY_MOST)
@@ -765,6 +771,10 @@ pub fn finalizer(mut vm: Vm, cell: Gc<Cell>, release: Release)
     fails Thrown
 {
     if !vm.heap.finals.push(Final { cell: cell.bits, release }) { fail ran_out(mut vm) }
+    if vm.heap.pace.free && vm.heap.cycle.phase == IDLE && !finals_few(vm.heap) {
+        nursery_plan(mut vm.heap, vm.heap.total(), false)
+        if vm.heap.young >= vm.heap.young_limit { vm.heap.runs_close() }
+    }
 }
 
 @inline

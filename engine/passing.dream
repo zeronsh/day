@@ -1,6 +1,8 @@
-use gc.{alloc, alloc_leaf, barrier_cell, collect, collect_young, tenure}
+use gc.{alloc, alloc_leaf, barrier_cell, collect, collect_young, finalizer, keep_alive, tenure}
 use heap.{Heap, LARGE, SMALL}
-use layout.{ARRAY, AUX, BIGINT, BOX, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM}
+use layout.{
+    ARRAY, AUX, BIGINT, BOX, Cell, FUNCTION, GC_BLACK, Gc, INTERNAL, OBJECT, STRING, STR_ATOM
+}
 use platform.stack_wipe
 use mark.{drain, resume}
 use sizes.{BLOCK, CLASS_LEAF, GRANULE}
@@ -89,7 +91,7 @@ fn text_bytes(h: Heap, cell: u64) -> i64 {
 
 pub fn passing_ask(mut h: Heap) {
     h.passing.n_aside = 0
-    h.passing.asking = h.finals.len == 0
+    h.passing.asking = true
 }
 
 pub fn passing_lift(mut h: Heap, full: bool) {
@@ -179,9 +181,14 @@ struct Young {
 
 const HIDING: u64 = 0x5555_0000_0000_0000
 
+fn nothing(mut vm: Vm, _: Gc<Cell>) { vm.heap.wanted = false }
+
 @noinline
 fn young_new(bytes: usize) -> Young {
     var vm = vm_new() else { panic("no memory") }
+    let ended = alloc(mut vm, 32, INTERNAL) catch { _ => panic("no memory") }
+    keep_alive(mut vm, ended)
+    if try finalizer(mut vm, ended, nothing) is Err(_) { panic("no memory") }
     vm.top = vm.stack + 8
     let cell = alloc(mut vm, bytes, AUX) catch { _ => panic("no memory") }
     put_word(vm.stack, cell.bits)
