@@ -18,7 +18,7 @@ use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack
 use stale.wipe_ask
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE, MARK_WORDS,
-    SMALL_MOST, class_for, class_units, units_for
+    SIZED_UNITS, SMALL_MOST, class_for, class_units, units_for
 }
 use space.{ones_in, ones_new, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -566,18 +566,13 @@ pub fn alloc_slow_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool) -> Gc<Ce
     fails Thrown
 {
     let units = units_for(min(size, SMALL_MOST))
-    if units -% 1 < DIRECT_UNITS &&
-        vm.heap.refill_quick(CLASS_LEAF - 1 + units) &&
-        vm.heap.bump_run(CLASS_LEAF - 1 + units, units, kind as u64 << 32) is Some(cell)
-    {
-        return cell
+    let small = units <= DIRECT_UNITS
+    if size > SMALL_MOST || units == 0 || small && !vm.heap.refill_quick(CLASS_LEAF - 1 + units) {
+        return alloc_any(mut vm, size, kind, true, zeroed)?
     }
-    if units > 8 && size <= SMALL_MOST {
-        let class = class_for(units)
-        if vm.heap.bump_run(class, class_units(class), kind as u64 << 32) is Some(cell) {
-            return cell
-        }
-    }
+    let class = if small { CLASS_LEAF - 1 + units } else { class_for(units) }
+    let whole = if small { units } else { SIZED_UNITS[class] as usize }
+    if vm.heap.bump_run(class, whole, kind as u64 << 32) is Some(cell) { return cell }
     alloc_any(mut vm, size, kind, true, zeroed)?
 }
 
