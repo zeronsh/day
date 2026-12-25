@@ -1,7 +1,7 @@
 use regexp.compiled
 use regexp_code.{
-    ANY_COUNT, HEADER, MARKS_BODY, OPENS_BODY, Op, PAGED, Program, REGISTERS, RUN_EXCLUSIVE,
-    RUN_LAZY, SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
+    ANY_COUNT, HEADER, LEAD_STOPS, MARKS_BODY, OPENS_BODY, Op, PAGED, Program, REGISTERS,
+    RUN_EXCLUSIVE, RUN_LAZY, SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
 }
 use regexp_compile.CAPTURES
 use regexp_scan.edge_words
@@ -323,6 +323,8 @@ impl Walk {
             is_among(i, Op.ScanRun, Op.ScanMark)
         {
             self.holds_set(pc, high)
+            let leads = is_op(i, Op.ScanSetWide) && a as u32 & LEAD_STOPS != 0
+            self.must(!leads || self.word(x + 4) >> 16 & 0xffff != 0)
         } else {
             self.must(is_among(i, Op.ScanUnit, Op.ScanAllWide))
         }

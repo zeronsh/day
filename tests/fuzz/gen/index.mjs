@@ -7,6 +7,7 @@ import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { edges } from "./edges.mjs";
 import { bigints } from "./bigints.mjs";
 import { builtins } from "./builtins.mjs";
+import { charsets } from "./charsets.mjs";
 import { closing } from "./closing.mjs";
 import { copies } from "./copies.mjs";
 import { counted } from "./counted.mjs";
@@ -65,6 +66,7 @@ export const PROFILES = {
   counted,
   paths,
   matches,
+  charsets,
   bigints,
   closing,
   copies,
