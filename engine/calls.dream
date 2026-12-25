@@ -327,6 +327,7 @@ fn op_new_refill() {
 pub fn op_new() {
     let c = r.above(pc.second(i) as u64)
     let callee = c.get(0)
+    let last = callee
     let e: Link<Instance> = Link { bits: pc.word(0) }
     let Some(e) = e.get() else { jump! { op_new_other } }
     if unlikely(e.callee != callee) { jump! { op_new_other } }
@@ -584,7 +585,9 @@ fn unwind(mut vm: Vm) -> bool {
                 }
             }
         }
-        if code.flags & (ASYNC_CODE | GENERATOR_CODE) != 0 && unwind_async(mut vm, r) { return true }
+        if code.flags & (ASYNC_CODE | GENERATOR_CODE) != 0 && unwind_async(mut vm, r) {
+            return true
+        }
         let place = place_of(r)
         if place < ENTRIES_END { return false }
         if place == HANDLES { return handler_threw(mut vm, r) }

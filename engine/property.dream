@@ -1321,11 +1321,10 @@ pub fn op_get_global_const() {
 
 @op
 pub fn get_global_box<const COPY: usize>() {
-    let v = Gc<Box>.at(pc.word(0)).value
-    if unlikely(v == EMPTY) { jump! { op_get_global } }
-    let given = v
+    let last = Gc<Box>.at(pc.word(0)).value
+    if unlikely(last == EMPTY) { jump! { op_get_global } }
     let pc = pc.on(1)
-    give! { given }
+    give! { last }
 }
 
 @op
@@ -1372,9 +1371,9 @@ pub fn get_elem<const HELD: usize>() {
     if !is_quick_array(o) { jump! { op_get_elem_other } }
     let n = x.bits -% t
     if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
-    let e = Regs { at: o.bf as u64 }.pick(n)
-    if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    give! { e }
+    let last = Regs { at: o.bf as u64 }.pick(n)
+    if unlikely(last == EMPTY) { jump! { op_get_elem_absent } }
+    give! { last }
 }
 
 @op
@@ -1385,9 +1384,9 @@ pub fn op_get_elem_i() {
     if !is_quick_array(o) { jump! { op_get_fixed_other } }
     let n = pc.third(i) as u32
     if n >= o.extent().len { jump! { op_get_elem_absent } }
-    let e = o.element_get(n)
-    if unlikely(e == EMPTY) { jump! { op_get_elem_absent } }
-    give! { e }
+    let last = o.element_get(n)
+    if unlikely(last == EMPTY) { jump! { op_get_elem_absent } }
+    give! { last }
 }
 
 @op
