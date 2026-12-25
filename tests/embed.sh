@@ -29,8 +29,8 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads misuse host nested storm chaos sequence saved; do
-    $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
+  for t in api interrupt threads misuse host nested storm chaos sequence saved edges; do
+    $cc $sdk $flags -DNARROW -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
 ./build.sh embed "$work/day" &
@@ -46,7 +46,7 @@ echo smoke day-asan
 echo smoke day-boundary
 i=0; while [ $i -lt $shards ]; do echo "image $((i * 150)) 150"; i=$((i + 1)); done
 for v in $variants; do
-  for t in api misuse threads host interrupt saved; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
+  for t in api misuse threads host interrupt saved edges; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; done

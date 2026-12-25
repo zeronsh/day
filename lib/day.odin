@@ -147,7 +147,7 @@ enter :: proc "c" (vm: ^VM) -> ^VM { return day.host_enter(vm) }
 leave :: proc "c" (vm, outer: ^VM) { day.host_leave(vm, outer) }
 
 @(export, link_name = "day_set_eval")
-set_eval :: proc "c" (vm: ^VM, allowed: bool) { vm.builtins.eval_denied = !allowed }
+set_eval :: proc "c" (vm: ^VM, allowed: u32) { vm.builtins.eval_denied = u8(allowed) == 0 }
 
 @(export, link_name = "day_freeze")
 freeze :: proc "c" (vm: ^VM) -> bool {
@@ -378,7 +378,7 @@ undefined_value :: proc "c" () -> Handle { return Handle(day.UNDEFINED) }
 @(export, link_name = "day_null")
 null_value :: proc "c" () -> Handle { return Handle(day.NULL) }
 @(export, link_name = "day_boolean")
-boolean :: proc "c" (value: bool) -> Handle { return Handle(day.from_bool(value)) }
+boolean :: proc "c" (value: u32) -> Handle { return Handle(day.from_bool(u8(value) != 0)) }
 @(export, link_name = "day_number")
 number :: proc "c" (value: f64) -> Handle { return Handle(day.from_f64(value)) }
 
@@ -390,7 +390,7 @@ bigint :: proc "c" (vm: ^VM, value: i64) -> Handle {
 }
 
 @(export, link_name = "day_bigint_words")
-bigint_words :: proc "c" (vm: ^VM, negative: bool, words: [^]u64, count: uint) -> Handle {
+bigint_words :: proc "c" (vm: ^VM, negative: u32, words: [^]u64, count: uint) -> Handle {
 	_, alive := day.enter(vm)
 	if !alive { return FAILED }
 	if count > uint(vm.heap.big_bits / 64) {
@@ -401,7 +401,7 @@ bigint_words :: proc "c" (vm: ^VM, negative: bool, words: [^]u64, count: uint) -
 		day.throw_stack_overflow(vm)
 		return day.handle_fail(vm)
 	}
-	b := day.big_alloc(vm, int(count), negative)
+	b := day.big_alloc(vm, int(count), u8(negative) != 0)
 	for i in 0 ..< count { day.big_limbs(b)[i] = words[i] }
 	return day.handle_result(vm, day.from_cell(day.big_trim(b)))
 }
