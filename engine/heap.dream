@@ -3,8 +3,8 @@ use passing.Passing
 use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc, Object}
 use platform.{
-    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit, pages_open,
-    pages_placed, pages_reserve, pages_shut, pages_unmap
+    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit, pages_ajar,
+    pages_open, pages_placed, pages_reserve, pages_shut, pages_unmap
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
@@ -999,7 +999,7 @@ impl Heap {
             return
         }
         let (at, bytes) = (self.block_at(b), page_size())
-        if !pages_open(at as usize, bytes) { return }
+        if !pages_ajar(at as usize, bytes) { return }
         for word in 0..bytes as u64 / 8 { put_word(at + word * 8, POISON) }
         self.block(b).fresh = 1
     }
@@ -1228,6 +1228,11 @@ impl Heap {
         for b in start..start + n { self.block(b).state = FREE_BLOCK }
         if LATE != 0 { return self.bury(start, n) }
         self.give_span(start, n)
+    }
+    @cold
+    pub fn spoil(self, cell: u64, but: u64) {
+        if cell == 0 || cell == but { return }
+        for i in 1..self.cell_bytes(cell) / 8 { put_word(cell + i * 8, POISON) }
     }
     pub fn cell_bytes(self, at: u64) -> u64 {
         let info = self.block((self.offset(at) / BLOCK) as u32)

@@ -111,6 +111,11 @@ pub fn pages_shut(at: usize, bytes: usize) -> bool { pages_over(at, bytes, 0) }
 
 pub fn pages_open(at: usize, bytes: usize) -> bool { pages_over(at, bytes, READ_WRITE) }
 
+pub fn pages_ajar(at: usize, bytes: usize) -> bool {
+    if on_linux() { return sys.linux(10, at, bytes, READ_WRITE as usize, 0, 0, 0) == 0 }
+    pages_open(at, bytes)
+}
+
 fn pages_renew(at: usize, bytes: usize) -> bool {
     if on_mac() {
         const FRESH_IN_PLACE: i32 = 0x1052

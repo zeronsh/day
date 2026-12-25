@@ -3,6 +3,7 @@ use frame.{Regs, Slot, table_of}
 use gc.{
     buffer_free, alloc, alloc_headed, alloc_leaf, barrier, barrier_cell, buffer_grow, buffer_room
 }
+use heap.LATE
 use layout.{
     ARGUMENTS, ARRAY, AUX, Arguments, BYTES, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, IS_PROTO,
     Link, MODULE_NAMESPACE, NON_EXTENSIBLE, OBJECT, OWN_ELEMENTS, Object, PROTO_CACHED, PROXY,
@@ -420,6 +421,7 @@ impl Vm {
         buffer_free(mut self, storage)
     }
     fn storage_put(mut self, o: Gc<Object>, fresh: Storage, len: u32) {
+        if LATE != 0 { self.heap.spoil(self.heap.storage_at(o.it().bf as u64 -% 16), o.bits) }
         o.now().bf = fresh.bf as usize
         let hides = unlikely(o.has(IS_PROTO)) &&
             fresh.cap & SPARSE_CAP == 0 &&
