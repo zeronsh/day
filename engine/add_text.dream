@@ -1,13 +1,13 @@
 use atom.SMALL
 use calls.op_unwind
 use interp.{KR, RI, RK, RR}
-use join.{JOIN_MOST, LATIN, append_int, int_len, put_ahead, put_all_before, put_before, put_int_before, part_alone, part_before, text_before}
+use join.{JOIN_MOST, LATIN, int_len, put_ahead, put_all_before, put_before, put_int_before, part_alone, part_before, text_before}
 use frame.Regs
 use layout.{Cell, Gc, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text, Thrown}
 use slow.op_arith_any
 use step
 use space.{put_word, word_at}
-use std.cpu.unlikely
+use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use numbers.place_of
 use step.{give, go, jump, op, sync}
@@ -238,27 +238,39 @@ macro made(input: Tokens) -> Code {
 fn op_append() {
     let form = i.op_byte() as usize / 16
     let (a, b) = sides! { form }
-    let (x, y) = (word_at(a.bits), word_at(b.bits))
+    let x = word_at(a.bits)
+    let (y, more) = if likely(b.bits & m == 0) {
+        (word_at(b.bits) ^ TEXT_HEAD, Gc<Text>.at(b.bits).len as u64)
+    } else {
+        if b.bits < t { jump! { op_arith_any } }
+        (LATIN, int_len(b.bits as u32 as i32) as u64)
+    }
     let slice = TEXT_HEAD | SLICE_BIT
-    if (x ^ slice) & (NOT_TEXT | SLICE_BIT) != 0 || (y ^ TEXT_HEAD) & NOT_FLAT != 0 {
-        jump! { op_add_far }
-    }
-    let (s, u): (Gc<Slice>, Gc<Text>) = (Gc.at(a.bits), Gc.at(b.bits))
+    if (x ^ slice) & (NOT_TEXT | SLICE_BIT) | y & NOT_FLAT != 0 { jump! { op_apart } }
+    let s: Gc<Slice> = Gc.at(a.bits)
     let held = s.parent
-    let (end, more) = (s.start +% s.text.len as u64, u.len as u64)
-    let fits = held.cell.aux == BUFFER && held.len as u64 == end && end +% more <= held.idx as u64
-    if !fits || more == 0 || x & ~y & LATIN != 0 { jump! { op_add_far } }
+    let end = s.start +% s.text.len as u64 +% more
+    let fits = held.cell.aux == BUFFER && held.len as u64 == end -% more && end <= held.idx as u64
+    if !fits || more == 0 || x & ~y & LATIN != 0 { jump! { op_apart } }
     let Some(cell) = vm.heap.alloc_headed(32, x & (0xff << 32 | LATIN | SLICE_BIT)) else {
-        jump! { op_add_far }
+        jump! { op_apart }
     }
-    held.now().len = (end +% more) as u32
+    held.now().len = end as u32
     put_word(cell.bits +% 8, (s.text.len as u64 +% more) | (NO_INDEX as u64) << 32)
     put_word(cell.bits +% 16, held.bits)
     put_word(cell.bits +% 24, s.start)
-    let wide = x & LATIN == 0
-    part_alone(held.bits +% 16 +% ((end +% more) << wide as u32), u, wide)
+    let size = (x & LATIN == 0) as u32
+    part_alone(held.bits +% 16 +% (end << size), b, more << size, size != 0)
     r.set(i.target(), cell.value())
     go! {}
+}
+
+@op
+fn op_apart() {
+    let form = i.op_byte() as usize / 16
+    let (a, b) = sides! { form }
+    if b.bits >= t { jump! { op_add_told } }
+    jump! { op_add_far }
 }
 
 @op
@@ -277,7 +289,7 @@ pub fn op_add_number() {
     let form = i.op_byte() as usize / 16
     var (a, b) = sides! { form }
     if a.bits & b.bits >= t { jump! { op_arith_any } }
-    if is_text(a, m, STR_SLICE | STR_LATIN1) { jump! { op_append_number } }
+    if a.bits & m == 0 && word_at(a.bits) & SLICE_BIT != 0 { jump! { op_append } }
     var more = piece_len(b, t, m)
     var n = piece_len(a, t, m) + more
     if n -% 2 > JOIN_MOST * 2 - 2 {
@@ -307,37 +319,6 @@ pub fn op_add_number() {
     put_piece(end, b, t)
     put_piece(end -% more as u64, a, t)
     narrow_head(cell.to(), n)
-    r.set(i.target(), cell.value())
-    go! {}
-}
-
-@op
-@noinline
-fn op_append_number() {
-    let form = i.op_byte() as usize / 16
-    let (a, b) = sides! { form }
-    let more = piece_len(b, t, m)
-    let s: Gc<Slice> = Gc.at(a.bits)
-    let held = s.parent
-    let end = s.start +% s.text.len as u64
-    if more -% 1 >= JOIN_MOST ||
-        held.cell.aux != BUFFER ||
-        held.len as u64 != end ||
-        end +% 16 > held.idx as u64
-    {
-        jump! { op_add_told }
-    }
-    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_add_told } }
-    let to = held.bits +% 16 +% end
-    if b.bits >= t {
-        append_int(to, more, b.bits as u32 as i32)
-    } else {
-        put_ahead(to, Gc.at(b.bits))
-    }
-    held.now().len = (end +% more as u64) as u32
-    put_word(cell.bits +% 8, (s.text.len +% more) as u64 | NO_INDEX as u64 << 32)
-    put_word(cell.bits +% 16, held.bits)
-    put_word(cell.bits +% 24, s.start)
     r.set(i.target(), cell.value())
     go! {}
 }

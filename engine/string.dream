@@ -7,7 +7,7 @@ use chars.{
 use gc.{alloc, alloc_headed, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
 use frame.Regs
 use join.{
-    JOIN_MOST, LATIN, from_of, int_len, part_alone, part_before, put_all_before, text_ahead, text_before, put_before, put_int_before
+    JOIN_MOST, LATIN, from_of, int_len, part_alone, part_before, put_all_before, text_before, put_before, put_int_before
 }
 use layout.{
     Gc, Rope, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, STR_UNIQUE, Slice, Text, Thrown
@@ -315,15 +315,6 @@ fn leaf_chars(s: Gc<Text>) -> Chars from s {
     if s.is_slice() { slice_chars(s) } else { atom_chars(s) }
 }
 
-fn buffer(mut vm: Vm, room: usize, latin1: bool) -> Gc<Text>
-    fails Thrown
-{
-    let b = if latin1 { new_narrow(mut vm, room)? } else { new_wide(mut vm, room)? }
-    b.now().cell.aux = BUFFER
-    b.now().idx = room as u32
-    b
-}
-
 @noinline
 fn flatten(mut vm: Vm, s: Gc<Text>, room: usize)
     fails Thrown
@@ -359,7 +350,7 @@ fn fill(start: u64, end: u64, s: Gc<Text>, wide: bool) {
             s = right
         }
     }
-    part_alone(to, s, wide)
+    part_alone(to, s.value(), s.len as u64 << wide as u32, wide)
 }
 
 @inline
@@ -418,7 +409,7 @@ pub fn concat_any(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> Gc<Text>
         if a.is_rope() && a.to<Rope>().left.len >= a.to<Rope>().right.len {
             flatten(mut vm, a, room_for(n))?
         }
-        if a.is_slice() && append(mut vm, a, b, n, !wide)? is Some(s) { return s }
+        if a.is_slice() && append(mut vm, a, b, n, wide)? is Some(s) { return s }
     }
     let s = alloc_headed(mut vm, 32, ROPE_HEAD ^ (wide as u64 *% LATIN))?
     put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
@@ -434,25 +425,24 @@ fn room_for(n: usize) -> usize { min(max(n * 2, 128), TEXT_MOST) }
 @inline
 fn unit_place(s: Gc<Text>, n: usize) -> u64 { s.bits +% text_bytes(s, n) as u64 }
 
-fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, latin1: bool) -> Gc<Text>?
+fn append(mut vm: Vm, a: Gc<Text>, b: Gc<Text>, n: usize, wide: bool) -> Gc<Text>?
     fails Thrown
 {
     let slice = a.to<Slice>()
     var held = slice.parent
     var end = slice.start as usize + a.len as usize
-    if held.aux != BUFFER || held.len as usize != end || (!latin1 && held.is_latin1()) {
+    if held.aux != BUFFER || held.len as usize != end || (wide && held.is_latin1()) {
         return None
     }
     if end + b.len as usize > held.idx as usize && !buffer_wider(mut vm, held, a, b.len as usize) {
-        held = buffer(mut vm, room_for(n), latin1)?
-        part_alone(unit_place(held, a.len as usize), a, !latin1)
+        held = new_units(mut vm, room_for(n), wide)?
+        held.now().cell.aux = BUFFER
+        held.now().idx = held.len
         end = a.len as usize
+        part_before(unit_place(held, end), a.value(), wide)
     }
-    if b.len <= 8 && end + 16 <= held.idx as usize {
-        text_ahead(unit_place(held, end), b, !latin1)
-    } else {
-        part_alone(unit_place(held, end + b.len as usize), b, !latin1)
-    }
+    let more = b.len as u64 << wide as u32
+    part_alone(unit_place(held, end + b.len as usize), b.value(), more, wide)
     held.now().len = (end + b.len as usize) as u32
     Some(new_slice(mut vm, held, end + b.len as usize - n, n)?)
 }
