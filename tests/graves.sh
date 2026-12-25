@@ -16,7 +16,7 @@ built() {
   kind=$1 copy="$work/$1.d"; late=50 alone=false
   case $kind in late*) ;; alone*) alone=true ;; clock) late=0 ;; *) usage ;; esac
   case $kind in *-1) late=1000 stress=1 ;; *-*) stress=${kind#*-} ;; *) stress=0 ;; esac
-  rm -rf "$copy"; mkdir -p "$copy"; cp -R engine tools "$copy"
+  rm -rf "$copy" "$work/$kind"; mkdir -p "$copy"; cp -R engine tools "$copy"
   perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub stress: u32 = 0/pub stress: u32 = $stress/" "$copy/engine/heap.dream"
   [ "$kind" != clock ] || { perl -0777 -pi -e '
     s/pub fn clock_nanos\(\) -> u64 \{ sys\.nanos\(Steady\) \}/pub const DICE: u64 = 0x7000_0000
@@ -59,7 +59,7 @@ for kind in "$@"; do
   seeds=1
   case $kind in
     alone*) tests=$(echo "$tests" | grep -v native_depth) ;;
-    clock) seeds=${SEEDS:-5}; tests=$(echo "$tests" | grep -vE 'native_depth|heap_limit|/async|late_constants\.|registries_with|wait_async|\.mjs') ;;
+    clock) seeds=${SEEDS:-5}; tests=$(echo "$tests" | grep -vE 'native_depth|heap_limit|registries_with|wait_async|\.mjs') ;;
   esac
   for file in $tests; do
     seed=1; while [ $seed -le $seeds ]; do echo "$kind $file $seed"; seed=$((seed + 1)); done
