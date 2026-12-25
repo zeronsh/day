@@ -5,6 +5,7 @@ use regexp_code.{
 }
 use near.ahead
 use raw.{load, load_lanes, load_nth}
+use std.cpu.unlikely
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
@@ -36,7 +37,7 @@ fn half_word(set: Words, n: u32) -> u32 {
 fn whole_word(set: Words, n: u64) -> u32 { load_nth<u32>(set.at, n) }
 
 @inline
-pub fn is_vague(set: Words) -> bool { set.word(4) >> 16 & 0xffff != 0 }
+fn is_vague(set: Words) -> bool { set.word(4) >> 16 & 0xffff != 0 }
 
 @inline
 fn in_ranges(ranges: u64, c: u32) -> bool {
@@ -73,11 +74,6 @@ pub fn edge_words(head: u64) -> usize {
 @inline
 pub fn in_set(set: Words, c: u32) -> bool {
     if c < 256 { in_low(set, c) } else { in_wide(set, c) }
-}
-
-@inline
-pub fn in_near<const W: usize>(set: Words, c: u32) -> bool {
-    if W == 1 || c < 256 { in_low(set, c) } else { in_ranges(set.word(5), c) }
 }
 
 @noinline
@@ -294,27 +290,76 @@ fn small_of(v: Simd<u8, 32>) -> Simd<u8, 32> {
 @inline
 fn none_of(v: Simd<u8, 32>) -> Simd<u8, 32> { v.lanes_eq(Simd.splat(0u8)) }
 
-pub struct Sought {
+pub const UNIT: usize = 0
+pub const SET: usize = 1
+
+pub struct Goal<const W: usize, const K: usize> {
+    unit: u32
+    set: Words
+}
+
+impl<const W: usize, const K: usize> Goal<W, K> {
+    @inline
+    pub fn of(unit: usize, set: Words) -> Goal<W, K>? {
+        if W == 2 && K == SET && unlikely(is_vague(set)) { return None }
+        Some(Goal { unit: unit as u32, set })
+    }
+    @inline
+    fn has(self, c: u32) -> bool {
+        if W == 1 || c < 256 { in_low(self.set, c) } else { in_ranges(self.set.word(5), c) }
+    }
+    @inline
+    pub fn is_hit(self, c: u32) -> bool { if K == UNIT { c == self.unit } else { self.has(c) } }
+    @inline
+    pub fn is_stop(self, c: u32) -> bool { if K == UNIT { c == self.unit } else { !self.has(c) } }
+    @inline
+    fn sought(self) -> Sought {
+        let ranges = Ranges.of(if W == 2 { self.set.word(5) } else { 0 })
+        Sought { table: Table.of(self.set), ranges }
+    }
+    @inline
+    pub fn hits(self, w: Window) -> Hits {
+        if K == UNIT { w.equals<W>(self.unit) } else { self.sought().members<W>(w) }
+    }
+    @inline
+    pub fn stops(self, w: Window) -> Hits {
+        if K == UNIT { w.equals<W>(self.unit) } else { self.sought().strangers<W>(w) }
+    }
+}
+
+pub struct Start { p: usize }
+
+impl Start {
+    @inline
+    pub fn at<const W: usize>(text: [u8], p: usize, points: bool) -> Start?
+        requires p <= text.len
+        ensures result is None implies p >= 2 && text.len - p >= 2
+    {
+        if W == 2 && points && splits_pair(text, p) { None } else { Some(Start { p }) }
+    }
+    @inline
+    pub fn narrow(p: usize) -> Start { Start { p } }
+    @inline
+    pub fn place(self) -> usize { self.p }
+}
+
+struct Sought {
     table: Table
     ranges: Ranges
 }
 
 impl Sought {
     @inline
-    pub fn of<const W: usize>(set: Words) -> Sought {
-        Sought { table: Table.of(set), ranges: Ranges.of(if W == 2 { set.word(5) } else { 0 }) }
-    }
-    @inline
     fn others(self, w: Window) -> Simd<u8, 32> {
         none_of(self.table.double().marked(w.v) & small_of(w.v)) & self.ranges.outside(w.v)
     }
     @inline
-    pub fn members<const W: usize>(self, w: Window) -> Hits {
+    fn members<const W: usize>(self, w: Window) -> Hits {
         if W == 1 { return self.table.inside(w.v.low()) }
         Hits.of_wide(~self.others(w))
     }
     @inline
-    pub fn strangers<const W: usize>(self, w: Window) -> Hits {
+    fn strangers<const W: usize>(self, w: Window) -> Hits {
         if W == 1 { return self.table.outside(w.v.low()) }
         Hits.of_wide(self.others(w))
     }
@@ -322,10 +367,11 @@ impl Sought {
 
 impl Window {
     @inline
-    pub fn members<const W: usize>(self, set: Words) -> Hits { Sought.of<W>(set).members<W>(self) }
-    @inline
-    pub fn strangers<const W: usize>(self, set: Words) -> Hits {
-        Sought.of<W>(set).strangers<W>(self)
+    pub fn chances<const W: usize>(self, set: Words) -> Hits {
+        if W == 1 { return Table.of(set).inside(self.v.low()) }
+        let large: Simd<u16, 16> = Simd.splat(0u16 -% (set.word(4) & WIDE_BIT) as u16)
+        let (marked, small) = (Table.of(set).double().marked(self.v), small_of(self.v))
+        Hits.of_wide(~none_of(small.select(marked, large.view_as())))
     }
     @inline
     pub fn equals<const W: usize>(self, unit: u32) -> Hits {
@@ -664,13 +710,13 @@ pub fn find_few<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
 }
 
 @noinline
-pub fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, goal: Goal<W, SET>) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
     var p = from
     let far = p +| 2 * LANES
-    let sought = Sought.of<W>(set)
+    let sought = goal.sought()
     while p < text.len
         invariant from <= p && p <= text.len
         decreases text.len - p
@@ -679,19 +725,21 @@ pub fn find_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set:
         let hits = if WANT == 1 { sought.members<W>(w) } else { sought.strangers<W>(w) }
         if hits.any() { return start_of(text, p, hits.first<W>()) }
         p += min(LANES * max(W, 1), text.len - p)
-        if p == far { p = skip_set<W, WANT>(text, p, set) }
+        if p == far { p = skip_set<W, WANT>(text, p, goal) }
     }
     text.len
 }
 
 @noinline
-fn skip_set<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
+fn skip_set<const W: usize, const WANT: usize>(text: [u8], from: usize, goal: Goal<W, SET>) -> usize
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if W == 2 && set.word(4) & RANGES_TELL != 0 { return skip_ranges<WANT>(text, from, set) }
+    if W == 2 && goal.set.word(4) & RANGES_TELL != 0 {
+        return skip_ranges<WANT>(text, from, goal.set)
+    }
     var p = from
-    let sought = Sought.of<W>(set)
+    let sought = goal.sought()
     let table = sought.table.double()
     while text.len - p >= WORD
         invariant from <= p && p <= text.len
@@ -807,8 +855,8 @@ pub fn find<const W: usize, const WANT: usize>(text: [u8], from: usize, set: Wor
     requires from <= text.len
     ensures from <= result && result <= text.len
 {
-    if W == 2 && is_vague(set) { return find_vague<WANT>(text, from, set, false) }
-    find_set<W, WANT>(text, from, set)
+    if Goal.of(0, set) is Some(goal) { return find_set<W, WANT>(text, from, goal) }
+    find_vague<WANT>(text, from, set, false)
 }
 
 @noinline
@@ -1123,6 +1171,44 @@ test "a set holds the same units in lanes and alone"(set: [u64; 4], units: [u8; 
     expect min(outside_of(v, words).first<1>(), 16) == min(outside.trailing_zeros() as usize, 16)
 }
 
+test "a set of many ranges gives no goal, its chances leave out no member"(
+    low: [u64; 4],
+    heads: [u16; 2],
+    units: [u16; 16]
+) {
+    let (many, edge) = (heads[0] as u64, heads[1] as u64 % 4)
+    let words = [low[0], low[1], low[2], low[3], RANGED | many << 16 | edge, 0]
+    let set = Words.over(words)
+    let goal: Goal<2, SET>? = Goal.of(0, set)
+    expect goal.is_some() == (many == 0)
+    let narrow: Goal<1, SET>? = Goal.of(0, set)
+    expect narrow.is_some()
+    var text = [0u8; 64]
+    for (i, unit) in units.iter().enumerate() {
+        let unit = if i % 2 == 0 { unit % 256 } else { unit }
+        text[i * 2..i * 2 + 2].copy_from(unit.to_le_bytes())
+    }
+    let Some(w) = window<2>(text, 0) else { return }
+    var first = LANES
+    for i in (0..LANES).rev() {
+        let unit = unit_at<2>(text, i * 2)
+        if if unit < 256 { in_low(set, unit) } else { edge & WIDE_BIT != 0 } { first = i }
+    }
+    expect min(w.chances<2>(set).first<2>(), 2 * LANES) == first * 2
+}
+
+test "no start parts a pair"(units: [u16; 4], at: usize) {
+    var text = [0u8; 8]
+    for (i, unit) in units.iter().enumerate() {
+        let unit = if unit % 3 == 0 { unit } else { 0xd800 | unit % 0x800 }
+        text[i * 2..i * 2 + 2].copy_from(unit.to_le_bytes())
+    }
+    let p = at % 5 * 2
+    expect Start.at<2>(text, p, true).is_none() == splits_pair(text, p)
+    expect Start.at<2>(text, p, false).is_some()
+    expect Start.at<1>(text, p, true).is_some()
+}
+
 test "a wide window tells what its units tell alone"(
     low: [u64; 4],
     ends: [u16; 4],
@@ -1140,11 +1226,12 @@ test "a wide window tells what its units tell alone"(
         text[i * 2..i * 2 + 2].copy_from(unit.to_le_bytes())
     }
     let Some(w) = window<2>(text, 0) else { return }
-    let (inside, outside) = (w.members<2>(set), w.strangers<2>(set))
+    let goal: Goal<2, SET> = Goal.of(0, set) else { return }
+    let (inside, outside) = (goal.hits(w), goal.stops(w))
     var (first, stop, last) = (LANES, LANES, LANES)
     for i in 0..LANES {
         let unit = unit_at<2>(text, i * 2)
-        expect in_set(set, unit) == in_near<2>(set, unit)
+        expect in_set(set, unit) == goal.is_hit(unit)
         if in_set(set, unit) {
             first = min(first, i)
             last = i
@@ -1155,8 +1242,8 @@ test "a wide window tells what its units tell alone"(
     expect min(inside.first<2>(), 2 * LANES) == first * 2
     expect min(outside.first<2>(), 2 * LANES) == stop * 2
     if inside.any() { expect inside.last<2>(2 * LANES) == last * 2 }
-    expect find_set<2, 1>(text[..32], 0, set) == first * 2
-    expect find_set<2, 0>(text[..32], 0, set) == stop * 2
+    expect find<2, 1>(text[..32], 0, set) == first * 2
+    expect find<2, 0>(text[..32], 0, set) == stop * 2
     expect find_vague<1>(text[..32], 0, set, false) == first * 2
     expect find_vague<0>(text[..32], 0, set, false) == stop * 2
 }
