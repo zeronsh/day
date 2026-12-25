@@ -434,10 +434,10 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
         var n = count_up_to(set, from)
         if n % 2 == 1 { n -= 1 }
         while n + 1 < set.len && set[n] <= last {
-            let low = max(set[n], from)
-            let high = min(set[n + 1] -% 1, last)
+            let (start, stop) = (set[n], set[n + 1])
+            let (low, high) = (max(start, from), min(stop -% 1, last))
             n += 2
-            if low > high { continue }
+            if low > high || low +% delta >= start && high +% delta < stop { continue }
             if run.step == 1 {
                 found.push(paired(low +% delta, high +% delta))
                 continue
@@ -483,18 +483,22 @@ pub fn close_case(mut set: Set, unicode: bool)
 }
 
 @cold
-fn folding() -> Set
+fn unfolded(set: Set) -> Set
     needs Alloc
 {
+    let edges = set.view()
+    if edges.len == 0 { return Set.new() }
     var out = Set.new()
     for run in case_runs(true) {
+        if run.start >= edges[edges.len - 1] { break }
+        if run.start +% (run.count -% 1) *% run.step < edges[0] { continue }
         if run.step == 1 {
             extend(mut out, run.start, run.count)
         } else {
             for k in 0..run.count { extend(mut out, run.start +% k *% 2, 1) }
         }
     }
-    out
+    set.without(out)
 }
 
 @cold
@@ -503,7 +507,7 @@ pub fn folded(set: Set) -> Set
 {
     var images = Set.new()
     add_images(mut images, set.view(), true, false)
-    var out = set.without(folding())
+    var out = unfolded(set)
     out.unite(images.view())
     out
 }
@@ -512,7 +516,7 @@ pub fn folded(set: Set) -> Set
 pub fn inverted_folded(set: Set) -> Set
     needs Alloc
 {
-    set.inverted().without(folding())
+    unfolded(set.inverted())
 }
 
 test "categories cover everything once" {
