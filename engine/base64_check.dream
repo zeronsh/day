@@ -41,8 +41,9 @@ fn plain_encoded(bytes: [u8], url: bool, pad: bool) -> Vec<u8>
 fn decoded(text: [u8], url: bool, last: Last, room: usize) -> (usize, Vec<u8>)?
     needs Alloc
 {
-    var bytes: Vec<u8> = [0; room]
+    var bytes: Vec<u8> = [0xa5; room]
     let (read, written) = decode(text, mut bytes, url, last) catch { _ => return None }
+    for left in bytes[written..] { if left != 0xa5 { panic("written past the end") } }
     bytes.truncate(written)
     Some((read, move bytes))
 }

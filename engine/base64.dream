@@ -142,7 +142,7 @@ fn decode_blocks(from: [u8], mut to: [u8], url: bool) -> (usize, usize)
     let places: Simd<u8, 32> = Simd.load(FROM_THIRDS)
     let (minus, under) = if url { (b'-', b'_') } else { (b'+', b'/') }
     var k = 0usize
-    while from.len - k * 32 >= 32 && to.len - k * 24 >= 28
+    while from.len - k * 32 >= 32 && to.len - k * 24 >= 24
         invariant k * 32 <= from.len && k * 24 <= to.len
         decreases from.len - k * 32
     {
@@ -161,7 +161,9 @@ fn decode_blocks(from: [u8], mut to: [u8], url: bool) -> (usize, usize)
         let third = x >> 10 & Simd.splat(0xfc0)
         let bytes = (first | second | third | x >> 24).view_as<u8, 32>().lookup(places)
         bytes.low<16>().store(mut to[k * 24..])
-        bytes.high<16>().store(mut to[k * 24 + 12..])
+        let late = bytes.high<16>()
+        to.write(k * 24 + 12, late.view_as<u64, 2>().lane(0))
+        to.write(k * 24 + 20, late.view_as<u32, 4>().lane(2))
         k += 1
     }
     (k * 32, 0)
