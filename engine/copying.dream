@@ -180,7 +180,10 @@ fn copy_props(mut vm: Vm, i: Ins, r: Regs)
     let source = r.get(i.b())
     if plain_source(source) is Some(from) {
         let s = vm.shape_of(to)
-        let blank = s.count == 0 && s.proto.bits == vm.protos.object.bits && to.extent().len == 0
+        let blank = s.count == 0 &&
+            s.proto.bits == vm.protos.object.bits &&
+            to.extent().len == 0 &&
+            !to.has(SLOW_ELEMENTS)
         if blank && !from.has(NON_EXTENSIBLE) && clone_plain(mut vm, from)? is Some(o) {
             return r.set(i.a(), o.value())
         }
