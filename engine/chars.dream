@@ -895,6 +895,11 @@ pub fn utf8_counted(bytes: [u8]) -> (usize, bool)
     {
         let look = Look.at(bytes, i)
         let v = look.lanes
+        if bytes.len - i >= 64 && v.mask() == 0 {
+            i += 32
+            i += ascii_prefix(bytes[i..])
+            continue
+        }
         let trails = (v & Simd.splat(0xc0)).lanes_eq(Simd.splat(0x80))
         units = units -% look.mask(trails).count_ones() as usize
         wide = wide | look.mask(v.lanes_gt(Simd.splat(0xc3)))
