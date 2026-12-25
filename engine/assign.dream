@@ -66,7 +66,7 @@ fn adopt(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> bool
 {
     let (blank, s) = (vm.shape_of(to), vm.shape_of(from))
     if vm.is_wide_dictionary(s) { return adopt_wide(mut vm, to, from, blank, s)? }
-    if blank.slots != 0 || s.slots != s.count || (blank.sflags | s.sflags) & SPECIAL != 0 {
+    if s.slots != s.count || (blank.sflags | s.sflags) & SPECIAL != 0 {
         return false
     }
     if vm.above.from != from.cell.shape || vm.above.blank != to.cell.shape {
@@ -112,7 +112,7 @@ fn assign_plainly(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> u32
     vm.object_ready(to)?
     vm.object_ready(from)?
     let writable = is_above_writable(mut vm, to)?
-    if writable && adopt(mut vm, to, from)? { return ALL }
+    if writable && vm.shape_of(to).slots == 0 && adopt(mut vm, to, from)? { return ALL }
     let proto_key = vm.names.__proto__
     var done = 0u32
     for e in vm.shape_of(from).entries() {
@@ -121,10 +121,10 @@ fn assign_plainly(mut vm: Vm, to: Gc<Object>, from: Gc<Object>) -> u32
         if e.attrs & ACCESSOR != 0 || key.is_symbol() { return done }
         done += 1
         if e.attrs & ENUMERABLE == 0 { continue }
-        let v = from.slot(e.slot).get()
+        let v = from.slot_here(e.slot).get()
         if vm.shape_lookup(vm.shape_of(to), key)?.get() is Some(held) {
             if held.attrs & (WRITABLE | ACCESSOR) != WRITABLE { return done - 1 }
-            to.slot(held.slot).set(v)
+            to.slot_here(held.slot).set(v)
             barrier(mut vm, to.cell(), v)
         } else if writable && key != proto_key || takes_plainly(mut vm, to, key)? {
             vm.slot_add(to, key, v, PLAIN)?
