@@ -219,6 +219,7 @@ pub const FIRST: u8 = 3
 pub const LAST: u8 = 4
 
 const SEARCHED: u64 = 1024
+const PROBED: u64 = 256
 
 @inline
 fn bytes_from(head: u64, v: Value) -> u64 {
@@ -249,7 +250,11 @@ pub fn op_search() {
         }
         start = min(place.bits as u32 as u64, n)
     }
-    if how > ENDS && n -% start > SEARCHED { jump! { op_call_instead } }
+    var end = n
+    if how > ENDS && n -% start > SEARCHED {
+        if how == LAST || w > PROBED { jump! { op_call_instead } }
+        end = start +% PROBED
+    }
     let (text, wanted) = (bytes_from(head, v), bytes_from(other, p))
     let at = if w > n -% start {
         NOWHERE
@@ -259,8 +264,9 @@ pub fn op_search() {
     } else if how == LAST {
         last_near(text, n, wanted, w)
     } else {
-        first_near(text, n, wanted, w, start)
+        first_near(text, end, wanted, w, start)
     }
+    if at == NOWHERE && end != n { jump! { op_call_instead } }
     r.set(i.target(), if how >= FIRST {
         Value { bits: t | at }
     } else {
