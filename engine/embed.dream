@@ -23,7 +23,7 @@ use std.cpu.{likely, unlikely}
 use std.intrinsics.addr_of
 use halting.{limits_open, stop_open, stop_throw}
 use system.{ERRORS, put_out}
-use throw.range_error
+use throw.{error_spared, range_error}
 use value.{EMPTY, UNDEFINED, Value}
 use vm.{Vm, vm_home}
 
@@ -122,9 +122,7 @@ fn furnish(mut vm: Vm)
     fails Thrown
 {
     realm_open(mut vm)?
-    let _ = range_error(mut vm, "Out of memory")
-    vm.spare_error = vm.exception
-    if !vm.spare_error.is_object() { fail Thrown {} }
+    error_spared(mut vm)?
 }
 
 pub fn embed_free(mut vm: Vm) {

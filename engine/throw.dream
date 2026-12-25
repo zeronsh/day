@@ -87,6 +87,15 @@ pub fn range_error(mut vm: Vm, message: str, about: Value = EMPTY, also: Value =
     raise(mut vm, proto, message, [about, also])
 }
 
+pub fn error_spared(mut vm: Vm)
+    fails Thrown
+{
+    let _ = range_error(mut vm, "Out of memory")
+    vm.spare_error = vm.exception
+    if !vm.spare_error.is_object() { fail Thrown {} }
+    vm.exception = EMPTY
+}
+
 @cold
 pub fn syntax_error(
     mut vm: Vm,

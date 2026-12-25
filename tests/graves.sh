@@ -19,7 +19,7 @@ built() {
   rm -rf "$copy" "$work/$kind"; mkdir -p "$copy"; cp -R engine tools "$copy"
   perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub stress: u32 = 0/pub stress: u32 = $stress/" "$copy/engine/heap.dream"
   [ "$kind" != clock ] || { perl -0777 -pi -e '
-    s/pub fn clock_nanos\(\) -> u64 \{ sys\.nanos\(Steady\) \}/pub const DICE: u64 = 0x7000_0000
+    s/pub fn clock_nanos\(\) -> u64 \{ sys\.nanos\(Steady\) \}/pub const DICE: u64 = 0x80_0000_0000
 pub fn clock_nanos() -> u64 {
     let state = load<u64>(DICE) *% 6364136223846793005 +% 1442695040888963407
     let now = load<u64>(DICE + 8) +% (state >> 20) % (1 << ((state >> 40) % 22) as u32) +% 1

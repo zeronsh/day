@@ -13,6 +13,7 @@ use platform.write_out
 use system.{leave, put_out}
 use timers.{TIMERS, events_run}
 use realm.realm_open
+use throw.error_spared
 use value.{UNDEFINED, Value}
 use watch.watch
 use vm.{Vm, vm_new}
@@ -70,6 +71,7 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     if trial.megabytes > 0 { limit_set(mut vm, trial.megabytes << 20) }
     if trial.epoch != 0 { vm.proto_epoch = trial.epoch }
     realm_open(mut vm, TIMERS)?
+    error_spared(mut vm)?
     let Some(global) = vm.global.get() else { return }
     members(mut vm, global, [
         method("gc", 0, gc),
