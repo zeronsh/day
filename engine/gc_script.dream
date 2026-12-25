@@ -1,4 +1,5 @@
 use builtin_console.print
+use cache.EPOCH_RENEWED
 use calls.call
 use compile.compile_code
 use function.closure_new
@@ -34,6 +35,14 @@ fn rest(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.int(turns)
 }
 
+fn worn(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    vm.proto_epoch = EPOCH_RENEWED
+    collect(mut vm)
+    UNDEFINED
+}
+
 fn held(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
@@ -65,7 +74,8 @@ fn start(mut vm: Vm, path: str, source: [u8], trial: Trial)
     members(mut vm, global, [
         method("gc", 0, gc),
         method("rest", 0, rest),
-        method("held", 0, held)
+        method("held", 0, held),
+        method("worn", 0, worn)
     ])?
     vm.modules.host = Some(FILES)
     let code = if is_image(source) {
@@ -119,5 +129,44 @@ fn main(args: [str])
     if args.at(7) is Some(_) {
         let stats = vm.heap.stats
         Out.println("minor {stats.minor} major {stats.major} longest {stats.longest / 1000} us, all {stats.nanos / 1000} us")
+    }
+}
+
+const PATCHES: [str; 23] = [
+    "var missed = 0, turns = 0;",
+    "(async function () \{",
+    "const low = \{\}, up = \{ x: 1 \}, cursors = Object.getPrototypeOf(new Set().values());",
+    "Object.setPrototypeOf(low, up);",
+    "const uses = [",
+    "[Object.prototype, 'then', async () => \{ for await (const x of (async function* () \{ yield 1; \})()); \}],",
+    "[RegExp.prototype, 'flags', () => 'ab'.replace(/a/g, 'b')],",
+    "[RegExp.prototype, 'hasIndices', () => 'ab'.replaceAll(/a/g, 'b')],",
+    "[cursors, 'return', () => new Set([1, 5]).isSupersetOf(new Set([2, 1]))]",
+    "];",
+    "for (const [o, key, use] of uses) for (let ahead = 0; ahead < 24; ahead++) \{",
+    "const was = Object.getOwnPropertyDescriptor(o, key);",
+    "let seen = 0;",
+    "worn();",
+    "await use();",
+    "worn();",
+    "for (let i = 0; i < ahead; i++) \{ up.x = i; void low.x; \}",
+    "Object.defineProperty(o, key, \{ configurable: true, get() \{ seen++; return was && was.get.call(this); \} \});",
+    "await use();",
+    "if (was) Object.defineProperty(o, key, was); else delete o[key];",
+    "missed += seen === 0; turns++;",
+    "\}",
+    "\})();"
+]
+
+test "an epoch that starts over leaves no guard of before" {
+    var vm = vm_new() else { return }
+    var source: Vec<u8> = []
+    for line in PATCHES { source.extend(line.bytes()) }
+    let ran = try start(mut vm, "patches", source, Trial {})
+    expect ran is Ok(_)
+    let Some(global) = vm.global.get() else { return }
+    for (name, wanted) in [("missed", 0), ("turns", 96)] {
+        let key = try vm.key_of_bytes(name.bytes()) else { return }
+        expect (try vm.get(global.value(), key)) is Ok(v) && v == Value.int(wanted)
     }
 }
