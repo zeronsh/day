@@ -98,8 +98,7 @@ impl Set {
             if self.edges[n - 1] <= high { self.edges[n - 1] = high + 1 }
             return
         }
-        let one = [low, high + 1]
-        self = joined(self.edges, one, Either)
+        self.unite([low, high + 1])
     }
     @noinline
     pub fn of_pairs(edges: [u32]) -> Set
@@ -112,15 +111,22 @@ impl Set {
         for pair in edges.chunks(2) { if pair is [low, end] { set.add(low, end -| 1) } }
         set
     }
+    fn free(move self)
+        needs Alloc
+    {
+        self.edges.free()
+    }
+    @noinline
     pub fn unite(mut self, other: [u32])
         needs Alloc
         requires ascending(other)
     {
-        if self.edges.len == 0 {
-            self = Set.from(other)
-        } else if other.len > 0 {
-            self = joined(self.edges, other, Either)
-        }
+        if other.len == 0 { return }
+        let all = joined(self.edges, other, Either)
+        self.edges.reserve(all.edges.len)
+        self.edges.clear()
+        self.edges.extend(all.edges)
+        all.free()
     }
     pub fn both(self, other: Set) -> Set
         needs Alloc

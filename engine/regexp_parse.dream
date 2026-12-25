@@ -266,15 +266,17 @@ impl Class {
     fn combine(mut self, other: Class, operator: u32)
         needs Alloc
     {
-        let (united, both) = (operator == 0, operator == '&' as u32)
+        if operator == 0 {
+            for n in 0..other.strings.ends.len { self.strings.add_new(other.strings.of(n)) }
+            self.may_contain_strings |= other.may_contain_strings
+            return self.set.unite(other.set.view())
+        }
+        let both = operator == '&' as u32
         var kept = Strings {}
         kept.take(self.strings, other.strings, both)
-        if united { kept.take(other.strings, Strings {}, false) }
         self.strings = move kept
-        if united { self.may_contain_strings |= other.may_contain_strings }
         if both { self.may_contain_strings &= other.may_contain_strings }
-        let join = if united { Join.Either } else if both { Join.Both } else { Join.First }
-        self.set = joined(self.set.view(), other.set.view(), join)
+        self.set = joined(self.set.view(), other.set.view(), if both { Join.Both } else { Join.First })
     }
 }
 
@@ -2023,7 +2025,7 @@ impl Parser {
                 class.set.add(text[0], text[0])
             } else {
                 class.may_contain_strings = true
-                if !class.strings.contains(text) { class.strings.add(text) }
+                class.strings.add_new(text)
             }
             text.clear()
             if last { return }
