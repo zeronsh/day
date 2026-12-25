@@ -23,7 +23,7 @@ fn reach<T>(from: ptr<T>, i: usize, n: usize) -> ptr<T>
 fn nth<T>(at: u64, i: u64, n: usize) -> ptr<T>
     ensures ready(result, n) && inside(result, n)
 {
-    reach(int_to_ptr<T>(at as usize), i as usize, n)
+    reach(loose_cast<u8, T>(int_to_ptr<u8>(at as usize)), i as usize, n)
 }
 
 @inline
@@ -38,7 +38,7 @@ fn beside<T>(base: u64, offset: u64) -> ptr<T>
     ensures ready(result, 1) && inside(result, 1)
 {
     if watch_table().address() != 0 { return spot<T>(base +% offset, 1) }
-    ptr_cast<u8, T>(nth<u8>(base, offset, size_of<T>()))
+    reach(loose_cast<u8, T>(nth<u8>(base, offset, size_of<T>())), 0, 1)
 }
 
 @inline
@@ -64,8 +64,7 @@ pub fn store_nth<T: Copy>(at: u64, i: u64, value: T) { nth<T>(at, i, 1).store(va
 
 @inline
 pub fn nth_place<T>(at: u64, i: u64) -> u64 {
-    if watch_table().address() != 0 { return at +% i *% size_of<T>() as u64 }
-    nth<T>(at, i, 0).address() as u64
+    at +% i *% size_of<T>() as u64
 }
 
 @inline

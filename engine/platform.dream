@@ -190,7 +190,7 @@ pub fn stack_bounds() -> Bounds {
     }
     if on_linux() {
         let at = here()
-        if is_first_thread() {
+        if sys.is_first_thread() {
             let first = first_stack()
             if first.low < at && at < first.high { return first }
         }
@@ -227,10 +227,6 @@ fn first_stack() -> Bounds {
     var limit = [0u64; 2]
     sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
     Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
-}
-
-fn is_first_thread() -> bool {
-    sys.linux(39, 0, 0, 0, 0, 0, 0) == sys.linux(186, 0, 0, 0, 0, 0, 0)
 }
 
 pub const REGISTER_WORDS: usize = 160
