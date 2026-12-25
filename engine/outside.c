@@ -314,6 +314,10 @@ uint64_t own_calm(void) {
 	set_mode(CALM);
 	return was | SAVED;
 }
+uint64_t *own_arrived(uint64_t *was) {
+	if (was) *was = own_calm();
+	return own_words();
+}
 uint64_t own_called(host_callback callback, void *vm, const void *arguments, uint64_t *was) {
 	uint64_t made = callback(vm, arguments);
 	if (__builtin_expect((mode() & MODES) != CALM, 0)) *was = own_calm();
@@ -326,23 +330,21 @@ void own_end(void) { __asm__ volatile("int $0x29" : : "c"(7)); }
 void own_end(void) { abort(); }
 #endif
 
-__attribute__((visibility("default"))) const char *day_new_error(void) {
 #ifdef __x86_64__
-	if (!processor_fits()) return UNFIT;
-#endif
-	return "a VM could not be created";
+static bool fits(void) {
+	static _Atomic bool known;
+	if (atomic_load_explicit(&known, memory_order_relaxed)) return true;
+	bool found = processor_fits();
+	atomic_store_explicit(&known, found, memory_order_relaxed);
+	return found;
 }
-#ifdef __x86_64__
 void *own_new(void);
-__attribute__((visibility("default"))) void *day_new(void) {
-	static _Atomic bool fits;
-	if (!atomic_load_explicit(&fits, memory_order_relaxed)) {
-		if (!processor_fits()) return NULL;
-		atomic_store_explicit(&fits, true, memory_order_relaxed);
-	}
-	return own_new();
-}
+__attribute__((visibility("default"))) void *day_new(void) { return fits() ? own_new() : NULL; }
+#else
+static bool fits(void) { return true; }
+#define UNFIT NULL
 #endif
+__attribute__((visibility("default"))) const char *day_new_error(void) { return fits() ? "a VM could not be created" : UNFIT; }
 
 int own_quiet(void) { return 0; }
 int own_quietly(void) { return 0; }

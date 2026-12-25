@@ -48,8 +48,10 @@ pub struct Embed {
     pub depth: u32 = 0
     away: bool = false
     pub mode: u64 = 0
+    mine: u64 = 0
     own: Bounds = Bounds { low: 0, high: 0 }
     bounds: Bounds = Bounds { low: 0, high: 0 }
+    steady: Bounds = Bounds { low: 0, high: 0 }
     pub told: Told? = None
     pub console: usize = 0
     pub console_data: usize = 0
@@ -62,6 +64,8 @@ foreign "day_own" {
     fn own_words() -> u64
         needs ()
     fn own_calm() -> u64
+        needs ()
+    fn own_arrived(mode: u64) -> u64
         needs ()
     fn own_uncalm(mode: u64)
         needs ()
@@ -146,19 +150,24 @@ pub fn embed_free(mut vm: Vm) {
 }
 
 @noinline
-fn arrive(mut vm: Vm, calms: bool) -> usize {
-    let outer = if vm.embed.depth == 0 || vm.embed.away { turn_to(mut vm) } else { 0 }
-    if unlikely(vm.heap.cycle.running) { misuse("a finalizer called into the VM") }
-    vm.embed.depth +%= 1
-    if calms { calm(mut vm) }
-    outer
+fn arrive<const CALMS: bool>(mut vm: Vm) -> usize {
+    if vm.embed.depth == 0 || vm.embed.away { return turn_to<CALMS>(mut vm) }
+    come(mut vm)
+    if CALMS { calm(mut vm) }
+    0
 }
 
 @inline
-pub fn enter(mut vm: Vm) -> usize { arrive(mut vm, true) }
+fn come(mut vm: Vm) {
+    if unlikely(vm.heap.cycle.running) { misuse("a finalizer called into the VM") }
+    vm.embed.depth +%= 1
+}
 
 @inline
-pub fn visit(mut vm: Vm) -> usize { arrive(mut vm, false) }
+pub fn enter(mut vm: Vm) -> usize { arrive<true>(mut vm) }
+
+@inline
+pub fn visit(mut vm: Vm) -> usize { arrive<false>(mut vm) }
 
 @inline
 fn depart(mut vm: Vm, outer: usize) {
@@ -220,11 +229,38 @@ fn thread_bounds(mine: u64) -> Bounds {
     }
 }
 
+@inline
+fn is_steady(vm: Vm, mine: u64) -> bool {
+    let (steady, at) = (vm.embed.steady, here())
+    raw.load_nth<u64>(mine, RUNNING) == 0 &&
+        raw.load_nth<u64>(mine, THREAD_HIGH) as usize == steady.high &&
+        raw.load_nth<u64>(mine, THREAD_LOW) as usize == steady.low &&
+        at >= steady.low &&
+        at < steady.high &&
+        vm.stop.is_calm()
+}
+
+@inline
+fn turn_to<const CALMS: bool>(mut vm: Vm) -> usize {
+    let mine = own_arrived(if CALMS { addr_of(vm.embed.mode).address() as u64 } else { 0 })
+    vm.embed.mine = mine
+    if likely(is_steady(vm, mine)) {
+        raw.store_nth<u64>(mine, RUNNING, place_of(vm))
+        vm.heap.stack_base = vm.embed.steady.high as u64
+        vm.heap.pace.turned = true
+        come(mut vm)
+        return 0
+    }
+    let outer = turn_far(mut vm, mine)
+    come(mut vm)
+    outer
+}
+
 @noinline
-fn turn_to(mut vm: Vm) -> usize {
-    let mine = own_words()
+fn turn_far(mut vm: Vm, mine: u64) -> usize {
     let outer = raw.load_nth<u64>(mine, RUNNING) as usize
     if vm.embed.depth == 0 {
+        vm.embed.steady = Bounds { low: 0, high: 0 }
         vm.embed.bounds = if vm.embed.own.high != 0 {
             vm.embed.own
         } else {
@@ -237,7 +273,8 @@ fn turn_to(mut vm: Vm) -> usize {
     let me = place_of(vm) as usize
     if outer != 0 { away_set(vm, outer, true) }
     running_set(mut vm, mine, me, false)
-    let bounds = if vm.embed.bounds.high != 0 { vm.embed.bounds } else { thread_bounds(mine) }
+    let is_own = vm.embed.bounds.high != 0
+    let bounds = if is_own { vm.embed.bounds } else { thread_bounds(mine) }
     let at = here()
     if at < bounds.low || at >= bounds.high {
         misuse("this thread runs on a stack Day does not know; describe it with day_set_stack")
@@ -247,6 +284,7 @@ fn turn_to(mut vm: Vm) -> usize {
     vm.heap.pace.turned = true
     limits_open(mut vm, bounds)
     vm.stop.begin()
+    if !is_own { vm.embed.steady = bounds }
     outer
 }
 
@@ -262,7 +300,12 @@ fn turn_back(mut vm: Vm, outer: usize) {
         if vm.scratch.held != 0 { vm.scratch.leave() }
         if vm.regexps.room.is_open() { vm.regexps.room.leave(vm.scratch.sharing) }
     }
-    running_set(mut vm, own_words(), outer, vm.embed.depth > 0)
+    if likely(outer == 0 && vm.embed.depth == 0) {
+        let mine = vm.embed.mine
+        for i in RUNNING..OWN_HIGH + 1 { raw.store_nth<u64>(mine, i, 0) }
+        return
+    }
+    running_set(mut vm, vm.embed.mine, outer, vm.embed.depth > 0)
 }
 
 pub fn stack_set(mut vm: Vm, low: usize, high: usize) {
@@ -270,6 +313,7 @@ pub fn stack_set(mut vm: Vm, low: usize, high: usize) {
         return misuse("the stack was changed while the VM was running")
     }
     vm.embed.own = Bounds { low, high }
+    vm.embed.steady = Bounds { low: 0, high: 0 }
 }
 
 const NUMBERS_FROM: u64 = 0x0002_0000_0000_0000

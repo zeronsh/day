@@ -92,6 +92,8 @@ impl Stop {
         if self.is_armed() { own_arm(addr_of_mut(mut self)) }
     }
     @inline
+    pub fn is_calm(self) -> bool { self.limit == 0 && !self.is_armed() }
+    @inline
     fn is_armed(self) -> bool { seen(addr_of(self.armed)) != 0 }
     @cold
     @noinline
@@ -111,10 +113,13 @@ impl Stop {
     pub fn begin(mut self) {
         if self.limit != 0 { own_deadline(addr_of_mut(mut self), self.limit) }
     }
+    @inline
     pub fn leave(mut self) {
-        if self.limit != 0 { own_deadline(addr_of_mut(mut self), 0) }
+        if self.limit != 0 { self.rest() }
         if seen(addr_of(self.arming)) != 0 || self.is_armed() { self.end() }
     }
+    @noinline
+    fn rest(mut self) { own_deadline(addr_of_mut(mut self), 0) }
     @cold
     @noinline
     fn end(mut self) {
