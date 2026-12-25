@@ -72,6 +72,22 @@ def fields(w): return w & 31, w >> 5 & 31, w >> 10 & 31, w >> 16 & 31
 def may_write(w, register): return register in (fields(w)[:3] + fields(w)[3:] if reaches_memory(w) else (w & 31,))
 
 
+def fills_with_zeros(w):
+    if w & 0x3FC00000 in (0x39400000, 0x38400000): return w >> 30 != 3
+    if w >> 31: return False
+    if w & 0x1C000000 == 0x10000000: return w & 0x1F000000 != 0x10000000
+    return w & 0x0E000000 == 0x0A000000 and w & 0x1FE00000 != 0x1A400000
+
+
+def without_extension(w):
+    if w & 0x3B20EC00 == 0x38204800: return w | 0x2000, w >> 16 & 31
+    if w & 0xBFE0FC00 == 0x8B204000 and 31 not in (w & 31, w >> 5 & 31): return w & 0xDF00FFFF & ~0x200000 & ~0xFC00 | w & 0x1F0000, w >> 16 & 31
+    return None
+
+
+def leaves(w): return is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 or w >> 24 == 0xD4
+
+
 class Item:
     __slots__ = "word", "aim", "ties", "old", "seat"
 
@@ -190,6 +206,22 @@ class Function:
         self.items = [item for i, item in enumerate(items) if i not in gone]
         return len(gone)
 
+    def extended(self):
+        used, items, gone = self.used(), self.items, 0
+        for i, item in enumerate(items):
+            found = None if item.ties else without_extension(item.word)
+            if not found or found[1] == 31: continue
+            word, register = found
+            j = i
+            while j > 0 and items[j].old not in used and not is_last(items[j - 1].word) and not leaves(items[j - 1].word):
+                j -= 1
+                if may_write(items[j].word, register): break
+            else: continue
+            if items[j].word & 31 != register or items[j].ties or not fills_with_zeros(items[j].word): continue
+            item.word = word
+            gone += 1
+        return gone
+
     def cold(self):
         index = {item.old: i for i, item in enumerate(self.items)}
         state = [False] * len(self.items)
@@ -303,12 +335,13 @@ def layout(function, at, align):
 def squeeze(words, size, names, ties):
     starts = sorted(a for a in names if a < size)
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, carried = [], collections.Counter(), 0
+    functions, odd, carried, extended = [], collections.Counter(), 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
             f.sweep()
             carried += f.carry()
+            extended += f.extended()
             f.merge()
             functions.append(f)
         except Odd as why:
@@ -393,7 +426,7 @@ def squeeze(words, size, names, ties):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried}
+    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended}
 
 
 def rewrite_elf(data):
