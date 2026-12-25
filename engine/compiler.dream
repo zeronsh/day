@@ -13,7 +13,7 @@ use compile_lazy
 use resolve.World
 use compile_pattern
 use compile_stmt
-use raw.{here, place}
+use raw.{here, place, taken_out}
 use compile_module.Scan
 use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
 use peephole.{Arrivals, HOLDS_FLOATS, TRAITS, fuse_pairs, peephole}
@@ -163,6 +163,9 @@ pub struct Gen {
     pub last_bound: u32 = NONE
 }
 
+const NO_GEN: [Gen; 1] = [Gen {}]
+const NO_UNIT: [Unit; 1] = [Unit {}]
+
 impl Gen {
     @noinline
     fn roomy(span: usize) -> Gen
@@ -207,7 +210,8 @@ pub fn generate(
     needs Alloc
     fails Refusal
 {
-    var c = Compiler { r: move r, given: move given }
+    var c = Compiler.new(move r)
+    c.given = move given
     c.r.walked = true
     c.program(root, name)
     if c.refused is Some(refusal) { fail refusal }
@@ -237,6 +241,11 @@ pub fn is_index(text: [u8]) -> bool {
 }
 
 impl Compiler {
+    @noinline
+    pub fn new(move r: Resolver) -> Compiler {
+        Compiler { r: move r, unit: taken_out(place(NO_UNIT)), g: taken_out(place(NO_GEN)) }
+    }
+
     @noinline
     fn program(mut self, root: FnId, name: Name)
         needs Alloc
@@ -877,7 +886,7 @@ impl Compiler {
         needs Alloc
     {
         if self.depth > 0 {
-            while self.gens.len <= self.depth { self.gens.push(Gen {}) }
+            while self.gens.len <= self.depth { self.gens.push(taken_out(place(NO_GEN))) }
             swap(mut self.g, mut self.gens[self.depth])
         }
         self.depth += 1

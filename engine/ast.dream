@@ -1,4 +1,4 @@
-use raw.place
+use raw.{place, taken_out}
 use names.{Name, Names, Text}
 
 @derive(Eq, Debug)
@@ -337,13 +337,19 @@ pub fn all_before(at: usize, places: [u64]) -> bool {
     true
 }
 
-pub fn begun<T>(wanted: usize, move first: T) -> Vec<T>
+@noinline
+pub fn begun<T>(wanted: usize, first: u64) -> Vec<T>
     needs Alloc
 {
     var out: Vec<T> = roomy(wanted)
-    out.push(move first)
+    out.push(taken_out(first))
     out
 }
+
+const NO_FUNC: [Func; 1] = [Func {}]
+const NO_CLASS: [Class; 1] = [Class {}]
+const NO_SCOPE: [Scope; 1] = [Scope {}]
+const NO_DECL: [Decl; 1] = [Decl {}]
 
 const FEW_WORDS: usize = 504
 
@@ -354,10 +360,10 @@ impl Tree {
         needs Alloc
     {
         let names = Names.new(text, span)
-        let funcs = begun(8, Func {})
-        let classes = begun(0, Class {})
-        let scopes = begun(24, Scope {})
-        let decls = begun(24, Decl {})
+        let funcs = begun(8, place(NO_FUNC))
+        let classes = begun(0, place(NO_CLASS))
+        let scopes = begun(24, place(NO_SCOPE))
+        let decls = begun(24, place(NO_DECL))
         var nodes: Vec<Node> = Vec.with_capacity(span / 16 * 5 + 8)
         nodes.push(Node { pos: 0, what: Nothing })
         var words: Vec<u32> = roomy(min(span / 32 * 5, FEW_WORDS))

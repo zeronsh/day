@@ -6,7 +6,7 @@ use ast.{
 }
 use fold
 use compile_eval.BIND_KINDS
-use raw.{here, place}
+use raw.{here, place, taken_out}
 use nested.{KNOWN_WORD, KNOWN_WRITTEN, known_at}
 use lexer.word_end
 use names.{
@@ -329,6 +329,13 @@ pub struct Resolver {
     pub known: [u32] = []
 }
 
+const NO_BINDING: [Binding; 1] = [Binding {}]
+const NO_BOUND: [Bound; 1] = [Bound { name: Name {} }]
+const NO_ENV: [Env; 1] = [Env {}]
+const NO_FN: [Fn; 1] = [Fn {}]
+const NO_REGION: [Region; 1] = [Region {}]
+const NO_LOOP: [Loop; 1] = [Loop {}]
+
 impl Tree {
     pub fn disposes(self, body: List) -> bool {
         if !self.using { return false }
@@ -354,15 +361,15 @@ impl Resolver {
             mostly_called: tree.names.source.len >= MOSTLY_CALLED
             tree: move tree
             refs: [Ref {}; slots]
-            bindings: begun(bound, Binding {})
-            bound: begun(bound, Bound { name: Name {} })
+            bindings: begun(bound, place(NO_BINDING))
+            bound: begun(bound, place(NO_BOUND))
             veils: [Veil { from: 0, to: 0, below: 0 }]
-            envs: begun((scopes + funcs) / 8 * 9, Env {})
-            fns: begun(funcs / 8 * 9, Fn {})
+            envs: begun((scopes + funcs) / 8 * 9, place(NO_ENV))
+            fns: begun(funcs / 8 * 9, place(NO_FN))
             classes: [ClassInfo {}; classes]
             privates: [Private { name: Name {}, kind: Init, fixed: false }]
-            regions: begun(nodes / 4, Region {})
-            loops: begun(scopes / 4, Loop {})
+            regions: begun(nodes / 4, place(NO_REGION))
+            loops: begun(scopes / 4, place(NO_LOOP))
             dynamics: [Dynamic { binding: BindingId {}, scopes: Run {} }]
             fn_of: [FnId {}; funcs]
             env_of: [EnvId {}; scopes]
@@ -556,17 +563,16 @@ impl Resolver {
     {
         self.tick += 1
         let f = self.fn_at(self.now)
-        let env = Env {
-            parent: self.env
-            fn_id: self.now
-            scope
-            kind
-            first: self.bindings.len as u32
-            enter_tick: self.tick
-            stmt_tick: self.tick
-            on_loop: f.on_loop
-            region: f.region
-        }
+        var env: Env = taken_out(place(NO_ENV))
+        env.parent = self.env
+        env.fn_id = self.now
+        env.scope = scope
+        env.kind = kind
+        env.first = self.bindings.len as u32
+        env.enter_tick = self.tick
+        env.stmt_tick = self.tick
+        env.on_loop = f.on_loop
+        env.region = f.region
         self.envs.push(move env)
         let e = EnvId { at: self.envs.len as u32 - 1 }
         self.env = e
@@ -740,16 +746,15 @@ impl Resolver {
     {
         let outer = self.fn_at(self.now)
         let f = FnId { at: self.fns.len as u32 }
-        let made = Fn {
-            func
-            parent: self.now
-            host: self.host_from(self.tree.func(func).kind, self.now, f)
-            create_tick: self.tick
-            create_loop: outer.on_loop
-            create_region: outer.region
-            create_header: self.header_env
-            apart: !self.defers
-        }
+        var made: Fn = taken_out(place(NO_FN))
+        made.func = func
+        made.parent = self.now
+        made.host = self.host_from(self.tree.func(func).kind, self.now, f)
+        made.create_tick = self.tick
+        made.create_loop = outer.on_loop
+        made.create_region = outer.region
+        made.create_header = self.header_env
+        made.apart = !self.defers
         self.fns.push(move made)
         self.fn_of[func.at as usize] = f
         f
