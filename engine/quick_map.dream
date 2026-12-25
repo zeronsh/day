@@ -5,6 +5,7 @@ use collection.{
 }
 use frame.Regs
 use gc.barrier_stored
+use interp.as_double
 use layout.{
     BIGINT, Cell, Collection, GC_BLACK, Gc, MAP, NativeFunction, OBJECT, STRING, STR_HASHED,
     STR_LATIN1, STR_ROPE, STR_SLICE, Text, WEAK_MAP, WEAK_SET
@@ -79,7 +80,9 @@ macro word_of(key: Tokens) -> Code {
                 $key.bits
             }
         } else if $key.bits & $t != 0 && $key.bits < $t {
-            NATIVE
+            let x = as_double($key, $t)
+            let whole = x as i32 as f64
+            if whole < x || whole > x { $key.bits } else { NATIVE }
         } else {
             $key.bits
         }
