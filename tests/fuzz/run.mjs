@@ -28,8 +28,8 @@ shrunk and written to build/fuzz/. When one of them sides with day instead, the 
       --max N          distinct failures to shrink per worker (default 6)
       --corpus         only the corpus
       --no-corpus      only generated programs
-      --coverage       run build/coverage/day (tools/coverage.py build) and report the opcodes and
-                       handler lines that no program reached
+      --coverage       run build/coverage/day (tools/coverage.py build) and report the code that no
+                       program reached since it was built
       --references     no day: report programs where neither quickjs-ng nor jsc backs node
       --disputed       print the disputed programs
       --emit           print the program for -p and -s and exit`;
@@ -71,7 +71,6 @@ if (opts.emit) {
   process.exit();
 }
 
-if (opts.coverage) process.env.DAY_COVERAGE = join(BUILD, "coverage/seen");
 const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-debug")]).map((p) => ({ command: [resolve(p)] }));
 const targets = opts.references ? [REFERENCES.ng] : days;
 for (const t of targets) if (!existsSync(t.command[0])) {
@@ -165,7 +164,6 @@ function worker(index) {
 if (opts.worker) worker(+opts.worker);
 else {
   mkdirSync(OUT, { recursive: true });
-  if (opts.coverage) rmSync(process.env.DAY_COVERAGE, { force: true });
   const seed = opts.seed ?? String(Math.floor(Math.random() * 1e12));
   const total = {}, buckets = {};
   const started = Date.now();
