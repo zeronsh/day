@@ -25,6 +25,7 @@ const CHUNK: u64 = 4096
 struct Part {
     from: u64
     bytes: u64
+    exact: bool
 }
 
 pub fn roots_mark(mut vm: Vm, first: bool) {
@@ -46,25 +47,22 @@ pub fn roots_mark(mut vm: Vm, first: bool) {
 }
 
 pub fn fields_mark(mut vm: Vm) {
-    let exact = [
-        Part { from: place_of(vm.atoms.chars), bytes: CHARS * 8 },
-        Part { from: place_of(vm.names), bytes: bytes_of<Known>() },
-        Part { from: place_of(vm.protos), bytes: bytes_of<Protos>() },
-        Part { from: place_of(vm.ctors), bytes: bytes_of<Protos>() }
-    ]
-    for part in exact { vm.heap.mark_words(part.from, part.bytes / 8) }
     let (shared, own) = vm.stop.shared()
-    let heap = Part { from: place_of(vm.heap), bytes: bytes_of<Heap>() }
-    let apart = Part { from: shared, bytes: own -| shared }
+    let parts = [
+        Part { from: place_of(vm.heap), bytes: bytes_of<Heap>(), exact: false },
+        Part { from: place_of(vm.atoms.chars), bytes: CHARS * 8, exact: true },
+        Part { from: place_of(vm.names), bytes: bytes_of<Known>(), exact: true },
+        Part { from: place_of(vm.protos), bytes: bytes_of<Protos>(), exact: true },
+        Part { from: place_of(vm.ctors), bytes: bytes_of<Protos>(), exact: true },
+        Part { from: shared, bytes: own -| shared, exact: false },
+        Part { from: place_of(vm) + bytes_of<Vm>(), bytes: 0, exact: false }
+    ]
     var from = place_of(vm)
-    let end = from + bytes_of<Vm>()
-    while from < end {
-        var next = Part { from: end, bytes: 0 }
-        for part in [exact[0], exact[1], exact[2], exact[3], heap, apart] {
-            if part.from >= from && part.from < next.from { next = part }
-        }
-        span_mark(mut vm.heap, from, next.from)
-        from = max(next.from + next.bytes, from + 1)
+    for part in parts {
+        if part.from < from { panic("the heap is damaged") }
+        span_mark(mut vm.heap, from, part.from)
+        if part.exact { vm.heap.mark_words(part.from, part.bytes / 8) }
+        from = part.from + part.bytes
     }
     if vm.atoms.counted {
         let counted = vm.atoms.small.at as u64

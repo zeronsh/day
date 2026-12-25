@@ -117,36 +117,32 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == WORDS { return trace_words(mut h, cell, plan.words) }
     if plan.how == TICKETS {
         collapse(Gc.at(cell))
-        h.mark(word_at(cell + 8))
-        return h.mark(word_at(cell + 16))
+        return h.mark_words(cell + 8, 2)
     }
     if plan.how == HIDDEN {
         let what = head >> 56
         if what / EXACT as u64 == 1 { return h.mark_words(cell + 8, what % EXACT as u64) }
         if what == Kind.ObjectTemplate as u64 {
             let template: Gc<Template> = Gc.at(cell)
-            let shapes = [template.head % 0x1_0000_0000, template.shape as u64]
-            for shape in shapes { if shape != 0 { h.mark(h.base + shape * GRANULE) } }
+            mark_shape(mut h, template.head % 0x1_0000_0000)
+            mark_shape(mut h, template.shape as u64)
             return h.mark_words(cell + 24, template.n as u64)
         }
         if what == HOLDS_TREE as u64 { put_word(cell + PATTERN_TREE_AT, 0) }
-        return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell))
+        return trace_rest(mut h, cell, 8)
     }
-    if plan.how == RAW { return trace_raw(mut h, cell + 8, cell + h.cell_bytes(cell)) }
+    if plan.how == RAW { return trace_rest(mut h, cell, 8) }
     if plan.how == TEXTS {
-        if flags & (STR_ROPE | STR_SLICE) != 0 { h.mark(word_at(cell + 16)) }
-        if flags & STR_ROPE != 0 { h.mark(word_at(cell + 24)) }
-        return
+        let words = if flags & STR_ROPE != 0 { 2 } else { (flags & STR_SLICE != 0) as u64 }
+        return h.mark_words(cell + 16, words)
     }
     if plan.how == SHAPES { return trace_shape(mut h, Gc.at(cell)) }
     if plan.how == KEYS { return trace_keys(mut h, cell) }
     if plan.how == CODES {
         if h.cycle.full && !h.codes.push(cell) { h.cycle.codes_lost = true }
         let code: Gc<Code> = Gc.at(cell)
-        let shape = half_at(cell + CLOSURE_AT) as u64
-        if shape != 0 { h.mark(h.base + shape * GRANULE) }
-        h.mark(code.name.bits)
-        h.mark(code.source.bits)
+        mark_shape(mut h, half_at(cell + CLOSURE_AT) as u64)
+        h.mark_words(cell + 40, 2)
         h.mark_storage(code.k.at -% 16)
         return h.mark_words(code.k.at, code.n_k as u64 + code.n_inner as u64)
     }
@@ -156,14 +152,11 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     if plan.how == NATIVES {
         let more = half_at(cell + NATIVE_MORE_AT)
         if more == 0 { return }
-        h.mark(word_at(cell + 48))
-        h.mark(word_at(cell + 56))
-        if more == 1 { return }
-        return trace_raw(mut h, cell + 64, cell + h.cell_bytes(cell))
+        return trace_rest(mut h, cell, 48)
     }
     if plan.how == SLOTTED { return h.mark_words(cell + 16, head / 0x100_0000_0000_0000) }
     if plan.how == FUNCTIONS { return h.mark_words(cell + 16, h.cell_bytes(cell) / 8 - 2) }
-    if plan.how == LOOSE { return trace_raw(mut h, cell + 16, cell + h.cell_bytes(cell)) }
+    if plan.how == LOOSE { return trace_rest(mut h, cell, 16) }
     if plan.how == GENERATORS {
         let regs = Gc<Generator>.at(cell).n_regs as u64
         let from = cell + GENERATOR_BYTES
@@ -203,10 +196,19 @@ fn trace_watched(mut h: Heap, known: Row<u64>, from: u64, count: u64) {
     }
 }
 
+@noinline
 fn trace_raw(mut h: Heap, from: u64, to: u64) {
     if to - from > LONG * 8 && mark_later(mut h, from, to, TAG_RAW) { return }
     mark_range(mut h, from, to)
 }
+
+@noinline
+fn trace_rest(mut h: Heap, cell: u64, from: u64) {
+    trace_raw(mut h, cell + from, cell + h.cell_bytes(cell))
+}
+
+@noinline
+fn mark_shape(mut h: Heap, id: u64) { if id != 0 { h.mark(h.base + id * GRANULE) } }
 
 fn trace_object(mut h: Heap, cell: u64, head: u64) {
     let shape = head % 0x1_0000_0000
@@ -230,13 +232,13 @@ fn trace_sparse(mut h: Heap, table: u64) {
     let off = h.offset(table)
     if off >= h.limit_bytes() { return }
     if h.mark_only(off) { return h.push(table) }
-    trace_raw(mut h, table + 32, table + h.cell_bytes(table))
+    trace_rest(mut h, table, 32)
 }
 
 fn trace_shape(mut h: Heap, shape: Gc<Shape>) {
     h.mark(shape.proto.bits)
     h.mark(shape.table.bits)
-    if shape.parent != 0 { h.mark(h.base + shape.parent as u64 * GRANULE) }
+    mark_shape(mut h, shape.parent as u64)
     h.mark(shape.key)
     if shape.sflags & SHAPE_MANY_CHILDREN != 0 { h.mark(shape.child) }
 }
@@ -256,10 +258,6 @@ fn trace_registry(mut h: Heap, registry: Gc<Registry>, weak: bool) {
     let table = registry.table.get() else { return }
     for i in 1..table.used as u64 {
         let at = table.bits + FINAL_CELLS_AT + i * FINAL_CELL_BYTES
-        h.mark(word_at(at + 8))
-        if !weak {
-            h.mark(word_at(at))
-            h.mark(word_at(at + 16))
-        }
+        if weak { h.mark(word_at(at + 8)) } else { h.mark_words(at, 3) }
     }
 }

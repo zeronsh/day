@@ -76,7 +76,6 @@ pub struct Cycle {
     pub begun: i64 = 0
     pub paced: i64 = 0
     pub at: usize = 0
-    pub end: usize = 0
     pub keep: usize = 0
     pub atoms_young: usize = 0
     pub finals_end: usize = 0
@@ -286,7 +285,7 @@ fn wipe_plan(mut vm: Vm) {
 
 fn cycle_begin(mut vm: Vm, full: bool) {
     let full = full || vm.heap.forgetful
-    let young = vm.heap.young
+    let (young, last) = (vm.heap.young, vm.heap.cycle)
     vm.heap.wanted = false
     vm.heap.forgetful = false
     vm.heap.cycle = Cycle {
@@ -294,13 +293,13 @@ fn cycle_begin(mut vm: Vm, full: bool) {
         full,
         brief: (if full { vm.heap.live + young } else { young }) / 1024 * vm.heap.pace.density <
             ONE_STEP_WORK,
-        running: vm.heap.cycle.running,
-        work: vm.heap.cycle.work,
-        deadline: vm.heap.cycle.deadline,
-        budget: vm.heap.cycle.budget,
+        running: last.running,
+        work: last.work,
+        deadline: last.deadline,
+        budget: last.budget,
         begun: young,
-        paced: vm.heap.cycle.paced,
-        finals_old: vm.heap.cycle.finals_old
+        paced: last.paced,
+        finals_old: last.finals_old
     }
     vm.heap.stack.cut(0)
     vm.heap.weak.cut(0)
@@ -369,11 +368,10 @@ fn roots_scan(mut vm: Vm) {
     mark_range(mut vm.heap, vm.stack, vm.top)
     vm.heap.passing.asking = false
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
-    for i in old..vm.heap.kept.len { if i < vm.heap.kept.len { vm.heap.mark(vm.heap.kept.get(i)) } }
+    let (kept, ready) = (vm.heap.kept.row.at as u64, vm.heap.ready.row.at as u64)
+    vm.heap.mark_words(kept + old as u64 * 8, (vm.heap.kept.len -| old) as u64)
     vm.heap.kept_old = vm.heap.kept.len
-    for i in 0..vm.heap.ready.len {
-        if i < vm.heap.ready.len { vm.heap.mark(vm.heap.ready.get(i)) }
-    }
+    vm.heap.mark_words(ready, vm.heap.ready.len as u64)
     roots_mark(mut vm, first)
 }
 
@@ -392,14 +390,12 @@ fn cycle_finish(mut vm: Vm) {
     vm.heap.cycle.step = if full { PURGE_WEAK } else { PURGE_ATOMS }
     vm.heap.cycle.atoms_young = vm.atoms.young.len
     vm.heap.cycle.at = 0
-    vm.heap.cycle.end = vm.heap.weak.len
     vm.heap.cycle.finals_end = vm.heap.finals.len
     vm.heap.cycle.free_before = vm.heap.free_blocks()
     vm.heap.cycle.sweep_at = 1
     vm.heap.swept = Swept {}
     vm.heap.runs_close()
-    vm.heap.avail = [0; CLASSES]
-    vm.heap.tails = [0; CLASSES]
+    for class in 0..CLASSES { vm.heap.avail[class] = 0 }
     vm.heap.spans.cut(0)
     let young = vm.heap.young
     let was_busy = vm.heap.busy()
@@ -620,11 +616,7 @@ fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     let whole = class_units(class)
     if vm.heap.bump_run(class, whole, 0) is Some(cell) { return cell.bits }
     let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
-    if vm.heap.avail[class] != 0 {
-        if calm && vm.heap.refill(class) && vm.heap.bump_run(class, whole, 0) is Some(cell) {
-            return cell.bits
-        }
-    } else if calm {
+    if vm.heap.avail[class] == 0 && calm {
         let at = vm.heap.carve(class, units as u64)
         if at != 0 { return at }
     }
@@ -662,12 +654,10 @@ fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
 {
     if size > 0x100_0000_0000 { fail ran_out(mut vm) }
     if !poll(mut vm, size as i64) || !admits(mut vm, size as i64) { fail ran_out(mut vm) }
-    let at = vm.heap.take_large(size, zeroed)
-    if at != 0 { return at }
-    if vm.heap.disabled == 0 {
-        collect(mut vm)
-        let again = vm.heap.take_large(size, zeroed)
-        if again != 0 { return again }
+    for tried in 0..2 {
+        let at = vm.heap.take_large(size, zeroed)
+        if at != 0 { return at }
+        if tried == 0 { collect(mut vm) }
     }
     vm.heap.starved = true
     fail ran_out(mut vm)

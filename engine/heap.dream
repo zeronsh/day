@@ -529,17 +529,19 @@ impl Heap {
         if b == 0 { return false }
         if !self.block(b).clean { memory_clear(self.block_at(b) as usize, BLOCK as usize) }
         self.shared[place] = b
-        var block = self.block(b)
-        block.state = MIXED
-        block.class = 0
-        block.clean = false
-        block.fresh = FRESH_ALL
-        block.units = 0
-        block.sweep = MIXED_HEAD as u16
-        block.link = MIXED_HEAD as u32
-        block.next = 0
-        block.bytes = 0
-        block.dirty = MIXED_HEAD
+        let opened = Block {
+            state: MIXED,
+            class: 0,
+            clean: false,
+            fresh: FRESH_ALL,
+            units: 0,
+            sweep: MIXED_HEAD as u16,
+            next: 0,
+            link: MIXED_HEAD as u32,
+            bytes: 0,
+            dirty: MIXED_HEAD
+        }
+        self.tables.blocks.write(b as usize, opened)
         self.mixed = b
         true
     }
@@ -733,41 +735,74 @@ impl Heap {
     {
         let b = self.take_blocks(1)
         if b == 0 { return false }
-        let clean = self.block(b).clean
-        self.block(b).state = SMALL
-        self.block(b).class = class as u8
-        self.block(b).units = class_units(class) as u16
-        self.block(b).sweep = 0
-        self.block(b).bytes = STALE as u64
-        self.block(b).link = 0
-        self.block(b).fresh = if clean { 0 } else { FRESH_ALL }
-        self.block(b).clean = false
-        self.block(b).dirty = 0
-        if self.avail[class] == 0 { self.tails[class] = b }
-        self.block(b).next = self.avail[class]
+        let next = self.avail[class]
+        if next == 0 { self.tails[class] = b }
+        let fresh = if self.block(b).clean { 0 } else { FRESH_ALL }
+        let opened = Block {
+            state: SMALL,
+            class: class as u8,
+            clean: false,
+            fresh,
+            units: class_units(class) as u16,
+            sweep: 0,
+            next,
+            link: 0,
+            bytes: STALE as u64,
+            dirty: 0
+        }
+        self.tables.blocks.write(b as usize, opened)
         self.avail[class] = b
         true
     }
     pub fn take_blocks(mut self, n: u32) -> u32 {
         for i in 0..self.spans.len {
+            if i >= self.spans.len { break }
             let span = self.spans.get(i)
             if span.count < n { continue }
-            if span.count == n {
-                self.spans.remove(i)
-            } else {
-                self.spans.put(i, Span { start: span.start + n, count: span.count - n })
-                self.block(span.start + n).link = span.count - n
-            }
+            self.span_cut(i, n)
             return span.start
         }
         let start = self.count
+        if self.widen(n) { start } else { 0 }
+    }
+    @noinline
+    fn span_cut(mut self, i: usize, n: u32) {
+        if i >= self.spans.len { return }
+        let span = self.spans.get(i)
+        let count = span.count -| n
+        if count == 0 { return self.spans.remove(i) }
+        self.spans.put(i, Span { start: span.start + n, count })
+        self.block(span.start + n).link = count
+    }
+    @noinline
+    fn widen(mut self, n: u32) -> bool {
         self.make_way(n)
+        let start = self.count
         if n >= self.most - start || !self.commit(start + n) || !self.tables_reach(start + n) {
-            return 0
+            return false
         }
         self.count = start + n
         for b in start..start + n { self.block(b).clean = true }
-        start
+        true
+    }
+    @noinline
+    fn cover(mut self, start: u32, from: u32, to: u32, size: usize, zeroed: bool) {
+        for i in from..to {
+            let b = start + i
+            if zeroed && !self.block(b).clean {
+                memory_clear(
+                    self.block_at(b) as usize,
+                    min(BLOCK as usize, size -| i as usize * BLOCK as usize)
+                )
+            }
+            self.block(b).state = TAIL
+            self.block(b).class = 0
+            self.block(b).clean = false
+            self.block(b).link = start
+            self.block(b).dirty = 0
+        }
+        self.block(start).link = to
+        self.block(start).bytes = size as u64
     }
     fn make_way(mut self, n: u32) {
         if n < WAY_LEAST { return }
@@ -826,23 +861,9 @@ impl Heap {
         let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
         let start = self.take_blocks(n)
         if start == 0 { return 0 }
-        for b in start..start + n {
-            if zeroed && !self.block(b).clean {
-                memory_clear(
-                    self.block_at(b) as usize,
-                    min(BLOCK as usize, size - (b - start) as usize * BLOCK as usize)
-                )
-            }
-            self.block(b).state = TAIL
-            self.block(b).class = 0
-            self.block(b).clean = false
-            self.block(b).link = start
-            self.block(b).dirty = 0
-        }
+        self.cover(start, 0, n, size, zeroed)
         self.block(start).state = LARGE
         self.block(start).units = 0
-        self.block(start).link = n
-        self.block(start).bytes = size as u64
         self.block(start).sweep = 0
         self.young += size as i64
         self.block_at(start)
@@ -866,21 +887,7 @@ impl Heap {
         if zeroed {
             memory_clear(at as usize + old, min(size, held as usize * BLOCK as usize) - old)
         }
-        for b in start + held..start + max(n, held) {
-            if zeroed && !self.block(b).clean {
-                memory_clear(
-                    self.block_at(b) as usize,
-                    min(BLOCK as usize, size - (b - start) as usize * BLOCK as usize)
-                )
-            }
-            self.block(b).state = TAIL
-            self.block(b).class = 0
-            self.block(b).clean = false
-            self.block(b).link = start
-            self.block(b).dirty = 0
-        }
-        self.block(start).link = max(n, held)
-        self.block(start).bytes = size as u64
+        self.cover(start, held, max(n, held), size, zeroed)
         self.young += (size - old) as i64
         true
     }
@@ -897,26 +904,14 @@ impl Heap {
         self.give_span(start + n, held - n)
     }
     fn take_blocks_at(mut self, at: u32, n: u32) -> bool {
-        if at == self.count {
-            self.make_way(n)
-            if n >= self.most - at || !self.commit(at + n) || !self.tables_reach(at + n) {
-                return false
-            }
-            self.count = at + n
-            for b in at..at + n { self.block(b).clean = true }
-            return true
-        }
+        if at == self.count { return self.widen(n) }
         if at > self.count || self.block(at).state != FREE_BLOCK { return false }
         for i in 0..self.spans.len {
+            if i >= self.spans.len { break }
             let span = self.spans.get(i)
             if span.start != at { continue }
             if span.count < n { return false }
-            if span.count == n {
-                self.spans.remove(i)
-            } else {
-                self.spans.put(i, Span { start: at + n, count: span.count - n })
-                self.block(at + n).link = span.count - n
-            }
+            self.span_cut(i, n)
             return true
         }
         false
