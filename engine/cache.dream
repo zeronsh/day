@@ -4,13 +4,14 @@ use bytecode.{Op, SHAPES}
 use frame.Pc
 use heap.{Heap, MIXED, SMALL}
 use keys.NO_LISTS
-use layout.{CODE, Code, Gc, HOST}
+use gc.{alloc, alloc_leaf}
+use layout.{BYTES, CODE, Code, Gc, HOST}
 use property.MEGAS
 use instance.INSTANCES
-use sizes.{GRANULE, class_for}
+use sizes.{GRANULE, class_for, units_for}
 use std.intrinsics.size_of
 use value.EMPTY
-use vm.Vm
+use vm.{Vm, vm_new}
 
 pub const EPOCH_RENEWED: u32 = 0x8000_0000
 
@@ -104,7 +105,7 @@ pub fn instances_drop_dead(mut vm: Vm) {
 
 @cold
 fn codes_visit(h: Heap, judge: Judge) {
-    let class = class_for(CODE_BYTES)
+    let class = class_for(units_for(CODE_BYTES))
     for b in 1..h.count {
         let info = h.block(b)
         if info.state != MIXED && (info.state != SMALL || info.class as usize != class) { continue }
@@ -166,3 +167,23 @@ test "a place that is forgotten becomes an operation with as many words" {
 }
 
 test "code is as large as it is said to be" { expect size_of<Code>() == CODE_BYTES }
+
+test "every code is visited when the list of codes is lost"(more: u8) {
+    var vm = vm_new() else { panic("no memory") }
+    vm.heap.disabled = 1
+    var places: Vec<Pc> = Vec.new()
+    for _ in 0..2000 + more as usize {
+        let words = alloc_leaf(mut vm, 40, BYTES) catch { _ => panic("no memory") }
+        let cell = alloc(mut vm, CODE_BYTES, CODE) catch { _ => panic("no memory") }
+        let place = Pc { at: words.bits + 8 }
+        place.put(0, Op.GetPropInline as u64)
+        let code: Gc<Code> = cell.to()
+        code.now().start = place
+        code.now().n_ins = 1
+        expect vm.heap.mark_only(vm.heap.offset(cell.bits))
+        places.push(place)
+    }
+    codes_visit(vm.heap, Judge { renewed: true })
+    for place in places { expect place.ins().op_byte() == Op.GetProp as u8 }
+    vm.close()
+}

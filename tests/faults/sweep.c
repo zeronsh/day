@@ -319,6 +319,9 @@ int main(int count, char **arguments) {
 		int kept = took < 2000 && !strstr(arguments[f], "wait_") ? 23 : SURVIVED;
 		for (int i = 0; i < 3 && kept == 23; i++) kept = guarded(run_kept, &j);
 		note(arguments[f], -1, 0, kept);
+		j.count = -1;
+		for (j.from = 0; getenv("FIRST") && j.from < atol(getenv("FIRST")); j.from++) note(arguments[f], j.from, j.count, guarded(run_file, &j));
+		until = now_ms() + share;
 		long runs = 0, most = (long)(share / took) + 1;
 		if (total * 7 <= most * 4) {
 			for (int k = 0; k < 7 && now_ms() < until; k++) for (long n = 0; n < total && now_ms() < until; n++, runs++) {
