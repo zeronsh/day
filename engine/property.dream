@@ -2033,28 +2033,41 @@ test "keys of one heap have tags of their own"(shape: u32, base: u32, x: u32, y:
     expect (left == right) == (x == y) && (left >> 32) as u32 == shape
 }
 
-test "what is remembered is found under its tag alone"(steps: [u16], spread: u8) {
+test "what is remembered is found under its tag alone"(steps: [u16], group: u8) {
     var vm = vm_new() else { return }
+    vm.caches_own()
+    vm.cached = true
     let all = vm.gets
+    let key = Key { bits: 0x10_0000_0000 }
+    var crowd: Vec<u32> = []
+    for shape in 0x1000..0x4000 {
+        if crowd.len < 7 && index_of(tag_of(shape, key)) / PLACES == group as usize { crowd.push(shape) }
+    }
+    expect crowd.len == 7
     var known: Vec<u64> = []
     for step in steps {
-        let shape = 0x1000 + (step % 64) as u32 * (1 + spread as u32)
-        let key = Key { bits: 0x10_0000_0000 + (step / 64 % 32) as u64 * 16 }
+        let shape = crowd[step as usize % 7]
         let tag = tag_of(shape, key)
-        if step >= 0x8000 {
+        if step / 7 % 3 == 0 {
             remember(mut vm, all, shape, key, tag ^ 5, OWN)
             if !known.contains(tag) { known.push(tag) }
-        } else {
+            expect kept(all, tag) is Some(_)
+        } else if step / 7 % 3 == 1 {
             let held = kept(all, tag) is Some(_)
-            for _ in 0..step % 6 { expect (settle(mut vm, all, tag) is Some(_)) == held }
-            if kept(all, tag) is Some(e) { expect e.at == tag ^ 5 && known.contains(tag) }
+            for _ in 0..SWAPS { expect (ahead(mut vm, all, tag) is Some(_)) == held }
+        } else {
+            expect (entry(all, tag).tag == tag || kept(all, tag) is None) || recall(all, tag)
         }
-    }
-    for i in 0..MEGAS {
-        let e = all.cell(i)
-        if e.tag == 0 { continue }
-        expect known.contains(e.tag) && e.at == e.tag ^ 5
-        expect kept(all, e.tag) is Some(found) && found.bits == e.bits
+        if kept(all, tag) is Some(e) { expect e.at == tag ^ 5 && known.contains(tag) }
+        var places = 0
+        for i in 0..PLACES {
+            let e = all.cell(group as usize * PLACES + i)
+            if e.tag == 0 { continue }
+            places += 1
+            expect known.contains(e.tag) && e.at == e.tag ^ 5
+            expect kept(all, e.tag) is Some(found) && found.bits == e.bits
+        }
+        expect places == min(known.len, PLACES)
     }
     vm.close()
 }
