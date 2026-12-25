@@ -481,7 +481,28 @@ static void visits(day_vm *vm) {
 	day_free(other);
 }
 
+static void texts_return(day_vm *vm) {
+	static const char *parts[] = {"a", "abcdefghijk", "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80", "z\xc3\xbf"};
+	char text[440], back[440];
+	for (int kind = 0; kind < 36; kind++) for (int most = 1; most < 40; most++) {
+		size_t length = 0, told = 0;
+		for (int i = 0; i < most; i++) {
+			const char *part = parts[i % 3 ? kind % 6 : kind / 6];
+			memcpy(text + length, part, strlen(part));
+			length += strlen(part);
+		}
+		day_scope scope = day_open_scope(vm);
+		day_value made = day_string(vm, text, length);
+		const char *kept = day_to_string(vm, made, &told);
+		CHECK(kept && told == length && memcmp(kept, text, length) == 0 && kept[length] == 0);
+		CHECK(day_utf8(vm, made, back, length) == length && memcmp(back, text, length) == 0);
+		CHECK(day_utf8(vm, made, back, length - 1) == length);
+		day_close_scope(vm, scope, day_null());
+	}
+}
+
 static void exchange(day_vm *vm) {
+	texts_return(vm);
 	char buffer[16];
 	uint64_t words[3] = {5, 7, 0};
 	bool negative = false;

@@ -148,10 +148,17 @@ pub fn text_of(mut vm: Vm, text: Chars) -> Gc<Text>
     new_text(mut vm, text)?
 }
 
+const SHORT: usize = 64
+
 pub fn text_of_bytes(mut vm: Vm, utf8: [u8]) -> Gc<Text>
     fails Thrown
 {
     if ascii_prefix(utf8) == utf8.len { return text_of(mut vm, Narrow(utf8))? }
+    if utf8.len <= SHORT {
+        var units = [0u16; SHORT]
+        let n = utf8_wide(utf8, mut units)
+        return text_of(mut vm, Wide(units[..n]))?
+    }
     let (units, wide) = utf8_measure(utf8)
     if !wide {
         let s = new_narrow(mut vm, units)?
