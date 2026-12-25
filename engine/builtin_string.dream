@@ -1,5 +1,5 @@
 use string.text_most
-use scratch.scratch_open
+use scratch.scratch_for_source
 use add_text.ROPE_BIT
 use builder.Builder
 use callback.{callback_idle, callback_open}
@@ -418,9 +418,15 @@ fn reformed(mut vm: Vm, a: Chars, b: Chars, form: Form?) -> (Gc<Text>?, i32)
     if !vm.forms.ready(compatible) || !claim(mut vm, units as i64 * NORMAL_WORK) {
         fail ran_out(mut vm)
     }
-    let mark = scratch_open(mut vm, units)?
+    let mark = scratch_for_source(mut vm, units)?
     defer vm.scratch.close(units > SMALL)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    reformed_within(mut mark.whole(), mut vm, a, b, form)?
+}
+
+fn reformed_within(mut space: [u8], mut vm: Vm, a: Chars, b: Chars, form: Form?) -> (Gc<Text>?, i32)
+    fails Thrown
+{
+    provide Alloc = Fixed { buffer: mut space }
     let Some(form) = form else { return (None, vm.forms.compare(a, b)) }
     let Some(made) = vm.forms.normalize(a, form) else { return (None, 0) }
     (Some(text_of(mut vm, Wide(made))?), 0)
