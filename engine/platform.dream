@@ -241,7 +241,6 @@ pub struct Registers { pub words: [u64; REGISTER_WORDS] = [0; REGISTER_WORDS] }
 @ordered
 struct Side {
     away: usize
-    back: usize
     into: usize
 }
 
@@ -249,7 +248,8 @@ foreign fn landing(side: view Side) {
     for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
         store_nth<u64>(side.into as u64, i as u64, load_nth<u64>(side.away as u64, i as u64))
     }
-    switch_stack(addr_of(side.back), side.away, 0)
+    var left = 0usize
+    switch_stack(addr_of_mut(mut left), side.away, 0)
 }
 
 @noinline
@@ -263,7 +263,7 @@ pub fn registers_save(mut registers: Registers) {
         foreign<(usize,), ()>("RtlCaptureContext@kernel32", (into,))
         return
     }
-    var side = Side { away: 0, back: 0, into }
+    var side = Side { away: 0, into }
     let at = addr_of_mut(mut side)
     let frame = (at.address() as u64 -% OUT_OF_REACH) & ~15u64
     store_nth<u64>(
