@@ -3,7 +3,8 @@ import bisect, collections, os, re, struct, sys
 
 USAGE = """usage: tools/place-handlers.py OBJECT [OUTPUT]
 Orders and pads the instruction handlers of an arm64 Mach-O object made by Dream, and lets each of
-them jump without the copy of the target and the extra addition that the compiler leaves behind. Apple cores tell loads apart by a
+them jump without the copy of the target and the extra addition that the compiler leaves behind. For Linux
+tools/share-tails.py arranges them by the same rules. Apple cores tell loads apart by a
 hash of their address when they predict which store a load waits for, so two handlers whose loads
 share a hash slow each other down. The handlers in tools/dream-handler-heat.txt come first, as many as fit
 in the first page of the program, and no two handlers of a page clash. The start address moves pages
@@ -18,6 +19,9 @@ UNSIGNED, ADDEND, NOP = 0, 10, 0xD503201F
 NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 KIND = {"plain": 0xC0, "scaled": 0}
+
+
+def told(name): return name.removesuffix(".link").replace(",_", ", ")
 
 
 def signed(value, bits):
@@ -271,6 +275,22 @@ def plan(words, names, starts, ends):
     return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "crowding": round(crowd, 2)}
 
 
+def arranged(words, names, starts, ends, relocated):
+    places, stats = plan(words, names, starts, ends)
+    size, target_of, begins = 4 * len(words), {start: at for start, _, at in places}, set(starts)
+    stats["padding"] = max(places[-1][2] + places[-1][1] - places[-1][0] - size + 63 & ~63, 0)
+    still = {i for start in starts for i in constants(words, start, ends[start])}
+    for start in starts:
+        for at in range(start, ends[start], 4):
+            w = words[at // 4]
+            if at // 4 in still or at in relocated or w & 0x9F000000 == 0x10000000 or w & 0x3B000000 == 0x18000000: continue
+            target = branch_target(w, at)
+            if target in begins: words[at // 4] = reaching(w, target_of[target] - target_of[start] - at + start)
+    body = bytearray(size + stats["padding"])
+    for start, end, place in places: struct.pack_into(f"<{end - start >> 2}I", body, place, *words[start // 4:end // 4])
+    return body, target_of, stats
+
+
 def uleb(data, at):
     value = bits = 0
     while True:
@@ -310,40 +330,21 @@ def space(data):
     symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
     starts = sorted({0} | {s[4] for s in symbols if s[1] & 0xE == 0xE and s[2] == 1})
     text_of = lambda n: bytes(data[stroff + n:data.index(0, stroff + n)]).decode()
-    names = {s[4]: re.sub(r"\.link$", "", text_of(s[0])).replace(",_", ", ") for s in symbols if s[1] & 0xE == 0xE and s[2] == 1 and s[4] < size}
+    names = {s[4]: told(text_of(s[0])) for s in symbols if s[1] & 0xE == 0xE and s[2] == 1 and s[4] < size}
     ends, shifts, relocated = dict(zip(starts, starts[1:] + [size])), {}, {struct.unpack_from("<i", data, reloff + 8 * i)[0] for i in range(nreloc)}
     for start in starts:
         if not dispatches(words[start // 4:ends[start] // 4]): continue
         shift, ends[start] = shorten(words, start, ends[start])
         ends[start] *= 4
         shifts.update(shift)
-    places, stats = plan(words, names, starts, ends)
-    total = max(places[-1][2] + places[-1][1] - places[-1][0] - size + 63 & ~63, 0)
-    stats["padding"] = total
-    target_of = {start: at for start, _, at in places}
-
-    def placed(a):
-        start = starts[bisect.bisect_right(starts, a) - 1]
-        return target_of[start] + a - start
+    body, target_of, stats = arranged(words, names, starts, ends, {shifts.get(a, a) for a in relocated})
+    total = len(body) - size
 
     def moved(a):
         if a >= size: return a + total
         a = shifts.get(a, a)
         start = starts[bisect.bisect_right(starts, a) - 1]
         return target_of[start] + a - start
-
-    relocated = {shifts.get(a, a) for a in relocated}
-    begins = set(starts)
-    data_words = {i for start in starts for i in constants(words, start, ends[start])}
-    for i, w in enumerate(words):
-        if i in data_words or w & 0x9F000000 == 0x10000000 or w & 0x3B000000 == 0x18000000: continue
-        target = branch_target(w, 4 * i)
-        if target in begins and 4 * i not in relocated: words[i] = reaching(w, moved(target) - placed(4 * i))
-    struct.pack_into(f"<{size // 4}I", data, offset, *words)
-    body, copied = bytearray(), 0
-    for start, end, place in places:
-        body += bytes(place - len(body)) + data[offset + start:offset + end]
-    body += bytes(size + total - len(body))
 
     for index, s in enumerate(sections):
         where, length, start, _, relocs, n = struct.unpack_from("<2Q4I", data, s + 32)

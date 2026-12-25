@@ -6,8 +6,8 @@ Makes an arm64 object of Dream smaller, for macOS or Linux. The compiler ends ev
 of the exit of the function: here equal blocks of a function become one, equal ends of paths that only
 fail are kept once, and the exits of failing functions once for the whole program. A path that succeeds
 gets a jump more only where that saves the longest tails. Functions whose words are not all understood
-stay as they are. On Linux the instruction handlers also jump without a copy of the target; on macOS
-tools/place-handlers.py does that later.
+stay as they are. On Linux the instruction handlers also jump without a copy of the target, and are
+ordered and padded by the rules of tools/place-handlers.py, which does both later on macOS.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
@@ -806,6 +806,19 @@ def squeeze(words, size, names, ties):
     return body, moved, stays, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
 
 
+def arranged(body, moved, stays, names, seats, ties):
+    size = len(body)
+    names = {moved(a): handlers.told(name) for a, name in names.items()}
+    starts = sorted(set(names) | set(seats))
+    body, target_of, stats = handlers.arranged(list(struct.unpack(f"<{size // 4}I", body)), names, starts, dict(zip(starts, starts[1:] + [size])), {stays(a) for a in ties})
+
+    def arrives(a):
+        start = starts[bisect.bisect_right(starts, a) - 1]
+        return target_of[start] + a - start
+
+    return body, lambda a: arrives(moved(a)), lambda a: None if stays(a) is None else arrives(stays(a)), stats
+
+
 def rewrite_elf(data):
     data = bytearray(data)
     if struct.unpack_from("<2H", data, 16) != (1, 183): sys.exit("not an arm64 object")
@@ -829,7 +842,8 @@ def rewrite_elf(data):
         if s[1] == 4 and s[7] == index:
             rows[i] = [(shifts.get(a, a), info, more) for a, info, more in rows[i]]
             for a, info, more in rows[i]: ties[a] += (info, more),
-    body, moved, stays, _, stats = squeeze(words, size, names, ties)
+    body, moved, stays, seats, stats = squeeze(words, size, names, ties)
+    body, moved, stays, placed = arranged(body, moved, stays, names, seats, ties)
     if len(body) > size: sys.exit("nothing to win")
     for i, kept in rows.items():
         if sections[i][7] == index: kept = [(stays(a), info, more) for a, info, more in kept if stays(a) is not None]
@@ -846,7 +860,8 @@ def rewrite_elf(data):
         struct.pack_into("<2Q", data, symtab[4] + 24 * i + 8, value, places[bisect.bisect_right(places, value)] - value)
     data[offset:offset + size] = body + bytes(size - len(body))
     struct.pack_into("<Q", data, table + 64 * index + 32, len(body))
-    return data, stats
+    struct.pack_into("<Q", data, table + 64 * index + 48, 1 << handlers.ALIGN)
+    return data, {**stats, **placed}
 
 
 def rewrite(data):
