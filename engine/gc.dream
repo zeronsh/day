@@ -30,6 +30,7 @@ const LEAVES_GATHERED: i64 = 0x2_0000
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
 const FINAL_WEIGHT: i64 = 256
+const OUTSIDE_AHEAD: i64 = 0x9_0000
 
 const FINALS_FEW: i64 = 64
 const OUTSIDE_MOST: i64 = 1 << 48
@@ -541,7 +542,8 @@ pub fn major_plan(mut h: Heap, total: i64) {
     h.pace.major_at = total +
         weight +
         (if h.busy() { growth + growth / 32 } else { growth / 2 }) +
-        h.major_least()
+        h.major_least() +
+        min(h.outside, OUTSIDE_AHEAD)
     h.pace.leaves = h.swept.leaves
 }
 
