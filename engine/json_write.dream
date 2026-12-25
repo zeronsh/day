@@ -3,6 +3,7 @@ use chars.Chars.{Narrow, Wide}
 use chars.is_latin1
 use elements.nothing
 use frame.Regs
+use gc.buffer_free
 use json_plan.{BARREN, NAME_LANES, Plan}
 use json_revive.shown_names
 use json_text.{KNOWN, LETTERS, Letter, OTHERS, special}
@@ -868,11 +869,15 @@ impl Writer {
             if repeats(self) { fail circular(mut vm) }
             fail too_long(mut vm)
         }
-        let room = min(max(need, self.text.len as usize *% 2), TEXT_MOST)
+        let held = self.text.len as usize
+        let last = vm.writers.last as usize
+        let far = if held >= KEPT_MOST / 2 && last / 8 < held { last + last / 16 + MARGIN * 4 } else { 0 }
+        let room = min(max(max(need, held *% 2), far), TEXT_MOST)
         var text = self.text
         if !text_grow(mut vm, text, room) {
             text = new_narrow(mut vm, room)?
             text.narrow_room(0, used).copy_from(self.text.narrow(0, used))
+            buffer_free(mut vm, self.text.cell())
         }
         self.take(text, room, used)
     }
@@ -1005,12 +1010,17 @@ fn finished(mut vm: Vm, w: Writer) -> Value
     fails Thrown
 {
     let (n, room) = (w.used() -| 1, w.text.len as usize)
+    if room > KEPT_MOST { vm.writers.last = n as u32 }
     if w.last == 0 && room > KEPT_MOST {
         let _ = text_trim(mut vm, w.text, n)
         return w.text.value()
     }
     if room <= KEPT_MOST { vm.writers.spare = w.text.link() }
-    if w.last != 0 { return w.spread(mut vm, n)? }
+    if w.last != 0 {
+        let made = w.spread(mut vm, n)?
+        if room > KEPT_MOST { buffer_free(mut vm, w.text.cell()) }
+        return made
+    }
     let s = new_narrow(mut vm, n)?
     s.narrow_room(0, n).copy_from(w.text.narrow(0, n))
     s.value()
