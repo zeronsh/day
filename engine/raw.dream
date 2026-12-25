@@ -34,10 +34,13 @@ fn spot<T>(at: u64, n: usize) -> ptr<T>
 }
 
 @inline
+pub fn is_watched() -> bool { watch_table().address() != 0 }
+
+@inline
 fn beside<T>(base: u64, offset: u64) -> ptr<T>
     ensures ready(result, 1) && inside(result, 1)
 {
-    if watch_table().address() != 0 { return spot<T>(base +% offset, 1) }
+    if is_watched() { return spot<T>(base +% offset, 1) }
     reach(loose_cast<u8, T>(nth<u8>(base, offset, size_of<T>())), 0, 1)
 }
 

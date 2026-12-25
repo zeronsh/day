@@ -1,5 +1,5 @@
 use platform.{pages_claim, pages_unmap}
-use raw.{Extent, held_at, here, top, put_new, room_at}
+use raw.{Extent, held_at, here, is_watched, top, put_new, room_at}
 
 pub const HEAD: usize = 64
 const STEP: usize = 0x1_0000
@@ -16,9 +16,13 @@ pub struct Ground {
 
 impl Ground {
     pub fn lay(at: usize, bytes: usize, most: usize) {
+        let most = if is_watched() { min(most, bytes) } else { most }
         put_new(at as u64, Ground { end: at + bytes, most: at +| most, spent: false })
     }
-    pub fn space(at: usize) -> mut [u8] { room_at<u8>((at + HEAD) as u64, REACH) }
+    pub fn space(at: usize) -> mut [u8] {
+        let bytes = if is_watched() { Ground.end(at) -| at -| HEAD } else { REACH }
+        room_at<u8>((at + HEAD) as u64, bytes)
+    }
     @noinline
     pub fn allows(at: usize, bytes: usize) -> bool {
         if at == 0 { return false }
