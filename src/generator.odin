@@ -125,6 +125,10 @@ gen_step :: proc "contextless" (vm: ^VM, g: ^Generator, kind: Gen_Resume, v: Val
 		throw_type(vm, "Generator is already running")
 		return
 	}
+	if g.wait == .Handed {
+		g.wait = .None
+		return gen_regs(g)[ins_b(g.pc[-1])], false, true
+	}
 	if g.state == .Start && kind != .Next { g.state = .Done }
 	if g.state == .Done {
 		if g.wait >= .Returned {
@@ -325,6 +329,7 @@ op_gen_delegate :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dis
 		f = s[1 + argc + GEN_SLOTS:]
 		if argc > 0 { v = s[1] }
 	}
+	if root.wait == .Handed { return #must_tail op_gen_delegate_running(i, pc, r, d, vm, k, t, m, acc) }
 	leaf := root
 	for {
 		inner := delegate_of(vm, leaf)
@@ -359,13 +364,15 @@ op_gen_delegate_running :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^
 }
 
 @(private="file")
-settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, thrown: bool) {
+settle_delegate :: proc "contextless" (vm: ^VM, r: [^]Value, v: Value, wait: Gen_Wait) {
 	leaf := (^Generator)(uintptr(r[F_OWNER]))
 	root := (^Generator)(uintptr(r[F_ROOT]))
-	leaf.state = .Done
-	leaf.wait = thrown ? .Thrown : .Returned
-	gen_regs(leaf)[0] = v
-	barrier(vm, leaf, v)
+	leaf.wait = wait
+	if wait != .Handed {
+		leaf.state = .Done
+		gen_regs(leaf)[0] = v
+		barrier(vm, leaf, v)
+	}
 	parent := root
 	for {
 		inner := delegate_of(vm, parent)
@@ -488,6 +495,10 @@ op_yield_leave :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: 
 op_yield_inline_slow :: #force_no_inline proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispatch, vm: ^VM, k: [^]Value, t: u64, m: u64, acc: f64) -> Value {
 	sync(vm, pc, r)
 	v, _ := yield_leave(vm, i, r, k)
+	if is_delegate_frame(r) && ins_x(i) != 0 && (^Object)(as_object(v)).shape != vm.builtins.iter_result.shape {
+		settle_delegate(vm, r, v, .Handed)
+		return #must_tail next(i, vm.pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, 0)
+	}
 	release_root(r)
 	caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
 	back := ([^]Ins)(uintptr(r[F_LINK_PC]))
@@ -527,7 +538,7 @@ op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 	v, ok := gen_return(vm, i, r, k)
 	if is_resumed_inline(r) {
 		if is_delegate_frame(r) {
-			settle_delegate(vm, r, v, false)
+			settle_delegate(vm, r, v, .Returned)
 			return #must_tail next(i, vm.pc, r, d, vm, ([^]Value)(uintptr(r[-1])), t, m, 0)
 		}
 		caller := ([^]Value)(uintptr(r[F_LINK_BASE]))
@@ -542,7 +553,7 @@ op_gen_return :: proc "preserve/none" (i: Ins, pc: [^]Ins, r: [^]Value, d: Dispa
 
 unwind_inline :: proc "contextless" (vm: ^VM, r: [^]Value) -> bool {
 	if is_delegate_frame(r) {
-		settle_delegate(vm, r, take_exception(vm), true)
+		settle_delegate(vm, r, take_exception(vm), .Thrown)
 		return true
 	}
 	(^Generator)(uintptr(r[F_OWNER])).state = .Done
@@ -583,7 +594,7 @@ async_resume :: proc "contextless" (vm: ^VM, g: ^Generator, v: Value, rejected: 
 	case .Drain:
 		async_gen_complete(vm, g, v, true, rejected)
 		async_gen_drain(vm, g)
-	case .None, .Hold, .Returned, .Thrown:
+	case .None, .Hold, .Returned, .Thrown, .Handed:
 	}
 	return true
 }
