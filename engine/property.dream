@@ -877,6 +877,7 @@ pub fn op_get_prop_slow() {
 @op
 pub fn op_set_prop_inline() {
     let v = r.get(pc.first(i))
+    let last = v
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
@@ -893,6 +894,7 @@ pub fn op_set_prop_inline() {
 @op
 pub fn op_set_prop_ool() {
     let v = r.get(pc.first(i))
+    let last = v
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
@@ -910,6 +912,7 @@ pub fn op_set_prop_ool() {
 @op
 pub fn op_set_prop_add() {
     let v = r.get(pc.first(i))
+    let last = v
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let (one, two) = (pc.word(0), pc.word(1))
@@ -926,6 +929,7 @@ pub fn op_set_prop_add() {
 @op
 pub fn op_set_prop_poly() {
     let v = r.get(pc.first(i))
+    let last = v
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let tag = tag_of(head as u32, Key { bits: k.get(pc.third(i)).bits })
@@ -1736,6 +1740,7 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value, strict: bool = true)
 @op
 pub fn op_set_elem<const FIXED: bool>() {
     let v = r.get(pc.first(i))
+    let last = v
     if v.bits & m != 0 { jump! { op_set_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
     let head = kind_and_flags(o)
