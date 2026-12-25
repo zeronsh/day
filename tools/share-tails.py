@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import bisect, collections, importlib.util, os, struct, sys
+import bisect, collections, heapq, importlib.util, os, struct, sys
 
 USAGE = """usage: tools/share-tails.py OBJECT [OUTPUT]
 Makes an arm64 object of Dream smaller, for macOS or Linux. The compiler ends every failing path with its own copy
@@ -13,6 +13,7 @@ Prints what it did; without OUTPUT the object stays as it is."""
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
 WORTH, FAR_WORTH = 5, 6
 OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
+RARE = {"agents", "cli", "compile_module", "dynamic", "first_load", "inspect", "member_table", "module", "module_files", "module_scan", "namespace", "ops_module", "platform", "program", "realm", "system", "test262", "vm"}
 
 KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
 
@@ -126,6 +127,23 @@ def is_frame_free(w):
     if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 29 not in fields(w)[:2]
     if w & 0x1F800000 == 0x12800000 or w & 0x1F000000 == 0x10000000: return w & 31 != 29
     return 29 not in fields(w)
+
+
+def moves_stack(w):
+    if not reaches_memory(w): return w & 0x1F000000 == 0x11000000 and w & 31 == 31 and not w >> 29 & 1 or w & 0x1FE00000 == 0x0B200000 and w & 31 == 31
+    return w >> 5 & 31 == 31 and (w & 0x3A800000 == 0x28800000 or w & 0x3B200400 == 0x38000400)
+
+
+def return_kept(w):
+    if not reaches_memory(w) or w >> 26 & 1 or w >> 5 & 31 != 31 or 30 not in ((w & 31, w >> 10 & 31) if w & 0x3A000000 == 0x28000000 else (w & 31,)): return None
+    return not w >> 22 & 1
+
+
+def knows_return(w):
+    if reaches_memory(w): return 30 in fields(w)
+    if w & 0x1F800000 == 0x12800000: return w & 31 == 30
+    if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 30 in fields(w)[:2]
+    return 30 in fields(w)
 
 
 class Item:
@@ -407,9 +425,81 @@ class Function:
         self.items = [item for i, item in enumerate(self.items) if i not in gone]
         return len(gone)
 
+    def goals(self):
+        index = {item.old: i for i, item in enumerate(self.items)}
+        rows = {index[self.label(r)] for rows in self.tables.values() for r in rows if self.label(r) in index}
+        out = []
+        for i, item in enumerate(self.items):
+            goal = index.get(self.aim_of(item)) if self.inside(item.aim) and item.aim not in self.owner else None
+            out.append(([] if goal is None else [goal]) + ([] if is_last(item.word) or i + 1 == len(self.items) else [i + 1]) + (list(rows) if item.word & 0xFFFFFC1F == 0xD61F0000 else []))
+        return out, rows
+
+    def repeats(self, goals):
+        n = len(goals)
+        seen, low, held, out, stack, count = [0] * n, [0] * n, [False] * n, [False] * n, [], 0
+        for root in range(n):
+            work = [] if seen[root] else [(root, 0)]
+            while work:
+                i, k = work.pop()
+                if k: low[i] = min(low[i], low[goals[i][k - 1]])
+                else:
+                    count += 1
+                    seen[i] = low[i] = count
+                    held[i] = True
+                    stack.append(i)
+                while k < len(goals[i]):
+                    to = goals[i][k]
+                    k += 1
+                    if not seen[to]:
+                        work += (i, k), (to, 0)
+                        break
+                    if held[to]: low[i] = min(low[i], seen[to])
+                else:
+                    if low[i] != seen[i]: continue
+                    ring = stack[stack.index(i):]
+                    del stack[-len(ring):]
+                    for j in ring: held[j], out[j] = False, len(ring) > 1 or j in goals[j]
+        return out
+
+    def rests(self, goals, rows):
+        kept = [None] * len(self.items)
+        kept[0] = False
+        for i in rows: kept[i] = False
+        work = [0, *rows]
+        while work:
+            i = work.pop()
+            said = return_kept(self.items[i].word)
+            now = kept[i] if said is None else said
+            for to in goals[i]:
+                if kept[to] is None or kept[to] and not now:
+                    kept[to] = now
+                    work.append(to)
+        return kept
+
+    def movable(self, rare):
+        goals, rows = self.goals()
+        fails, rings, kept, used = self.cold(), self.repeats(goals), self.rests(goals, rows), self.used()
+        for i, item in enumerate(self.items):
+            w, aim = item.word, self.aim_of(item)
+            if i == 0 or item.old in used: yield None
+            if not (fails[i] or rare and not rings[i]) or w & 0x9F000000 == 0x10000000 or w & 0xFFFFFC1F == 0xD61F0000 or is_literal(w) or self.inside(item.aim) and not (isinstance(aim, tuple) and aim[0] == "exit") or any(len(tie) == 2 and tie[0] & 0xFFFFFFFF >= 512 for tie in item.ties if isinstance(tie, tuple)): yield None
+            else: yield item, self.key(item), "last" if is_last(w) else "call" if is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 else "own" if moves_stack(w) or knows_return(w) else "", bool(kept[i])
+
+    def part(self, places, parts):
+        out = []
+        for item in self.items:
+            place = places.get(item.old)
+            if place is None: out.append(item)
+            elif place:
+                old = ("jump", item.old)
+                self.became[item.old] = old
+                out.append(Item(0x14000000 if place[1] else 0x94000000, ("part", place[0]), (), old))
+        self.items = out
+
     def cold(self):
         index = {item.old: i for i, item in enumerate(self.items)}
         state = [False] * len(self.items)
+        lost = lambda aim: state[index[aim]] if aim in index else isinstance(aim, tuple) and (FAILED in aim[1] or is_trap(aim[1][0]))
         changed = True
         while changed:
             changed = False
@@ -419,11 +509,11 @@ class Function:
                 w, aim = item.word, self.aim_of(item)
                 if w == RET: now = i > 0 and self.items[i - 1].word == FAILED
                 elif w & 0xFFE0001F == 0xD4200000: now = True
-                elif is_jump(w): now = aim in index and state[index[aim]] or isinstance(aim, tuple)
+                elif is_jump(w): now = lost(aim)
                 elif is_last(w): now = False
                 else:
                     now = i + 1 < len(self.items) and state[i + 1]
-                    if now and not is_call(w) and not is_literal(w) and aim is not None: now = isinstance(aim, tuple) or aim in index and state[index[aim]]
+                    if now and not is_call(w) and not is_literal(w) and aim is not None: now = lost(aim)
                 if now: state[i] = changed = True
         return state
 
@@ -505,6 +595,62 @@ class Function:
         self.items = out + self.items[last:]
 
 
+def is_rare(name): return name.removeprefix("_").partition(".")[0] in RARE
+
+
+def find_parts(functions, names):
+    line, ids = [], {}
+    for f in functions:
+        line += f.movable(is_rare(names[f.start]))
+        line.append(None)
+    keys = [-1 if one is None else ids.setdefault(one[1], len(ids)) for one in line]
+    groups, n, found = collections.defaultdict(list), 1, []
+    for i, key in enumerate(keys):
+        if key >= 0: groups[key].append(i)
+    while groups:
+        n += 1
+        longer = collections.defaultdict(list)
+        for k, places in enumerate(groups.values()):
+            if len(places) < 2: continue
+            for i in places:
+                if keys[i + n - 1] >= 0: longer[k, keys[i + n - 1]].append(i)
+        groups = {k: places for k, places in longer.items() if len(places) > 1}
+        for places in groups.values():
+            kinds = [line[places[0] + j][2] for j in range(n)]
+            if kinds[-1] == "last": found.append((places, n, True, 0))
+            elif not any(kinds[:-1]) and kinds[-1] != "own":
+                places = [i for i in places if line[i][3]]
+                found.append((places, n, False, kinds[-1] != "call"))
+    won = lambda k, count: count * (found[k][1] - 1) - found[k][1] - found[k][3]
+    heap = [(-won(k, len(places)), k) for k, (places, *_) in enumerate(found) if won(k, len(places)) > 1]
+    heapq.heapify(heap)
+    taken, instead, parts = bytearray(len(line)), {}, []
+    while heap:
+        hoped, k = heapq.heappop(heap)
+        places, n, ends, returns = found[k]
+        free, end = [], 0
+        for i in places:
+            if i >= end and not any(taken[i:i + n]):
+                free.append(i)
+                end = i + n
+        real = won(k, len(free))
+        if real < 2: continue
+        if real < -hoped:
+            heapq.heappush(heap, (-real, k))
+            continue
+        for i in free:
+            taken[i:i + n] = b"\1" * n
+            for j in range(n): instead[line[i + j][0].old] = () if j else (len(parts), ends)
+        body = [Item(one.word, key[1], one.ties, one.old) for one, key, *_ in line[free[0]:free[0] + n]]
+        if not ends:
+            if returns: body.append(Item(RET, None, (), None))
+            elif is_call(body[-1].word): body[-1].word = 0x14000000
+            else: body[-1].word &= ~0x200000
+        parts.append(body)
+    for f in functions: f.part(instead, parts)
+    return parts, len(taken) and sum(len(places) == 2 for places in instead.values())
+
+
 def layout(function, at, align):
     at = -(-at // align) * align
     function.place = at
@@ -547,7 +693,8 @@ def squeeze(words, size, names, ties):
     for f in known:
         f.share(shared)
         f.sweep()
-    needed = {a[1] for f in known for item in f.items for a in [f.aim_of(item)] if isinstance(a, tuple) and a[0] == "exit"}
+    parts, sites = ([], 0) if KEEPS_FRAMES else find_parts(known, names)
+    needed = {a[1] for a in [f.aim_of(item) for f in known for item in f.items] + [item.aim for part in parts for item in part] if isinstance(a, tuple) and a[0] == "exit"}
 
     order, half, seats = [], sum(4 * len(f.items) if isinstance(f, Function) else f[1] - f[0] for f in functions) // 2, {}
     at, placed_exits = 0, False
@@ -558,6 +705,9 @@ def squeeze(words, size, names, ties):
             for key in sorted(needed, key=lambda k: (-len(k), k)):
                 seats[key] = at
                 at += 4 * len(key)
+            for item in (item for part in parts for item in part):
+                item.seat = at
+                at += 4
         if isinstance(f, Function): at = layout(f, at, ALIGN)
         else:
             at = -(-at // ALIGN) * ALIGN
@@ -601,7 +751,7 @@ def squeeze(words, size, names, ties):
         for item in f.items:
             w, aim = item.word, f.aim_of(item)
             if aim is None: put(item.seat, w); continue
-            if isinstance(aim, tuple): goal = seats[aim[1]] if aim[0] == "exit" else f.seat_of[aim]
+            if isinstance(aim, tuple): goal = seats[aim[1]] if aim[0] == "exit" else parts[aim[1]][0].seat if aim[0] == "part" else f.seat_of[aim]
             elif aim in f.pool: goal = f.pool[aim]
             else: goal = f.seat_of[aim] if aim in f.seat_of else moved(aim)
             put(item.seat, aimed(w, goal - item.seat))
@@ -612,13 +762,15 @@ def squeeze(words, size, names, ties):
                 w = f.seat_of[goal] - f.pool[owner] & 0xFFFFFFFF
             put(f.pool[a], w)
 
-    alive = {item.old: item.seat for f in known for item in f.items}
+    for item in (item for part in parts for item in part):
+        put(item.seat, item.word if item.aim is None else aimed(item.word, (seats[item.aim[1]] if isinstance(item.aim, tuple) else moved(item.aim)) - item.seat))
+    alive = {item.old: item.seat for items in [f.items for f in known] + parts for item in items}
 
     def stays(a):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear}
+    return body, moved, stays, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "parts": len(parts), "taken from": sites}
 
 
 def rewrite_elf(data):
@@ -691,7 +843,7 @@ def rewrite(data):
     body, moved, stays, seats, stats = squeeze(words, size, names, ties)
     new_size = len(body)
     total = new_size - size
-    fresh = [(0, 0x0E, 1, 0, at) for at in sorted(seats.values())]
+    fresh = [(0, 0x0E, 1, 0, at) for at in seats]
     dynamic = commands[0xB]
     _, nlocal, iext, _, iundef, _ = struct.unpack_from("<6I", data, dynamic + 8)
     if iext != nlocal: sys.exit("unexpected order of symbols")
