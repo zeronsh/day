@@ -9,10 +9,10 @@ share a hash slow each other down. They tell the ways that led to a jump apart b
 before it, so copies of a handler, which exist to be told apart, never end alike there. The handlers in
 tools/dream-handler-heat.txt come first, as many as fit in the first page of the program, and no two
 handlers of a page clash. The start address moves pages at random, so clashes between pages are made as
-unlikely as the padding allows."""
+unlikely as the padding allows. A handler that found no good place gives way to colder ones PASSED times."""
 
 PAGE, BASE, ALIGN = 16384, 4096, 12
-NEAR, AHEAD = 64, 8
+NEAR, AHEAD, PASSED = 64, 8, 20
 CLASH, ALIKE = 20, 0.2
 PAD_COST, TURN_COST = 1e-4, 1e-4
 NOP = 0xD503201F
@@ -258,9 +258,10 @@ def plan(words, names, starts, ends):
         at += ends[start] - start
 
     waiting = [known[i] for i in sorted(known)]
+    passed = collections.Counter()
     while waiting:
         best = None
-        for turn, start in enumerate(waiting[:AHEAD]):
+        for turn, start in enumerate(waiting[:1 if passed[waiting[0]] >= PASSED else AHEAD]):
             for pad in range(0, NEAR, 4):
                 same, across = cost(start, at + pad)
                 twins, close = alike(start, at + pad)
@@ -268,6 +269,7 @@ def plan(words, names, starts, ends):
                 if best is None or key < best: best = key
         same, _, turn, pad, across, close = best
         left, risk, near = left + same, risk + across, near + close
+        passed.update(waiting[:turn])
         put(waiting.pop(turn), pad)
     first = sum(at + BASE + e - s <= PAGE for s, e, at in places)
     chosen = set(known.values())
