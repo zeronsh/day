@@ -275,11 +275,11 @@ impl Ranges {
         }
     }
     @inline
-    fn near(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
+    fn outside(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
         let units: Simd<u16, 16> = v.view_as()
-        let near =
-            (units - self.first).lanes_lt(self.size) | (units - self.other).lanes_lt(self.width)
-        near.view_as()
+        let (a, b) = (units - self.first, units - self.other)
+        let out = a.max(self.size).lanes_eq(a) & b.max(self.width).lanes_eq(b)
+        out.view_as()
     }
 }
 
@@ -301,7 +301,7 @@ impl Sought {
     }
     @inline
     fn others(self, w: Window) -> Simd<u8, 32> {
-        (self.table.double().others(w.v) | large_of(w.v)) & ~self.ranges.near(w.v)
+        (self.table.double().others(w.v) | large_of(w.v)) & self.ranges.outside(w.v)
     }
     @inline
     pub fn members<const W: usize>(self, w: Window) -> Hits {
@@ -718,10 +718,10 @@ fn skip_ranges<const WANT: usize>(text: [u8], from: usize, set: Words) -> usize
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
-        let a = ranges.near(Simd.load(text[p..]))
-        let b = ranges.near(Simd.load(text[p + 32..]))
-        if if WANT == 1 { (a | b).any() } else { (~(a & b)).any() } {
-            let near = Hits.of_wide(if WANT == 1 { a } else { ~a })
+        let a = ranges.outside(Simd.load(text[p..]))
+        let b = ranges.outside(Simd.load(text[p + 32..]))
+        if if WANT == 1 { !(a & b).all() } else { (a | b).any() } {
+            let near = Hits.of_wide(if WANT == 1 { ~a } else { a })
             return p + if near.any() { min(near.first<2>(), WORD) } else { 32 }
         }
         p += WORD
