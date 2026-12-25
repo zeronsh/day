@@ -9,11 +9,14 @@ static long resident(void) {
 }
 #elif defined(__linux__)
 static long resident(void) {
-	long all = 0, pages = 0;
-	FILE *file = fopen("/proc/self/statm", "r");
-	CHECK(file && fscanf(file, "%ld %ld", &all, &pages) == 2);
+	long anonymous = -1;
+	char line[256];
+	FILE *file = fopen("/proc/self/smaps_rollup", "r");
+	CHECK(file);
+	while (anonymous < 0 && fgets(line, sizeof line, file)) sscanf(line, "Pss_Anon: %ld", &anonymous);
 	fclose(file);
-	return pages * (sysconf(_SC_PAGESIZE) / 1024);
+	CHECK(anonymous >= 0);
+	return anonymous;
 }
 #else
 static long resident(void) { return 0; }
