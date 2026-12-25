@@ -159,6 +159,7 @@ pub fn op_string_replace() {
     if (subject.bits | matcher.bits | with.bits) & m != 0 { jump! { op_call_instead } }
     let s: Gc<Text> = Gc.at(subject.bits)
     let o: Gc<RegExp> = Gc.at(matcher.bits)
+    if o.cell().kind == STRING { jump! { op_replace_text } }
     let put: Gc<Text> = Gc.at(with.bits)
     let plain = put.cell.kind == STRING
     let fit = is_ours(vm, o) &&
@@ -201,6 +202,27 @@ pub fn op_string_replace() {
 
 @op
 @noinline
+fn op_replace_text() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let (s, p, put): (Gc<Text>, Gc<Text>, Gc<Text>) =
+        (Gc.at(f.get(0).bits), Gc.at(f.get(1).bits), Gc.at(f.get(2).bits))
+    if s.cell.kind != STRING || put.cell.kind != STRING { jump! { op_replace_any } }
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + pc.third(i) as u64).at
+    let acc = 0.0
+    match try text_replaced(mut vm, s, p, put, false) {
+        Ok(made) => {
+            r.set(i.target(), made.value())
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+@noinline
 fn op_replace_called() {
     let f = r.above(pc.second(i) as u64 + 4)
     vm.pc = pc
@@ -219,9 +241,7 @@ fn replaced_in(mut vm: Vm, o: Gc<RegExp>, s: Gc<Text>, with: Value) -> Value
     fails Thrown
 {
     if o.cell().kind == STRING {
-        let p = Gc<Text>.at(o.bits)
-        if with.is_callable() { return each_replaced(mut vm, s, p, with, false)?.value() }
-        return text_replaced(mut vm, s, p, Gc.at(with.bits), false)?.value()
+        return each_replaced(mut vm, s, Gc.at(o.bits), with, false)?.value()
     }
     replace_known(mut vm, o, s, with, Found.NONE)?
 }
@@ -246,7 +266,7 @@ fn op_replace_any() {
         vm.regexps.flags_whole
     let texts = o.cell().kind == STRING &&
         s.cell.kind == STRING &&
-        (with.string() is Some(_) || with.is_callable())
+        with.is_callable()
     if !fit && !texts { jump! { op_call_instead } }
     vm.pc = pc
     vm.base = r.at

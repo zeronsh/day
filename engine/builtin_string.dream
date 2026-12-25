@@ -759,29 +759,31 @@ fn replaced(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     replaced_far(mut vm, this, args, all)?
 }
 
-@inline
-pub fn text_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>
-    fails Thrown
-{
-    put_over(mut vm, s, p, t, all, NOWHERE)?
-}
-
 @noinline
-fn put_over(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool, known: u64) -> Gc<Text>
+pub fn text_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>
     fails Thrown
 {
     if (word_at(s.bits) | word_at(p.bits) | word_at(t.bits)) & ROPE_BIT != 0 {
         flat_all(mut vm, s, p, t)?
     }
+    let count = spots_of(Regs { at: vm.top }, s, p, 0, all)
+    if count == 0 { return s }
+    put_over(mut vm, s, p, t, all, count, false)?
+}
+
+@noinline
+fn put_over(
+    mut vm: Vm,
+    s: Gc<Text>,
+    p: Gc<Text>,
+    t: Gc<Text>,
+    all: bool,
+    count: u64,
+    is_put: bool
+) -> Gc<Text>
+    fails Thrown
+{
     let spots = Regs { at: vm.top }
-    var count = 1u64
-    if known == NOWHERE {
-        count = spots_of(spots, s, p, 0, all)
-        if count == 0 { return s }
-    } else {
-        spots.put(0, Value { bits: known })
-    }
-    let is_put = known != NOWHERE
     if count <= SPOTS && swapped(mut vm, s, p, t, spots, count, is_put)? is Some(out) { return out }
     woven(mut vm, s, p, t.value(), all, count, is_put)?
 }
@@ -823,7 +825,9 @@ pub fn each_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, by: Value, all: bool)
     let at = spots.pick(0).bits
     let made = call(mut vm, by, UNDEFINED, [p.value(), Value.int(at as i32), s.value()])?
     let put = vm.to_text(made)?
-    put_over(mut vm, s, p, put, false, at)?
+    if put.is_rope() { vm.chars(put)? }
+    spots.put(0, Value { bits: at })
+    put_over(mut vm, s, p, put, false, 1, true)?
 }
 
 const SPOTS: u64 = 64
