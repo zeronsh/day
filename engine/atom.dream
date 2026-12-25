@@ -2,7 +2,7 @@ use roots.starved
 use chars.{Chars, ascii_prefix, is_latin1}
 use key.{Key, NONE}
 use names.{SHORT, cover, hash_short, padded}
-use near.{drop_at, lanes_at}
+use near.{drop_at, lanes_at, load_at}
 use known.{FIRST_SYMBOL, KNOWN, WORDS}
 use layout.{
     Gc, Link, STR_ATOM, STR_HASHED, STR_LATIN1, STR_ROPE, STR_NOT_INDEX, STR_SLICE, STR_UNIQUE,
@@ -90,6 +90,12 @@ impl Atoms {
     }
     @inline
     pub fn char(self, unit: u8) -> Gc<Text> { Gc.at(self.chars[unit as usize].bits) }
+    @inline
+    pub fn char_near(self, unit: u16) -> Gc<Text>? {
+        if unit < 256 { return Some(self.char(unit as u8)) }
+        let s = self.wide[unit as usize % 128].get()?
+        if load_at<u16>(s.bits +% 16) == unit { Some(s) } else { None }
+    }
     @inline
     fn find(self, text: Chars, hash: u32) -> Gc<Text>? {
         if text is Narrow(bytes) && bytes.len <= SHORT {

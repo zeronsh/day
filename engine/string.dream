@@ -9,7 +9,7 @@ use join.{JOIN_MOST, int_len, put_all_before, put_before, put_int_before}
 use layout.{
     Gc, Rope, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, STR_UNIQUE, Slice, Text, Thrown
 }
-use near.{drop_at, look}
+use near.{drop_at, lanes_at, look, place}
 use space.put_word
 use std.cpu.{likely, unlikely}
 use throw.range_error
@@ -206,11 +206,10 @@ pub fn wrapped_text(mut vm: Vm, before: [u8], middle: Gc<Text>, after: u8) -> Gc
 fn wide_char_text(mut vm: Vm, unit: u16) -> Gc<Text>
     fails Thrown
 {
-    let at = unit as usize % 128
-    if vm.atoms.wide[at].get() is Some(s) && s.wide(0, 1)[0] == unit { return s }
+    if vm.atoms.char_near(unit) is Some(s) { return s }
     let s = new_wide(mut vm, 1)?
     s.wide_room(0, 1).fill(unit)
-    vm.atoms.wide[at] = s.link()
+    vm.atoms.wide[unit as usize % 128] = s.link()
     s
 }
 
@@ -375,6 +374,12 @@ pub fn narrow_head(s: Gc<Text>, n: u32) {
     put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
 }
 
+@inline
+pub fn leaf_head(s: Gc<Text>, n: u32, wide: bool) {
+    put_word(s.bits, NARROW_HEAD ^ (wide as u64 *% (STR_LATIN1 as u64)) << 40)
+    put_word(s.bits +% 8, n as u64 | NO_INDEX as u64 << 32)
+}
+
 @noinline
 pub fn concat(mut vm: Vm, a: Gc<Text>, b: Gc<Text>) -> Gc<Text>
     fails Thrown
@@ -480,6 +485,46 @@ pub fn short_piece_near(mut vm: Vm, bytes: [u8], from: usize, n: usize) -> Gc<Te
     Some(made)
 }
 
+@inline
+fn units_place(text: Chars) -> u64 { if text is Wide(units) { place(units) } else { 0 } }
+
+@inline
+fn is_latin1_near(at: u64, n: usize) -> bool {
+    var i = 0usize
+    loop
+        decreases n -| i
+    {
+        let v = lanes_at<u16, 8>(at +% i as u64 *% 2)
+        let high = v.lanes_gt(Simd.splat(0xffu16)).view_as<u8, 16>().mask()
+        let left = n -| i
+        if left <= 8 { return high & u32.MAX >> (32 -% left as u32 * 2) == 0 }
+        if high != 0 { return false }
+        i += 8
+    }
+}
+
+@noinline
+pub fn cut_wide(mut vm: Vm, at: u64, n: usize) -> Gc<Text>
+    fails Thrown
+{
+    let narrows = is_latin1_near(at, n)
+    let size = if narrows { n } else { n *% 2 }
+    let made = alloc_leaf(mut vm, 16 +% size, STRING)?.to<Text>()
+    leaf_head(made, n as u32, !narrows)
+    var k = 0usize
+    while k < size
+        decreases size -| k
+    {
+        drop_at(made.bits +% 16 +% k as u64, if narrows {
+            lanes_at<u16, 16>(at +% k as u64 *% 2).to<u8>()
+        } else {
+            lanes_at<u8, 16>(at +% k as u64)
+        })
+        k += 16
+    }
+    made
+}
+
 pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc<Text>
     fails Thrown
 {
@@ -487,7 +532,9 @@ pub fn piece(mut vm: Vm, s: Gc<Text>, text: Chars, from: usize, to: usize) -> Gc
     let n = to - from
     if n < SLICE_LEAST {
         if n == 1 { return char_text(mut vm, text.at(from))? }
-        let Narrow(bytes) = text else { return new_text(mut vm, text.sub(from, to))? }
+        let Narrow(bytes) = text else {
+            return cut_wide(mut vm, units_place(text) +% from as u64 *% 2, n)?
+        }
         if n <= 16 && short_piece_near(mut vm, bytes, from, n) is Some(made) { return made }
         let made = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
         narrow_head(made, n as u32)

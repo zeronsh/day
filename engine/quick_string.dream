@@ -1,13 +1,13 @@
 use add_text.SLICE_HEAD
 use calls.{op_call_instead, op_unwind}
 use layout.{Cell, Gc, NativeFunction, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
-use near.{drop_at, lanes_at}
+use near.{drop_at, lanes_at, load_at}
 use quick.{STRING_STARTS, STRING_SUBSTR, STRING_SUBSTRING}
 use search.{NOWHERE, first_near, last_near, same_near}
 use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
-use string.{NO_INDEX, narrow_head, slice}
+use string.{NO_INDEX, cut_wide, narrow_head, slice}
 use value.{TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -21,6 +21,8 @@ const FORMS: u64 = 0x100 * (STR_LATIN1 | STR_ROPE) as u64 + 0x100
 pub const SLICE_BIT: u64 = STR_SLICE as u64 << 40
 
 const NO_UNIT: u32 = u32.MAX
+
+const WIDE_FORM: u64 = STR_LATIN1 as u64 << 8
 
 law no_other_flag_is_part_of_the_form { FORMS == 0x400 && STR_LATIN1 | STR_ROPE == 3 }
 
@@ -43,13 +45,17 @@ pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
 }
 
 @inline
-fn wide_unit(head: u64, v: Value, n: u32) -> u32 {
-    let from = if head & SLICE_BIT == 0 {
+fn units_from(head: u64, v: Value) -> u64 {
+    16 +% if head & SLICE_BIT == 0 {
         v.bits
     } else {
         word_at(v.bits +% 16) +% word_at(v.bits +% 24) *% 2
     }
-    Gc<Text>.at(from).wide(n as usize, 1)[0] as u32
+}
+
+@inline
+fn wide_unit(head: u64, v: Value, n: u32) -> u32 {
+    load_at<u16>(units_from(head, v) +% n as u64 *% 2) as u32
 }
 
 @inline
@@ -95,9 +101,13 @@ pub fn op_unit<const WHAT: usize>() {
     } else {
         if leaf_form(head) != STRING as u64 { jump! { op_call_instead } }
         let unit = wide_unit(head, v, n)
-        if WHAT >= CHAR && unit >= 256 || WHAT == POINT && unit / 0x800 == 27 {
-            jump! { op_call_instead }
+        if WHAT >= CHAR {
+            let Some(s) = vm.atoms.char_near(unit as u16) else { jump! { op_call_instead } }
+            r.set(i.target(), s.value())
+            let pc = pc.on(1)
+            go! {}
         }
+        if WHAT == POINT && unit / 0x800 == 27 { jump! { op_call_instead } }
         unit
     }
     r.set(i.target(), if WHAT >= CHAR {
@@ -127,7 +137,8 @@ pub fn op_cut() {
     let (v, from) = (f.get(0), f.get(1).bits -% t)
     if v.bits & m != 0 || pc.third(i) -% 1 > 1 { jump! { op_cut_far } }
     let (head, len) = (word_at(v.bits), Gc<Text>.at(v.bits).len as u64)
-    if leaf_form(head) != NARROW { jump! { op_cut_far } }
+    let wide = leaf_form(head) ^ NARROW
+    if wide & ~WIDE_FORM != 0 { jump! { op_cut_far } }
     var end = len
     if pc.third(i) == 2 {
         let to = f.get(2).bits -% t
@@ -147,6 +158,7 @@ pub fn op_cut() {
         (word_at(v.bits +% 16), word_at(v.bits +% 24) +% from)
     }
     if likely(n < NEAR) {
+        if wide != 0 { jump! { op_cut_wide } }
         let at = held +% start +% 16
         if n == 1 {
             r.set(i.target(), Value { bits: vm.atoms.chars[byte_at(at) as usize].bits })
@@ -168,13 +180,44 @@ pub fn op_cut() {
         let pc = pc.on(1)
         go! {}
     }
-    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD) else { jump! { op_cut_far } }
+    let Some(cell) = vm.heap.alloc_headed(32, SLICE_HEAD ^ wide << 32) else {
+        jump! { op_cut_far }
+    }
     put_word(cell.bits +% 8, n | NO_INDEX as u64 << 32)
     put_word(cell.bits +% 16, held)
     put_word(cell.bits +% 24, start)
     r.set(i.target(), cell.value())
     let pc = pc.on(1)
     go! {}
+}
+
+@op
+@noinline
+fn op_cut_wide() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let v = f.get(0)
+    let (len, from) = (Gc<Text>.at(v.bits).len, f.get(1).bits as u32)
+    let end = if pc.third(i) == 2 { min(f.get(2).bits as u32, len) } else { len }
+    let at = units_from(word_at(v.bits), v) +% from as u64 *% 2
+    let n = end -% from
+    if n == 1 {
+        let Some(s) = vm.atoms.char_near(load_at<u16>(at)) else { jump! { op_cut_far } }
+        r.set(i.target(), s.value())
+        let pc = pc.on(1)
+        go! {}
+    }
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(3).at
+    let acc = 0.0
+    match try cut_wide(mut vm, at, n as usize) {
+        Ok(made) => {
+            r.set(i.target(), made.value())
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
 }
 
 @op
