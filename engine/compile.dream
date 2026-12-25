@@ -1,3 +1,4 @@
+use compile_eval.is_hidden
 use scratch.{Mark, PLACE, scratch_for_source}
 use platform.pages_give_back
 use ast.FuncKind
@@ -38,7 +39,7 @@ use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
-    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told
+    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told, UNTOLD
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -473,7 +474,28 @@ pub fn op_load_body() {
     go! {}
 }
 
-fn scope_of(mut vm: Vm, s: Gc<Scope>, mut told: Told) -> EvalScope
+const EVERY: [u64; 2] = [u64.MAX; 2]
+const EVAL_UNITS: u64 = 1 << 33 | 1 << 37 | 1 << 44 | 1 << 54
+
+fn units_in(text: [u8]) -> [u64; 2] {
+    if text.len > 256 { return EVERY }
+    var units = [0u64; 2]
+    for c in text {
+        if c >= 0x80 || c == b'\\' { return EVERY }
+        units[c as usize / 64] |= 1 << (c % 64) as u32
+    }
+    if units[1] & EVAL_UNITS == EVAL_UNITS { EVERY } else { units }
+}
+
+fn first_unit(mut vm: Vm, name: Value) -> u16
+    fails Thrown
+{
+    let Some(text) = name.string() else { return 0 }
+    let units = vm.chars(text)?
+    if units.len() == 0 { 0 } else { units.at(0) }
+}
+
+fn scope_of(mut vm: Vm, s: Gc<Scope>, text: [u8], mut told: Told) -> EvalScope
     needs Alloc
     fails Thrown
 {
@@ -485,10 +507,14 @@ fn scope_of(mut vm: Vm, s: Gc<Scope>, mut told: Told) -> EvalScope
         arguments: s.arguments
         field_init: s.field_init
     }
+    let units = if s.private_list().len == 0 { units_in(text) } else { EVERY }
     for e in s.entry_list() {
+        let name = Value { bits: e.name.bits }
+        let unit = first_unit(mut vm, name)?
+        let seen = is_hidden(e) || unit > 127 || units[unit as usize / 64] >> unit % 64 & 1 != 0
         out.entries.push(EvalEntry {
             ..e,
-            name: told_put(mut told, mut vm, Value { bits: e.name.bits })?
+            name: if seen { told_put(mut told, mut vm, name)? } else { UNTOLD }
         })
     }
     for p in s.private_list() {
@@ -525,7 +551,7 @@ fn eval_within(
     source.now().referrer = path_of(from)
     work_claim(mut vm, source, 0, source.bytes)?
     var told = Told {}
-    let scope = scope_of(mut vm, s, mut told)?
+    let scope = scope_of(mut vm, s, source.told(), mut told)?
     let made = eval_made(mut vm, source, scope, told) catch {
         e => fail refused(mut vm, source, e, false)
     }

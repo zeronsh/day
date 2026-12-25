@@ -10,13 +10,16 @@ use resolve.{
 }
 use unit.{
     Constant, EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY,
-    EvalEntry, EvalEnv, EvalPrivate, EvalScope, NONE, Span, Told
+    EvalEntry, EvalEnv, EvalPrivate, EvalScope, NONE, Span, Told, UNTOLD
 }
 
 pub const BIND_KINDS: [BindKind; 16] = [
     Var, Param, Let, Const, Class, Function, CatchParam, FnName, Import, Arguments, This, NewTarget,
     Callee, ScopeObject, EvalVars, Hidden
 ]
+
+@inline
+pub fn is_hidden(e: EvalEntry) -> bool { e.kind >= BindKind.Arguments as u8 }
 
 const ENV_KINDS: [EnvKind; 6] = [Scope, With, EvalVars, FnTop, Class, Header]
 
@@ -211,8 +214,10 @@ impl Resolver {
         var order: Vec<u32> = [NONE; s.entries.len]
         for env in s.envs { for i in env.entries.from..env.entries.to { order[i as usize] = 0 } }
         var made: Vec<BindingId> = [BindingId {}; s.entries.len]
+        let all = s.privates.len != 0 ||
+            self.tree.scope(self.tree.func(self.tree.root).body_scope).has_direct_eval
         for i in 0..s.entries.len {
-            if order[i] == NONE {
+            if order[i] == NONE && (all || self.is_named(s.entries[i], told)) {
                 made[i] = self.outer_binding(s.entries[i], i as u32, root, region, told)
             }
         }
@@ -245,6 +250,7 @@ impl Resolver {
                 id
             }
             for i in env.entries.from..env.entries.to {
+                if !all && !self.is_named(s.entries[i as usize], told) { continue }
                 made[i as usize] = self.outer_binding(s.entries[i as usize], i, home, region, told)
             }
             self.open_names(id, first)
@@ -282,6 +288,10 @@ impl Resolver {
             })
         }
         if outermost.is_none() { root } else { outermost }
+    }
+
+    fn is_named(self, e: EvalEntry, told: Told) -> bool {
+        is_hidden(e) || e.name != UNTOLD && self.tree.names.is_known(told.of(e.name))
     }
 
     fn outer_binding(
