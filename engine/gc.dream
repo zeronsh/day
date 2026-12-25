@@ -17,8 +17,8 @@ use platform.{
 use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack_mark}
 use stale.wipe_ask
 use sizes.{
-    BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE, MARK_WORDS,
-    SIZED_UNITS, SMALL_MOST, Words, class_for, class_units, units_for
+    BLOCK, BLOCK_GRANULES, Blocks, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE,
+    MARK_WORDS, SIZED_UNITS, SMALL_MOST, Words, class_for, class_units, units_for
 }
 use space.{ones_in, ones_new, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -86,7 +86,7 @@ pub struct Cycle {
     pub finals_old: usize = 0
     pub sweep_at: u32 = 0
     pub sweep_end: u32 = 0
-    pub free_before: u32 = 0
+    pub free_before: Blocks = Blocks { n: 0 }
 }
 
 pub struct Swept {
@@ -483,8 +483,10 @@ fn sweep_blocks(mut h: Heap, most: u32) {
         } else if info.state == FREE_BLOCK {
             n = max(info.link, 1)
         }
-        if LATE != 0 && !free && info.state == FREE_BLOCK { h.bury(b, n) }
-        if h.block(b).state == FREE_BLOCK && (LATE == 0 || h.unearth(b, n)) { h.append_span(b, n) }
+        if LATE != 0 && !free && info.state == FREE_BLOCK { h.bury(b, Blocks { n }) }
+        if h.block(b).state == FREE_BLOCK && (LATE == 0 || h.unearth(b, Blocks { n })) {
+            h.append_span(b, Blocks { n })
+        }
         b += n
     }
     h.cycle.sweep_at = b
@@ -522,7 +524,7 @@ fn sweep_done(mut h: Heap) {
         }
         h.pace.settled = total
         if h.below_limit(total) { h.limit_at = h.limit }
-        let grown = h.free_blocks() as i64 - h.cycle.free_before as i64
+        let grown = h.free_blocks().n as i64 - h.cycle.free_before.n as i64
         let spare = max((total + h.major_least()) / BLOCK as i64, grown)
         let over = max(h.soiled() - spare, 0)
         let kept = spare + min(over - over / 8, SPARE_MOST)
