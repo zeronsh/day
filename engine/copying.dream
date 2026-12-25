@@ -12,7 +12,7 @@ use layout.{
     SHAPE_SEALED, SLOW_ELEMENTS, Shape, Thrown
 }
 use property.is_ready_key
-use shape.{ACCESSOR, ENUMERABLE, PLAIN, ool_cap_for}
+use shape.{ACCESSOR, ENUMERABLE, PLAIN}
 use std.cpu.unlikely
 use step
 use step.{go, op, slow, sync}
@@ -71,10 +71,7 @@ fn clone_wide(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
         place +%= 1
     }
     let d = vm.dictionary_clone(s, s, in_order)?
-    let o = vm.object_new(vm.protos.object, from.cell.aux as usize)?
-    if o.cell.aux != from.cell.aux { return None }
-    vm.storage_grow(o, ool_cap_for(d, d.slots), 0)?
-    vm.set_shape(o, d)
+    let o = vm.object_alike(d)?
     slots_taken(mut vm, o, from, s, in_order)
     Some(o)
 }
@@ -109,19 +106,10 @@ fn clone_plain(mut vm: Vm, from: Gc<Object>) -> Gc<Object>?
         return None
     }
     for e in s.entries() { if e.attrs != PLAIN { return None } }
-    let above = vm.protos.object
-    let wide = ool_cap_for(s, s.slots)
-    let o = if wide == 0 {
-        vm.object_shaped(s)?
-    } else {
-        let blank = vm.object_new(above, from.cell.aux as usize)?
-        vm.storage_grow(blank, wide, 0)?
-        blank
-    }
-    if o.cell.aux != from.cell.aux { return None }
+    if s.cell.aux != from.cell.aux { return None }
+    let o = vm.object_alike(s)?
     row_taken(o, from, s.slots)
     for j in s.slots..o.cell.aux as u32 { o.slot(j).set(EMPTY) }
-    if wide != 0 { vm.set_shape(o, s) }
     barrier_cell(mut vm, o.cell())
     Some(o)
 }

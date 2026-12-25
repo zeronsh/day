@@ -228,6 +228,17 @@ impl Vm {
         o.now().bf = nothing()
         o
     }
+    pub fn object_alike(mut self, s: Gc<Shape>) -> Gc<Object>
+        fails Thrown
+    {
+        let ool = ool_cap_for(s, s.slots)
+        if ool == 0 { return self.object_shaped(s)? }
+        let fresh = self.storage_new(ool, 0)?
+        let o = self.object_shaped(s)?
+        o.now().bf = fresh.bf as usize
+        o.extent().write(Extent { len: 0, cap: fresh.cap })
+        o
+    }
     pub fn object_new(mut self, proto: Link<Object>, inline_cap: usize = 4) -> Gc<Object>
         fails Thrown
     {
