@@ -5,7 +5,10 @@ import { patterns } from "./patterns.mjs";
 import { arrays, buffers, globals, ic } from "./objects.mjs";
 import { async, gc, iterators, syntax } from "./protocols.mjs";
 import { edges } from "./edges.mjs";
+import { bigints } from "./bigints.mjs";
 import { builtins } from "./builtins.mjs";
+import { closing } from "./closing.mjs";
+import { copies } from "./copies.mjs";
 import { counted } from "./counted.mjs";
 import { early } from "./early.mjs";
 import { paths } from "./paths.mjs";
@@ -14,7 +17,9 @@ import { order } from "./order.mjs";
 import { members } from "./members.mjs";
 import { modules } from "./modules.mjs";
 import { scopes } from "./scopes.mjs";
+import { sets } from "./sets.mjs";
 import { sites } from "./sites.mjs";
+import { steps } from "./steps.mjs";
 import { arith, dates, json, numbers, regexp, strings } from "./values.mjs";
 
 const DEAD = `if (NEVER) { ${"ZZ = ZZ + NEVER; ".repeat(9000)}}`;
@@ -59,6 +64,11 @@ export const PROFILES = {
   counted,
   paths,
   matches,
+  bigints,
+  closing,
+  copies,
+  sets,
+  steps,
   long,
 };
 
