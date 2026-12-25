@@ -96,12 +96,12 @@ static void forked(library *of) {
 	worked(of, vm);
 	of->day_free(vm);
 }
+#ifdef __linux__
 static bool is_loaded(const char *path) {
 	void *there = NULL;
 	for (int i = 0; i < 2; i++) if ((there = dlopen(path, RTLD_NOW | RTLD_NOLOAD))) dlclose(there);
 	return there != NULL;
 }
-#ifdef __linux__
 static size_t held(void) {
 	size_t pages = 0;
 	FILE *f = fopen("/proc/self/statm", "r");
@@ -110,6 +110,7 @@ static size_t held(void) {
 	return pages * (size_t)getpagesize() >> 20;
 }
 #else
+static bool is_loaded(UNUSED const char *path) { return false; }
 static size_t held(void) { return 0; }
 #endif
 #endif

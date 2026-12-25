@@ -31,7 +31,7 @@ settled() {
       grep -q ownsync "$work/older.o" || return 0
       renamed 's/\0_os_sync_(?=wa)/\0_ownsync_/g == 4 or die "the runtime waits and wakes in another way\n"'
       renamed 's/(\x32\0\0\0\x18\0\0\0\x01\0\0\0)\0\0\x0e\0/$1\0\0\x0b\0/g == 1 or die "the object asks for another macOS\n"' ;;
-    *) renamed 's/\0__cxa_thread_atexit_impl\0/\0own_called_at_thread_end\0/ == 1 or die "the runtime hears the end of a thread in another way\n"' ;;
+    *) renamed 's/\0__cxa_thread_atexit_impl\0/\0own_called_at_thread_end\0/g == 1 or die "the runtime hears the end of a thread in another way\n"' ;;
   esac
 }
 
