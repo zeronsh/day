@@ -118,6 +118,7 @@ pub struct Binding {
     pub sorted: bool = false
     pub guarded: bool = false
     late: bool = false
+    pub plain: bool = false
     pub init_tick: u32 = 0
     pub noted: u32 = 0
     in_loop: LoopId = LoopId {}
@@ -226,6 +227,8 @@ pub struct Fn {
     pub args_counted: bool = false
     pub waits: bool = false
     late: bool = false
+    declared: bool = false
+    loops: bool = false
     apart: bool = true
     pub field_count: u8 = 0
     pub waiting: u32 = 0
@@ -320,6 +323,7 @@ pub struct Resolver {
     pub defers_late: bool = false
     only_late: bool = false
     has_late: bool = false
+    hopeful: Vec<FnId> = []
     mostly_called: bool
     pub again: bool = false
     pub known: [u32] = []
@@ -794,6 +798,12 @@ impl Resolver {
         if kind == Module { self.fix_module_bindings(env, body) }
         self.settle_self_refs()
         self.follow_calls()
+        for i in 0..self.hopeful.len {
+            let f = self.hopeful[i]
+            if !self.fns[f.at as usize].waits && self.asks_soon(f) {
+                self.fns[f.at as usize].waits = true
+            }
+        }
         f
     }
 
@@ -1293,6 +1303,12 @@ impl Resolver {
         self.fns[f.at as usize].late = self.has_late && self.asks_early(f)
         let waits = self.may_wait(f)
         self.fns[f.at as usize].waits = waits
+        if self.defers && !self.again && self.fns[f.at as usize].declared {
+            let late = self.fns[f.at as usize].late
+            self.fns[f.at as usize].late = true
+            if self.fns[f.at as usize].loops && (waits || self.may_wait(f)) { self.hopeful.push(f) }
+            self.fns[f.at as usize].late = late
+        }
         if self.fns[outer.at as usize].apart { return }
         let size = self.length_of(self.fns[f.at as usize].func)
         self.fns[outer.at as usize].waiting += if waits {
@@ -1325,6 +1341,28 @@ impl Resolver {
             }
             i += 2
         }
+    }
+
+    fn asks_soon(self, f: FnId) -> bool {
+        let made = self.fn_at(f)
+        let list = self.pool.of(made.free)
+        for i in 0..list.len / 2 {
+            let b = BindingId { at: list[i * 2] }
+            let at = self.at(b)
+            if at.literal.is_some() && self.is_soon(f, b, list[i * 2 + 1] % 2 == 1) {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn is_soon(self, f: FnId, b: BindingId, tdz: bool) -> bool {
+        let at = self.at(b)
+        self.fn_at(f).declared &&
+            !at.global &&
+            (tdz || at.needs_undefined) &&
+            (at.kind == Const || at.kind == Let || at.kind == Var) &&
+            self.home(b) == self.fn_at(f).parent
     }
 
     fn asks_early(self, f: FnId) -> bool {
@@ -1501,6 +1539,7 @@ impl Resolver {
             made.create_tick = tick
             made.create_loop = on_loop
             made.create_region = region
+            made.declared = true
         }
         self.bindings[b.at as usize].self_fn = f
         self.walk_function(f)
@@ -1738,7 +1777,10 @@ impl Resolver {
         self.loops.push(Loop { parent, start_tick: self.tick })
         let l = LoopId { at: self.loops.len as u32 - 1 }
         self.fns[self.now.at as usize].on_loop = l
-        if parent.at == 0 { self.fns[self.now.at as usize].in_loop = l }
+        if parent.at == 0 {
+            self.fns[self.now.at as usize].in_loop = l
+            self.fns[self.now.at as usize].loops = true
+        }
         self.tick += 1
         (l, self.region_push())
     }
@@ -1989,6 +2031,7 @@ impl Resolver {
         if simple && kind == Const {
             let b = self.ref_binding(self.ref_of(target))
             let known = self.literal_of(init)
+            self.bindings[b.at as usize].plain = known.is_some() || !self.is_never_plain(init)
             if !self.bindings[b.at as usize].global || !self.code_ran {
                 self.bindings[b.at as usize].literal = known
             } else if known.is_some() {

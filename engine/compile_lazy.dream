@@ -11,7 +11,7 @@ use compile_eval.BIND_KINDS
 use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World}
 use unit.{
     Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
-    FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST, Upvalue,
+    FREE_SOON, FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST, Upvalue,
     Waiting
 }
 
@@ -82,6 +82,8 @@ impl Compiler {
             free.flags += FREE_MODULE
             free.value = Constant.of(Module, self.module_slot(b))
             up = BindingId {}
+        } else if (at.plain || at.literal.is_some()) && self.r.is_soon(f, b, tdz) {
+            free.flags += FREE_SOON
         }
         if global { up = BindingId {} }
         match kind {

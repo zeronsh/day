@@ -24,7 +24,7 @@ use std.intrinsics.size_of
 use string.{new_narrow, new_wide, text_of_bytes}
 use throw.syntax_error
 use unit.{
-    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE,
+    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE, FREE_SOON,
     FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span, Unit, Upvalue
 }
 use value.{EMPTY, UNDEFINED, Value}
@@ -502,6 +502,22 @@ fn code_new(mut vm: Vm, l: Load, n: u32) -> Gc<Code>
         code_fill(mut vm, l, c, f, l.unit.upvalues_of(f))?
     }
     c
+}
+
+pub fn code_own(mut vm: Vm, c: Gc<Code>) -> Gc<Code>
+    fails Thrown
+{
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    var soon = false
+    for x in wait.known() { soon = soon || x.flags & FREE_SOON != 0 }
+    if !soon { return c }
+    let own: Gc<Code> = alloc(mut vm, CODE_BYTES, CODE)?.to()
+    let cell = own.cell
+    own.write(Code { ..c.it(), cell })
+    unloaded(mut vm, own, (c.k.link(1).bits / 8) as u32, upvalues_of(c), 2)?
+    own.k.put(0, wait.cell().value())
+    barrier_cell(mut vm, own.cell())
+    own
 }
 
 fn code_fill(mut vm: Vm, l: Load, c: Gc<Code>, f: Function, upvalues: [Upvalue])

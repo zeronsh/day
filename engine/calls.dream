@@ -26,7 +26,9 @@ use step
 use step.{plain_row, Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
 use table.TABLE
 use throw.{not_callable, range_error, type_error, reference_error}
-use unit.{ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE}
+use unit.{ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE, LAZY}
+use gc.barrier_cell
+use load.code_own
 use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
@@ -926,9 +928,19 @@ pub fn closure_here(mut vm: Vm, r: Regs, n: u32) -> Gc<Function>
     fails Thrown
 {
     let parent = callee_of(r)
-    let code = parent.code.inner(n)
+    let shared = parent.code.inner(n)
+    let code = if shared.closure == 0 && shared.flags & LAZY != 0 {
+        code_own(mut vm, shared)?
+    } else {
+        shared
+    }
     let f = closure_new(mut vm, code)?
     closure_fill! {}
+    if code != shared {
+        shared.now().closure = code.closure
+        code.k.put(1, f.value())
+        barrier_cell(mut vm, code.cell())
+    }
     f
 }
 

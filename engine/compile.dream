@@ -14,7 +14,7 @@ use raw.{held_at, here, place}
 use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
 use image_write.{Keep, write}
 use first_load.{load_begins, load_ends}
-use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
+use layout.{Box, Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
 use parser.{Form, Goal, Options}
 use resolve.{BindKind, World}
@@ -38,7 +38,7 @@ use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
-    FREE_MODULE, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told
+    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, LAZY, METHOD, STRICT, Told
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -332,13 +332,31 @@ fn told_put(mut told: Told, mut vm: Vm, v: Value) -> Constant
     told.end()
 }
 
+fn given(c: Gc<Code>, x: Known) -> Value? {
+    if c.n_k < 2 { return None }
+    let f: Gc<Function> = Gc.at(c.k.pick(1).bits)
+    let held = Regs { at: f.bits + 32 }.pick(x.upvalue as u64)
+    let v = plain(if x.flags & FREE_BOXED != 0 { Gc<Box>.at(held.bits).value } else { held })?
+    if v == UNDEFINED && x.kind == BindKind.Var as u8 { None } else { Some(v) }
+}
+
+fn turns_known(c: Gc<Code>, wait: Gc<Wait>) -> bool {
+    var soon = false
+    for x in wait.known() {
+        if x.flags & FREE_SOON == 0 { continue }
+        soon = true
+        if given(c, x) is Some(_) { return true }
+    }
+    soon && c.n_k < 2
+}
+
 fn compile_again(mut vm: Vm, c: Gc<Code>)
     fails Thrown
 {
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
     let source: Gc<Source> = Gc.at(c.source.bits)
     let own = own_length(wait.inside(), c.to - c.from)
-    if wait.f != 0 && vm.later.has(source.link()) {
+    if wait.f != 0 && vm.later.has(source.link()) && !turns_known(c, wait) {
         work_claim(mut vm, source, c.from as u64, c.to as u64)?
         if vm.later.has(source.link()) { return compile_later(mut vm, c, wait.f)? }
     }
@@ -349,7 +367,9 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     var free: Vec<Free> = []
     for x in wait.known() {
         var (found, flags) = (x.value, x.flags)
-        let known = if flags & FREE_MODULE != 0 {
+        let known = if flags & FREE_SOON != 0 {
+            given(c, x)
+        } else if flags & FREE_MODULE != 0 {
             bound(source, x.value.to_int() as u32)
         } else if flags & (FREE_GLOBAL | FREE_LITERAL) == FREE_GLOBAL &&
             x.kind == BindKind.Const as u8
@@ -360,7 +380,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
         }
         if known is Some(v) {
             found = v
-            flags = flags & ~(FREE_MODULE | FREE_TDZ) | FREE_LITERAL
+            flags = flags & ~(FREE_MODULE | FREE_SOON | FREE_TDZ) | FREE_LITERAL
         }
         let value = if flags & FREE_MODULE != 0 {
             Constant.of(Module, found.to_int() as u32)
