@@ -12,7 +12,7 @@ only: a panic still says what went wrong, but no longer where, since many places
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
-WORTH, FAR_WORTH, PAIR_AHEAD = 5, 6, 9
+WORTH, FAR_WORTH, PAIR_AHEAD, NEAR_BY = 5, 6, 9, 850_000
 STOPS = 0xD43FE000
 OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
@@ -75,7 +75,12 @@ def keeps_flags(w):
 def fields(w): return w & 31, w >> 5 & 31, w >> 10 & 31, w >> 16 & 31
 
 
-def may_write(w, register): return register in (fields(w)[:3] + fields(w)[3:] if reaches_memory(w) else (w & 31,))
+def writes_nothing(w):
+    if bits_of(w): return not is_literal(w)
+    return w & 0x3BC00000 in (0x39000000, 0x29000000) or w & 0x3BE00C00 in (0x38000000, 0x38200800)
+
+
+def may_write(w, register): return not writes_nothing(w) and register in (fields(w)[:3] + fields(w)[3:] if reaches_memory(w) else (w & 31,))
 
 
 def fills_with_zeros(w):
@@ -88,6 +93,16 @@ def fills_with_zeros(w):
 def without_extension(w):
     if w & 0x3B20EC00 == 0x38204800: return w | 0x2000, w >> 16 & 31
     if w & 0xBFE0FC00 == 0x8B204000 and 31 not in (w & 31, w >> 5 & 31): return w & 0xDF00FFFF & ~0x200000 & ~0xFC00 | w & 0x1F0000, w >> 16 & 31
+    return None
+
+
+def only_extends(w): return w & 0xFFE0FFE0 == 0x2A0003E0 and w >> 16 & 31 == w & 31 != 31
+
+
+def narrowed(w):
+    if w & 0xFFE0FFE0 == 0xAA0003E0: return w & 0x7FFFFFFF
+    if w & 0xFFC00000 == 0xF9400000 and w >> 10 & 0xFFF < 2048 and w & 31 != w >> 5 & 31: return 0xB9400000 | (w >> 10 & 0xFFF) << 11 | w & 0x3FF
+    if w & 0xFFE00C00 == 0xF8400000 and w & 31 != w >> 5 & 31: return w ^ 0x40000000
     return None
 
 
@@ -149,6 +164,10 @@ def knows_return(w):
     if w & 0x1F800000 == 0x12800000: return w & 31 == 30
     if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 30 in fields(w)[:2]
     return 30 in fields(w)
+
+
+def is_tested(w): return w & 0xFF000010 == 0x54000000 and w & 14 != 14 or w & 0x7E000000 == 0x34000000
+def opposite(w): return w ^ (1 if w >> 24 == 0x54 else 1 << 24)
 
 
 def paired_with(w):
@@ -274,19 +293,27 @@ class Function:
         return len(gone)
 
     def extended(self):
-        used, items, gone = self.used(), self.items, 0
+        used, items, gone, whole = self.used(), self.items, 0, set()
         for i, item in enumerate(items):
-            found = None if item.ties else without_extension(item.word)
+            own = only_extends(item.word)
+            found = None if item.ties else (None, item.word & 31) if own else without_extension(item.word)
             if not found or found[1] == 31: continue
             word, register = found
             j = i
             while j > 0 and items[j].old not in used and not is_last(items[j - 1].word) and not leaves(items[j - 1].word):
                 j -= 1
-                if may_write(items[j].word, register): break
+                if j not in whole and may_write(items[j].word, register): break
             else: continue
-            if items[j].word & 31 != register or items[j].ties or not fills_with_zeros(items[j].word): continue
-            item.word = word
+            if items[j].word & 31 != register or items[j].ties: continue
+            if not fills_with_zeros(items[j].word):
+                unread = not any(bits_of(one.word) or one.aim is not None or register in fields(one.word) for one in items[j + 1:i])
+                less = narrowed(items[j].word) if own and unread else None
+                if less is None: continue
+                items[j].word = less
+            if own: whole.add(i)
+            else: item.word = word
             gone += 1
+        self.items = [item for i, item in enumerate(items) if i not in whole]
         return gone
 
     def drops(self, i, register):
@@ -594,6 +621,19 @@ class Function:
             self.items = out
             self.sweep()
 
+    def straight(self, near):
+        index, used, gone = {item.old: item for item in self.items}, self.used(), set()
+        lone = lambda item: item is not None and is_jump(item.word) and not item.ties and not isinstance(item.aim, tuple) and not self.inside(item.aim) and near(self.start, item.aim)
+        for i, item in enumerate(self.items):
+            if not is_tested(item.word) or item.ties or not self.inside(item.aim): continue
+            goal, after = index.get(self.aim_of(item)), self.items[i + 1:i + 3]
+            if lone(goal): item.aim = goal.aim
+            elif len(after) == 2 and goal is after[1] and lone(after[0]) and after[0].old not in used:
+                item.word, item.aim = opposite(item.word), after[0].aim
+                gone.add(after[0].old)
+        self.items = [item for item in self.items if item.old not in gone]
+        self.sweep()
+
     def exits(self):
         for i, item in enumerate(self.items):
             if is_trap(item.word): yield i, i
@@ -713,6 +753,9 @@ def stopping(words, starts, ties, reasons):
 
 
 def squeeze(words, size, names, ties, reasons):
+    front = handlers.read_heat()[0]
+    stands = lambda a: (0, a) if handlers.told(names.get(a, "")) in front else (a,)
+    near = lambda a, b: all(abs(x - y) < NEAR_BY for x in stands(a) for y in stands(b))
     starts = sorted(a for a in names if a < size)
     words, stop = stopping(words, starts, ties, reasons)
     reason_of, traps = {words[a // 4]: reason for a, reason in reasons.items()}, {}
@@ -733,6 +776,7 @@ def squeeze(words, size, names, ties, reasons):
             if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
             folds += f.folded()
             f.merge(is_rare(names[start]))
+            f.straight(near)
             functions.append(f)
         except Odd as why:
             odd[str(why)] += 1

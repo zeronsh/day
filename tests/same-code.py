@@ -99,13 +99,22 @@ class Values:
         terms = collections.defaultdict(int)
         for t, k in x:
             node = self.nodes[t]
-            if node[0] == "z":
-                d, y = self.linear(node[1])
+            if node[0] == "z" or node[0] == "ld" and node[2] == 8:
+                d, y = self.linear(node[1] if node[0] == "z" else self.loaded(node[1], 4, node[3]))
                 c += d * k
                 for u, n in y: terms[u] += n * k
             else: terms[t] += k
         inner = self.sum(c, terms, M32)
         return inner if self.is_short(inner) else self.make(("z", inner))
+
+    def loaded(self, memory, size, address):
+        for _ in range(32):
+            node = self.nodes[memory]
+            if node[0] != "st": break
+            if node[3] == address and node[2] >= size: return self.low(node[4], size)
+            if not self.apart(address, size, node[3], node[2]): break
+            memory = node[1]
+        return self.make(("ld", memory, size, address))
 
     def low(self, a, size):
         if size == 8: return a
@@ -277,14 +286,7 @@ class Side:
             if node[0] == "+" and node[2] == ((self.text, 1),):
                 value = self.image.constant(node[1], size)
                 if value is not None: return v.const(value)
-        memory = s[MEM]
-        for _ in range(32):
-            node = v.nodes[memory]
-            if node[0] != "st": break
-            if node[3] == address and node[2] == size == 8: return node[4]
-            if not v.apart(address, size, node[3], node[2]): break
-            memory = node[1]
-        return v.make(("ld", memory, size, address))
+        return v.loaded(s[MEM], size, address)
 
     def store(self, v, s, address, size, value):
         value = self.point(v, value)
@@ -1335,7 +1337,7 @@ class Uses:
                         elif type(tail) is str: after = after & ~(self.loose | self.loose << 128) | mask_of(range(TAKES.get(tail, 8)))
                         elif tail in image.starts:
                             m = image.starts[tail]
-                            if kind != "call": after |= self.out[n] if kind == "jump" else 0
+                            if kind != "call": after |= self.out[n]
                             self.users[m].add(n)
                             if self.back(after, m): work.add(m)
                             after = (after if kind == "if" else after & ~(self.writes[m] | self.writes[m] << 128)) | self.need[m]
@@ -1554,7 +1556,7 @@ class Check:
                 if seen is None: return pc, ("merge",)
                 seen.append((pc, list(s)))
             first = False
-            op = ("ret", 30) if pc == AWAY else side.at(pc)
+            op = ("ret", 30) if pc == AWAY else ("jump", AWAY - pc) if pc < AWAY else side.at(pc)
             if type(op) is not tuple:
                 op(v, s)
                 pc += 4
@@ -1564,8 +1566,9 @@ class Check:
             if kind == "if":
                 e = op[2](v, s)
                 known = facts.truth(v, e)
-                if known is None: return pc, ("if", e, op[1], pc + 4)
-                pc = op[1] if known else pc + 4
+                goal = AWAY - op[1] if starts.get(op[1], self.number) != self.number else op[1]
+                if known is None: return pc, ("if", e, goal, pc + 4)
+                pc = goal if known else pc + 4
             elif kind == "jump":
                 if type(op[1]) is str or op[1] in starts: return pc, ("call", op[1])
                 pc = op[1]
