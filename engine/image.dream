@@ -1,4 +1,5 @@
-use verify.flaw_of
+use peephole.TURNS
+use verify.{flaw_of, mark_again}
 use module_scan.ExportKind
 use texts.hash_units
 use module_scan.ExportKind
@@ -18,6 +19,7 @@ pub const TAIL: usize = 16
 
 pub const IS_MODULE: u32 = 1
 pub const HAS_SOURCE: u32 = 2
+pub const HAS_TURNS: u32 = 4
 
 const MOST_BIND_KIND: u32 = 15
 const MOST_PROPERTY_KIND: u32 = 8
@@ -403,6 +405,7 @@ impl Image {
         r.sound()?
         let code_from = unit.code.len
         read_instructions(mut r, words, mut unit.code)?
+        if (self.flags & HAS_TURNS != 0) != TURNS { mark_again(mut unit.code[code_from..]) }
         let read = Read {
             code: span(code_from, unit.code.len)
             constants: span(constants_from, unit.constants.len)

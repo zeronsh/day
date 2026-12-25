@@ -8,7 +8,7 @@ use compile_func.{
     ARGS_COUNT, ARGS_KEEP, ARGS_MAPPED, ARGS_PASS, ARGS_UNMAPPED, ARGS_UNMAPPED_CALLEE, KEPT_ROOM
 }
 use compiler.CHECK_UNBOUND_THIS
-use peephole.{NOBODY, fused_op, mark_in, mark_of, shift_in, turn_bit}
+use peephole.{NOBODY, fused_op, mark_in, mark_of, marked, shift_in, turn_bit}
 use resolve.EnvKind
 use unit
 use unit.{
@@ -148,6 +148,23 @@ fn words_of(i: Ins) -> usize
     ensures result >= 1 && result <= 256
 {
     1 + SHAPES[min(i.op_byte() as usize, SHAPES.len - 1)].words as usize
+}
+
+@cold
+@noinline
+pub fn mark_again(mut code: [Ins]) {
+    var (at, given, turns) = (0usize, NOBODY, 0u32)
+    while at < code.len
+        decreases code.len -| at
+    {
+        let op = plain(code[at].op() else { Nop })
+        let i = if op == Call || op == CallThis { marked(code[at], 0) } else { code[at] }
+        let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
+        code[at] = marked(i, mark_of(i, op, given, turns, n))
+        given = i.a() as u32
+        turns = turns ^ turn_bit(op)
+        at += words_of(i)
+    }
 }
 
 @noinline

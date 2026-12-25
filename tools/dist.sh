@@ -99,6 +99,14 @@ try() {
   printf '#!/bin/sh\nexec %s %s "$@"\n' "$run" "$here/$out/bin/$program" > "$work/run-$1"
   chmod +x "$work/run-$1"
   sh tests/smoke.sh "$work/run-$1" > "$work/smoke.log" 2>&1 || { tail -20 "$work/smoke.log"; echo "$1: FAILED"; return 1; }
+  native=$here/$dist/day-linux-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')/bin/day
+  if [ -x "$native" ]; then
+    for script in every_piece_of_syntax classes generators; do
+      (cd tests/smoke && "$native" --compile $script.js > "$here/$work/native.day" && "$here/$work/run-$1" --compile $script.js > "$here/$work/other.day") &&
+        "$native" "$work/other.day" | cmp - tests/smoke/$script.out && "$work/run-$1" "$work/native.day" | tr -d '\r' | cmp - tests/smoke/$script.out ||
+        { echo "$1: FAILED compiled code from another machine: $script"; return 1; }
+    done
+  fi
   extra=; case $1 in *-musl) extra=-static ;; linux-*) extra="-ldl -lpthread -lm" ;; esac
   ways=host-static
   $cc -O1 -DBUDGET=2000 -Iinclude tests/embed/host.c "$out/lib/libday.a" $extra -o "$work/host-static.exe"

@@ -1,8 +1,9 @@
+use peephole.TURNS
 use texts.hash_units
 use image.is_index
 use names.Name
 use bytecode.{Op, SHAPES}
-use image.{HAS_SOURCE, HEADER, IS_MODULE, MAGIC, TAIL, VERSION}
+use image.{HAS_SOURCE, HAS_TURNS, HEADER, IS_MODULE, MAGIC, TAIL, VERSION}
 use names.Names
 use pool.Index
 use texts.units_of
@@ -347,11 +348,11 @@ pub fn write(unit: Unit, names: Names, name: [u8], keep: Keep = Source) -> Vec<u
         heads: [0; unit.functions.len]
     }
     w.image.resize(HEADER, 0)
-    var flags = 0u32
+    var flags = if TURNS { HAS_TURNS } else { 0u32 }
     var module = 0u32
     if unit.module is Some(m) {
         w.write_module(from, m)
-        flags = IS_MODULE
+        flags += IS_MODULE
         module = w.image.len as u32
         w.image.extend(w.body)
     }

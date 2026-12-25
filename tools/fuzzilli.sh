@@ -44,6 +44,8 @@ setup() {
   profiles=$work/src/Sources/Fuzzilli/Profiles
   cp tests/fuzz/fuzzilli/DayProfile.swift "$profiles/"
   grep -q '"day": dayProfile' "$profiles/Profile.swift" || sed -i 's/^public let profiles = \[/&\n    "day": dayProfile,/' "$profiles/Profile.swift"
+  parser=$work/src/Sources/Fuzzilli/Compiler/Parser
+  [ -d "$parser/node_modules" ] || (cd "$parser" && npm install --ignore-scripts --no-audit --no-fund >/dev/null)
   (cd "$work/src" && PATH="$work/swift/usr/bin:$PATH" swift build -c release > "$work/build.log" 2>&1) || { grep error: "$work/build.log" | tail -5; exit 1; }
 }
 
@@ -69,16 +71,16 @@ build() {
 }
 
 seeds() {
-  mkdir -p "$work/seeds"
-  parser=$work/src/Sources/Fuzzilli/Compiler/Parser
-  [ -d "$parser/node_modules" ] || (cd "$parser" && npm install --ignore-scripts --no-audit --no-fund >/dev/null)
+  rm -rf "$work/seeding"; mkdir -p "$work/seeding"
   { ls "$root"/tests/smoke/*.js "$root"/tests/builtins/*.js "$root"/tests/semantics/*.js "$root"/tests/fuzz/corpus/*.js
     find "$tests/built-ins" "$tests/language/expressions" "$tests/language/statements" -name '*.js' | grep -vE 'Temporal|FIXTURE|dstr|module|agent' | sort | awk 'NR % 40 == 0'
   } | xargs -P "$(nproc)" -I{} sh -c '
     name=$(printf %s "$2" | tr -c "A-Za-z0-9\n" _)
-    cp "$2" "$1/seeds/$name.js"
-    timeout 30 "$1/src/.build/release/FuzzILTool" --compile "$1/seeds/$name.js" >/dev/null 2>&1 || true
-    rm "$1/seeds/$name.js"' - "$work" {}
+    cp "$2" "$1/seeding/$name.js"
+    timeout 30 "$1/src/.build/release/FuzzILTool" --compile "$1/seeding/$name.js" >/dev/null 2>&1 || true
+    rm "$1/seeding/$name.js"' - "$work" {}
+  [ "$(ls -A "$work/seeding")" ] || { echo "no script became a seed" >&2; exit 1; }
+  mv "$work/seeding" "$work/seeds"
 }
 
 run() {
