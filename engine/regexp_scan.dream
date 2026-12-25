@@ -286,10 +286,13 @@ impl Ranges {
 }
 
 @inline
-fn large_of(v: Simd<u8, 32>) -> Simd<u8, 32> {
+fn small_of(v: Simd<u8, 32>) -> Simd<u8, 32> {
     let units: Simd<u16, 16> = v.view_as()
-    (units >> 8).lanes_ne(Simd.splat(0u16)).view_as()
+    (units >> 8).lanes_eq(Simd.splat(0u16)).view_as()
 }
+
+@inline
+fn none_of(v: Simd<u8, 32>) -> Simd<u8, 32> { v.lanes_eq(Simd.splat(0u8)) }
 
 pub struct Sought {
     table: Table
@@ -303,7 +306,7 @@ impl Sought {
     }
     @inline
     fn others(self, w: Window) -> Simd<u8, 32> {
-        (self.table.double().others(w.v) | large_of(w.v)) & self.ranges.outside(w.v)
+        none_of(self.table.double().marked(w.v) & small_of(w.v)) & self.ranges.outside(w.v)
     }
     @inline
     pub fn members<const W: usize>(self, w: Window) -> Hits {
@@ -420,11 +423,12 @@ impl DoubleTable {
         DoubleTable { low: Simd.splat(0u8), high: Simd.splat(0u8), powers: Simd.splat(0u8) }
     }
     @inline
-    fn others(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
+    fn others(self, v: Simd<u8, 32>) -> Simd<u8, 32> { none_of(self.marked(v)) }
+    @inline
+    fn marked(self, v: Simd<u8, 32>) -> Simd<u8, 32> {
         if on_arm() {
             let table = Table { low: self.low.low(), high: self.high.low() }
-            let marked: Simd<u8, 32> = table.marked(v.low()).join(table.marked(v.high()))
-            return marked.lanes_eq(Simd.splat(0u8))
+            return table.marked(v.low()).join(table.marked(v.high()))
         }
         let halves: Simd<u16, 16> = v.view_as()
         let shifted: Simd<u8, 32> = (halves >> 3).view_as()
@@ -432,7 +436,7 @@ impl DoubleTable {
         let signs: Simd<i8, 32> = v.view_as()
         let above: Simd<u8, 32> = signs.lanes_lt(Simd.splat(0i8)).view_as()
         let kept = above.select(self.high.lookup(row), self.low.lookup(row))
-        (kept & self.powers.lookup(v & Simd.splat(7u8))).lanes_eq(Simd.splat(0u8))
+        kept & self.powers.lookup(v & Simd.splat(7u8))
     }
 }
 
@@ -744,8 +748,10 @@ pub fn find_vague<const WANT: usize>(text: [u8], from: usize, set: Words, leads:
     {
         if unit_at<2>(text, p) < 256 {
             let w = window_or_edge<2>(text, p)
-            let other = table.others(w.v)
-            let hits = Hits.of_wide(large_of(w.v) | if WANT == 1 { ~other } else { other })
+            let (marked, small) = (table.marked(w.v), small_of(w.v))
+            let hits = Hits.of_wide(
+                if WANT == 1 { ~(none_of(marked) & small) } else { none_of(marked & small) }
+            )
             p += min(hits.first<2>(), min(2 * LANES, text.len - p))
             if text.len - p < 2 { return text.len }
         }
