@@ -9,5 +9,7 @@ for (const own of [false, true]) for (const [name, f] of Object.entries({
   mapped: (s) => Iterator.from(s).map((x) => x * 2).drop(1).next(),
   all: (s) => Iterator.from(s).drop(9).next(),
   endless: (s) => Iterator.from(s).drop(Infinity).next(),
+  delegated: (s) => (function* () { yield* s; })().drop(2).take(1).toArray(),
+  passedOn(s) { const [, a, , b] = (function* () { yield* s; })(); return [a, b]; },
   generated: () => (function* () { yield 1; yield 2; yield 3; })().drop(1).toArray(),
 })) { const r = JSON.stringify(f(source(own))); p(name, own, r, log.splice(0).join("")); }

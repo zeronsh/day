@@ -6,18 +6,18 @@ use calls.{
     STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_instead,
     op_unwind, place_of, stack_low, too_deep
 }
-use cursor.{outcome, outcome_open}
+use cursor.outcome
 use elements.nothing
 use frame.{Pc, Regs, table_of}
 use gc.{alloc_headed, barrier_cell, keep_no_more}
 use instance.{instance_find, instance_store}
-use iterate.is_quick
+use iterate.{is_quick, outcome_taken}
 use jobs.{Job, What, job_push, job_take, jobs_rest}
 use layout.{
     ASYNC_GENERATOR, CLASS_CTOR, FUNCTION, Function, GENERATOR, Gc, Generator, INTERNAL, Instance,
     Link, Object, Outcome, Promise, Reaction, Thrown
 }
-use loops.{op_iter_next_slow, settle}
+use loops.{SKIPS, op_iter_next_slow, settle}
 use promise.{
     ANSWERS, FULFILLED, PENDING, capability_settle, await_on, await_target, exception_take,
     promise_new, promise_resolve, promise_settle, ours_already
@@ -397,12 +397,12 @@ pub fn generator_resume(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Val
     if kind == RETURN { v } else { UNDEFINED }
 }
 
-pub fn generator_step(mut vm: Vm, g: Gc<Generator>) -> Value
+pub fn generator_step(mut vm: Vm, g: Gc<Generator>, skips: bool = false) -> Value
     fails Thrown
 {
     let v = generator_resume(mut vm, g, NEXT, UNDEFINED)?
     if g.state == ENDED { return EMPTY }
-    if g.raw { outcome_open(mut vm, v)? } else { v }
+    if g.raw { outcome_taken(mut vm, v, skips)? } else { v }
 }
 
 pub fn generator_collect(mut vm: Vm, g: Gc<Generator>, list: Gc<Object>)
@@ -437,7 +437,7 @@ fn deliver(mut vm: Vm, r: Regs, v: Value, done: bool, raw: bool)
     let got: Result<Value, Thrown> = if done {
         Ok(EMPTY)
     } else if raw {
-        try outcome_open(mut vm, v)
+        try outcome_taken(mut vm, v, site.x() == SKIPS)
     } else {
         Ok(v)
     }

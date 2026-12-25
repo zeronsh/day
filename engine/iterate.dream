@@ -18,7 +18,7 @@ use frame.{Regs, Slot}
 use gc.{barrier, barrier_cell}
 use near.load_at
 use key.Key
-use generator.generator_collect
+use generator.{generator_collect, generator_step}
 use layout.{
     ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction,
     PropEntry, Object, PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
@@ -296,17 +296,20 @@ pub fn skip_by(mut vm: Vm, iter: Value, next: Value) -> Value
         at = it.a
         by = it.c
     }
+    if by == Value.int(GENERATED) { return generator_step(mut vm, Gc.at(at.bits), true)? }
     if by.is_int() { return step_by(mut vm, at, by)? }
     let r = call(mut vm, by, at, [])?
-    if iterate_skip(mut vm, r)? { DONE } else { UNDEFINED }
+    outcome_taken(mut vm, r, true)?
 }
 
-pub fn iterate_skip(mut vm: Vm, r: Value) -> bool
+@noinline
+pub fn outcome_taken(mut vm: Vm, r: Value, skips: bool) -> Value
     fails Thrown
 {
+    if !skips { return outcome_open(mut vm, r)? }
     if !r.is_object() { fail type_error(mut vm, "Iterator result %v is not an object", r) }
     let key = vm.names.done
-    get_known(mut vm, r, key)?.truthy()
+    if get_known(mut vm, r, key)?.truthy() { DONE } else { UNDEFINED }
 }
 
 pub fn iterate_end(mut vm: Vm, it: Iterate)
@@ -389,7 +392,11 @@ fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
     let (first, to) = (units_place(units), Regs { at: list.element(0).at })
     var i = from
     while i < n {
-        let unit = if units is Narrow(_) { units.at(i) } else { load_at<u16>(first +% i as u64 *% 2) }
+        let unit = if units is Narrow(_) {
+            units.at(i)
+        } else {
+            load_at<u16>(first +% i as u64 *% 2)
+        }
         let v = if unit & 0xf800 != 0xd800 {
             i += 1
             char_text(mut vm, unit)?.value()

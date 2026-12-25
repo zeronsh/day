@@ -6,13 +6,13 @@ use calls.{CODE_ENTRY_CLASS, arguments_fill, op_unwind, resume_frame, stack_low}
 use create.{ROW, op_new_array, units_after}
 use cursor.{
     GENERATED, ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, MAP_ENTRIES, MAP_KEYS, MAP_VALUES,
-    SET_VALUES, STRING_POINTS, outcome_open
+    SET_VALUES, STRING_POINTS
 }
 use frame.{Pc, Regs, Slot, table_of, value_at}
 use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
-    iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, is_plain_array,
+    iterate_open_async, iterate_open_sync, outcome_taken, iteration_is_plain, is_plain_array,
     pair_in, pair_quick, skip_by, step_by
 }
 use layout.{
@@ -35,7 +35,7 @@ use vm.Vm
 
 const LOOPS: u8 = 0
 const HOW: u64 = 0xff00
-const SKIPS: u8 = 2
+pub const SKIPS: u8 = 2
 
 const ASYNC: u8 = 1
 const SHOWN: u8 = 2
@@ -292,18 +292,8 @@ fn result_next(mut vm: Vm, i: Ins, r: Regs) -> i64
 {
     let v = r.get(i.a())
     result_learn(mut vm, v)?
-    let got = if i.x() == SKIPS {
-        try result_skip(mut vm, v)
-    } else {
-        try outcome_open(mut vm, v)
-    }
+    let got = try outcome_taken(mut vm, v, i.x() == SKIPS)
     settle(i, r, got)?
-}
-
-fn result_skip(mut vm: Vm, v: Value) -> Value
-    fails Thrown
-{
-    if iterate_skip(mut vm, v)? { DONE } else { UNDEFINED }
 }
 
 pub fn settle(i: Ins, r: Regs, got: Result<Value, Thrown>) -> i64
