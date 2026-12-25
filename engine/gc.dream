@@ -572,6 +572,12 @@ pub fn alloc_slow_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool) -> Gc<Ce
     {
         return cell
     }
+    if units > 8 && size <= SMALL_MOST {
+        let class = class_for(units)
+        if vm.heap.bump_run(class, class_units(class), kind as u64 << 32) is Some(cell) {
+            return cell
+        }
+    }
     alloc_any(mut vm, size, kind, true, zeroed)?
 }
 
