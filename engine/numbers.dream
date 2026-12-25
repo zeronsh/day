@@ -23,12 +23,15 @@ pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
     str_to_num(vm.chars(s)?)
 }
 
+@inline
+pub fn place_of(bits: u64) -> usize { (bits ^ bits >> 32 ^ bits >> 48) as usize % NUMBERS }
+
 @noinline
 pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
     fails Thrown
 {
     let bits = f.to_bits()
-    let at = (bits ^ bits >> 32 ^ bits >> 48) as usize % NUMBERS
+    let at = place_of(bits)
     let known = vm.atoms.numbers.read(at)
     if known.bits == bits && known.text.get() is Some(s) { return s }
     var out = [0u8; F64_ROOM]

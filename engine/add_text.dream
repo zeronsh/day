@@ -7,7 +7,8 @@ use slow.{arith_any, left_of, op_arith_any, right_of}
 use step
 use space.{put_word, word_at}
 use std.cpu.unlikely
-use step.{go, jump, op, slow_set}
+use step.{give, go, jump, op, slow_set}
+use numbers.place_of
 use string.{BUFFER, COPY_MOST, concat_any, NO_INDEX, narrow_head}
 use value.Value
 use vm.Vm
@@ -158,12 +159,31 @@ macro sides(form: Tokens) -> Code {
 @noinline
 pub fn op_add_number() {
     let form = i.op_byte() as usize / 16
-    let (a, b) = sides! { form }
+    var (a, b) = sides! { form }
     if a.bits & b.bits >= t { jump! { op_arith_any } }
     if is_text(a, m, STR_SLICE | STR_LATIN1) { jump! { op_append_number } }
-    let more = piece_len(b, t, m)
-    let n = piece_len(a, t, m) + more
-    if n -% 2 > JOIN_MOST * 2 - 2 { jump! { op_arith_any } }
+    var more = piece_len(b, t, m)
+    var n = piece_len(a, t, m) + more
+    if n -% 2 > JOIN_MOST * 2 - 2 {
+        let f = if a.is_double() { a } else { b }
+        if f.is_double() {
+            let bits = f.to_double().to_bits()
+            let known = vm.atoms.numbers.read(place_of(bits))
+            if known.bits == bits && known.text.get() is Some(s) {
+                if a == f { a = s.value() } else { b = s.value() }
+            }
+            more = piece_len(b, t, m)
+            n = piece_len(a, t, m) + more
+        }
+        if more == 0 || n == more {
+            let whole = if more == 0 { a } else { b }
+            if whole.bits & m == 0 { give! { whole } }
+            if n == 1 {
+                give! { Value { bits: vm.atoms.chars[48 + whole.bits as usize % 16].bits } }
+            }
+        }
+        if n -% 2 > JOIN_MOST * 2 - 2 { jump! { op_arith_any } }
+    }
     let Some(cell) = vm.heap.alloc_fast_leaf(16 + n as usize % 64, STRING) else {
         jump! { op_arith_any }
     }
