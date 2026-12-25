@@ -4,7 +4,7 @@ use ast.{
 }
 use lexer.{Bad, Tok, Token}
 use names.{ARGUMENTS, CONSTRUCTOR, EVAL, Name, PROTO, PROTOTYPE, STATIC, Text}
-use parser.{Block, FnState, Mention, NO_POS, Parser, PrivateDecl, set}
+use parser.{MOSTLY_CALLED, Block, FnState, Mention, NO_POS, Parser, PrivateDecl, set}
 
 const IN: u32 = 8
 
@@ -672,7 +672,7 @@ impl Parser {
                 continue
             }
             let x = self.spreadable()?
-            self.called(x)
+            if self.text.len >= MOSTLY_CALLED as usize { self.called(x) }
             self.push(x)
             if self.tok.kind != end {
                 self.expect(Comma)?

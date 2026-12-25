@@ -2428,7 +2428,7 @@ impl Resolver {
         }
         self.walk_expr(x)
         self.args_written(x)
-        if self.defers && self.is_module_itself(x) { self.handed_out(value) }
+        if self.defers && self.mostly_called && self.is_module_itself(x) { self.handed_out(value) }
         if logical { self.conditional_expr(value) } else { self.walk_expr(value) }
     }
 
@@ -2449,7 +2449,7 @@ impl Resolver {
         }
         for i in 0..self.tree.count(args) {
             let x = self.tree.item(args, i)
-            if self.tree.what(x) is Function { func } {
+            if self.tree.what(x) is Function { func } && self.mostly_called {
                 self.tree.funcs[func.at as usize].called = true
             }
             self.walk_expr(x)
