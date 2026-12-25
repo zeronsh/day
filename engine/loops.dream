@@ -396,8 +396,9 @@ fn emptied(from: Regs, last: Regs) {
 @inline
 fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) -> Gc<Object>? {
     let head = vm.array_header
-    let cap = held + n + spare
-    if cap -% 1 >= JOINED_MOST || head == 0 { return None }
+    let len = held + n
+    if len -% 1 >= JOINED_MOST || head == 0 { return None }
+    let cap = min(len + spare, JOINED_MOST)
     let units = units_after(ROW, cap)
     let o: Gc<Object> = vm.heap.bump_run(units, units, head)?.to()
     let to = Regs { at: o.bits + 24 }
@@ -405,8 +406,8 @@ fn joined(mut vm: Vm, first: Regs, held: u64, from: Regs, n: u64, spare: u64) ->
     let last = to.above(cap | 1)
     last.set_link(1, EMPTY)
     last.set_link(2, EMPTY)
-    if unlikely(spare > 1) { emptied(to.above(held + n), last) }
-    to.set_link(1, Value { bits: held + n | (cap | 1) << 32 })
+    if unlikely(spare > 1) { emptied(to.above(len), last) }
+    to.set_link(1, Value { bits: len | (cap | 1) << 32 })
     var j = 0u64
     while j + 4 <= held {
         drop_at(to.at +% j *% 8, lanes_at<u64, 4>(first.at +% j *% 8))
@@ -479,8 +480,7 @@ pub fn op_array_spread() {
         r.set(i.target(), list.value())
         go! {}
     }
-    let after = pc.ins()
-    let spare = if after.op_byte() == Op.ArrayPush as u8 { after.c() as u64 } else { 0 }
+    let spare = pc.third(i) as u64
     let (held, n) = (list.extent().len as u64, o.extent().len as u64)
     let (first, from) = (Regs { at: list.element(0).at }, Regs { at: o.element(0).at })
     let Some(made) = joined(mut vm, first, held, from, n, spare) else {
@@ -493,10 +493,10 @@ pub fn op_array_spread() {
 @op
 @cold
 fn op_array_spread_slow() {
-    slow_set! { spread_to(mut vm, Gc.at(r.get(pc.first(i)).bits), r.get(pc.second(i))) }
+    slow_set! { spread_to(mut vm, Gc.at(r.get(pc.first(i)).bits), r.get(pc.second(i)), pc.third(i) as u32) }
 }
 
-fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
+fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value, room: u32) -> Value
     fails Thrown
 {
     let held = list.extent().len
@@ -504,7 +504,7 @@ fn spread_to(mut vm: Vm, list: Gc<Object>, v: Value) -> Value
         let more = Gc<Object>.at(v.bits).extent().len
         let joins = held == 0 || held as u64 + more as u64 <= JOINED_MOST
         if more != 0 && joins && !list.is_sparse() {
-            let made = vm.array_new(0, held +% more)?
+            let made = vm.array_new(0, held +% more +% room)?
             for j in 0..held { made.element_put(j, list.element_get(j)) }
             if held != 0 { made.extent().now().len = held }
             iterate_append(mut vm, made, Iterate { iterator: v, next: EMPTY })?

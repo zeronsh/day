@@ -485,7 +485,7 @@ impl Vm {
             if !own && spare >= (len / 8) as i64 && spare > 0 {
                 let to = n + spare as usize / 2
                 let start = o.it().bf -% front *% 8 +% to *% 8
-                move_values(start, o.it().bf, len)
+                memory_copy(start, o.it().bf, len * 8)
                 barrier_cell(mut self, o.cell())
                 o.set_front(front, to)
                 front = to
@@ -829,19 +829,6 @@ impl Vm {
 @inline
 pub fn copy_slots(to: u64, from: u64, n: usize) {
     if n > 0 { memory_copy(to as usize -% 8 -% n *% 8, from as usize -% 8 -% n *% 8, n * 8) }
-}
-
-@noinline
-fn move_values(to: usize, from: usize, n: usize) {
-    if to < from {
-        for i in 0..n {
-            Slot { at: (to + i * 8) as u64 }.set(Slot { at: (from + i * 8) as u64 }.get())
-        }
-    } else {
-        for i in (0..n).rev() {
-            Slot { at: (to + i * 8) as u64 }.set(Slot { at: (from + i * 8) as u64 }.get())
-        }
-    }
 }
 
 fn sort_indices(list: Row<u32>) {

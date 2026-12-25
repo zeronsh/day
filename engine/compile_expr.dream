@@ -18,6 +18,7 @@ const FEW_USES: usize = 16
 const JOIN_PARTS: u32 = 16
 const DECISION_NODES: i32 = 32
 const ARRAY_CHUNK: usize = 32
+const ROOM_AHEAD: usize = 8
 const TEMPLATE_LIMIT: usize = 62
 const MOST_LITERAL_K: usize = 65000
 
@@ -1737,7 +1738,8 @@ impl Compiler {
         match what {
             Num { .. } | Str { .. } | Undefined | Null | True | False => true
             Ident { .. } => self.is_undefined(x) || self.r.known_literal(x).is_some()
-            Unary { .. } | Binary { .. } => self.is_undefined(x) || self.r.const_number(x) is Some(_)
+            Unary { .. } | Binary { .. } =>
+                self.is_undefined(x) || self.r.const_number(x) is Some(_)
             _ => false
         }
     }
@@ -1948,6 +1950,13 @@ impl Compiler {
 
     fn is_spread(self, x: Id) -> bool { self.what(x) is Spread { .. } }
 
+    fn last_plain(self, items: List, from: usize) -> u32 {
+        let n = self.r.tree.count(items)
+        if n - from > ROOM_AHEAD { return 0 }
+        for i in from..n { if self.is_spread(self.r.tree.item(items, i)) { return 0 } }
+        (n - from) as u32
+    }
+
     pub fn gen_array(mut self, items: List, dst: u32)
         needs Alloc
     {
@@ -1987,9 +1996,9 @@ impl Compiler {
                 created = true
                 let v = self.expr_any(x)
                 self.g.pos = self.r.tree.pos(self.r.tree.item(items, i))
-                self.emit(ArraySpread, out, v)
-                self.g.next = mark
                 i += 1
+                self.emit(ArraySpread, out, v, self.last_plain(items, i))
+                self.g.next = mark
                 continue
             }
             let first = self.g.next
