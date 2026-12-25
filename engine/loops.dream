@@ -55,10 +55,39 @@ pub fn op_get_iter() {
     {
         jump! { op_get_iter_slow }
     }
+    let n = pc.third(i) as u64
+    if n != 0 { jump! { op_get_items } }
     let s = r.above(pc.first(i) as u64)
     s.put(0, v)
     s.put(1, EMPTY)
     s.put(2, Value { bits: t })
+    go! {}
+}
+
+@op
+fn op_get_items() {
+    let v = r.get(pc.second(i))
+    let o: Gc<Object> = Gc.at(v.bits)
+    if unlikely(o.has(SLOW_ELEMENTS)) || unlikely(vm.iteration.returns) {
+        jump! { op_get_iter_slow }
+    }
+    let from = Regs { at: o.it().bf as u64 }
+    let held = o.extent().len as u64
+    let end = pc.on(pc.third(i) as u64)
+    var (pc, at) = (pc, 0u64)
+    while pc.at < end.at {
+        let item = if at < held { from.pick(at) } else { UNDEFINED }
+        if unlikely(item == EMPTY) { break }
+        r.set(pc.ins().a(), item)
+        at = at +% 1
+        pc = pc.on(1)
+    }
+    if unlikely(pc.at != end.at) {
+        let pc = pc.back(at)
+        r.set(pc.second(i), v)
+        jump! { op_get_iter_slow }
+    }
+    let pc = pc.on(1)
     go! {}
 }
 

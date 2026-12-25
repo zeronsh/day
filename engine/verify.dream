@@ -57,8 +57,8 @@ pub enum Flaw {
     NotAValue, WrongUpvalue, ConstantOutOfRange, WrongConstant, FunctionOutOfRange,
     ConstructorResultUnused, ArgumentsAfterCode, ExtraArguments, EvalLacksVariable,
     EvalWithoutPlace, NotAPrimitive, NotAStep, NotATable, TooLarge, UnknownKind,
-    ResumedKeepsArguments, ArgumentsWithoutCall, NotDerived, FrameOutOfRange, WrongReturn,
-    NothingThrown, NothingJoined, NotAGenerator, UnexpectedInstruction, JumpNowhere,
+    ResumedKeepsArguments, ArgumentsWithoutCall, ItemsWithoutIterator, NotDerived, FrameOutOfRange,
+    WrongReturn, NothingThrown, NothingJoined, NotAGenerator, UnexpectedInstruction, JumpNowhere,
     ParametersOutOfRange, CutOff, FallsOff, FusedWrongly, MarkedWrongly, HandlerOutOfRange,
     TooComplex
 }
@@ -218,6 +218,18 @@ impl Verifier {
         self.def(r, head)
         self.def(r + 1, head + 1)
         self.def(r + 2, head + 1)
+    }
+    @noinline
+    fn items(mut self, next: usize, iterator: usize, n: usize) {
+        for at in next..=next + n {
+            let i = self.code.at(at) else { Ins { bits: 0 } }
+            let fits = if at == next + n {
+                i.op_byte() == Op.IterClose as u8 && i.a() as usize == iterator
+            } else {
+                i.op_byte() == Op.IterNext as u8 && i.b() as usize == iterator && i.has_x()
+            }
+            if !fits { return self.broken(ItemsWithoutIterator) }
+        }
     }
     @noinline
     fn upvalue(mut self, i: usize, boxed: bool) {
@@ -532,6 +544,7 @@ impl Verifier {
                 if x > ITER_SHOWN { self.broken(UnknownKind) }
                 if x == 0 {
                     self.def_triple(a, ITERATOR)
+                    if c != 0 { self.items(next, a, c) }
                 } else {
                     for r in a..a + 3 { self.def(r) }
                 }
@@ -540,6 +553,7 @@ impl Verifier {
             IterClose => {
                 if a < self.registers && self.state[a] == ITERATOR {
                     self.triple(a, ITERATOR)
+                    self.def(a, NOTHING)
                 } else {
                     self.use_range(a, 3)
                 }

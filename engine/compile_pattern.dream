@@ -1,4 +1,5 @@
 use ast.{Id, List}
+use bytecode.Ins
 use compile_expr.Place
 use compiler.{CHECK_COERCIBLE, Compiler, Ctl}
 use names.Name
@@ -185,10 +186,11 @@ impl Compiler {
         let pos = self.r.tree.pos(p)
         self.g.pos = pos
         let it = self.regs(3)
-        self.emit(GetIter, it, value)
+        let open = self.emit(GetIter, it, value) as usize
         let handler = self.iterator_stub(false, it)
         self.push_ctl(Ctl { kind: Iterator, reg: it, handler })
-        for i in 0..self.r.tree.count(items) {
+        let n = self.r.tree.count(items)
+        for i in 0..n {
             let mark = self.g.next
             let item = self.r.tree.item(items, i)
             if item.is_some() {
@@ -211,6 +213,9 @@ impl Compiler {
         }
         self.pop_ctl()
         if rest.is_none() {
+            if self.g.code.len == open + 1 + n {
+                self.g.code[open] = Ins.of(GetIter, it as u16, value as u16, n as u16, 0)
+            }
             self.g.pos = pos
             self.emit(IterClose, it)
         }
