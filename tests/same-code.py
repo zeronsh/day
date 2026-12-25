@@ -14,14 +14,16 @@ function whose address only ever goes to one field of the state of the engine is
 which is only written by instructions that name it, and a state in a stack frame is handed on in x0 or x23,
 which holds the state only in the handlers of instructions and in what they jump to; a slot of the stack at or
 below which no address is taken is only written by the instructions that name it; a function called through a
-table does not read the address of the table in the register the call left it in; a register that a function
+table does not read the address of the table in the register the call left it in; a function that starts
+handlers and that none of them jumps to finds them in a table its callers name; a register that a function
 puts by at its start is not one of its parameters, and results are never in registers that calls keep; where a
-register that calls keep is read after a call through a pointer, the function called has kept it; a place in
-the data of a Linux object that is named starts a variable of its own; a variable of zeroes that is only named
-to read it stays zero; no frame lies on a stack that is about to be entered, and what is called there through
-a pointer of unknown origin is a function that keeps to the rules of the platform; the instructions of a
-script and its registers never share memory; what starts a thread or changes to another stack hands over x0,
-x1 and the registers that calls keep."""
+register that calls keep is read after a call through a pointer, the function called has kept it, and where
+the carry is read there, the function called has set it; where the first object reads the results of a call
+and not its carry, the call does not fail; a place in the data of a Linux object that is named starts a
+variable of its own; a variable of zeroes that is only named to read it stays zero; no frame lies on a stack
+that is about to be entered, and what is called there through a pointer of unknown origin is a function that
+keeps to the rules of the platform; the instructions of a script and its registers never share memory; what
+starts a thread or changes to another stack hands over x0, x1 and the registers that calls keep."""
 
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 SP, LO, HI, NF, ZF, CF, VF, MEM, SLOTS, SIZE = 31, 32, 64, 96, 97, 98, 99, 100, 101, 102
@@ -1135,9 +1137,12 @@ class Image:
         return None
 
     def sends(self, pc, register):
+        table = 22
         for at in range(pc - 4, max(pc - 80, 0), -4):
             w = self.words[at >> 2]
-            if w & 0xFFE0FFFF == 0xF8607AC0 | register: return True
+            if w & 0xFFE0FFFF == 0xF8607800 | table << 5 | register: return True
+            if w & 0xFFE0FFE0 == 0xAA0003E0 and w & 31 == table: table = w >> 16 & 31
+            elif table != 22 and table in (w & 31, w >> 10 & 31) and not (w >> 25 & 5 == 4 and not w >> 22 & 1): return False
             if w & 0xFFE0FFFF == 0xAA0003E0 | register: register = w >> 16 & 31
             elif at + 4 in self.landings or w >> 26 & 31 == 5 or w >> 24 in (0x54, 0xD6): return False
         return False
@@ -1160,6 +1165,16 @@ class Image:
                     if m not in fixed and out[n] - out[m]:
                         out[m] |= out[n]
                         work.append(m)
+        return out
+
+    def brought(self, number, turns):
+        goal, out = self.places[number], set()
+        callers = {self.whose(4 * i) for i, w in enumerate(self.words) if w >> 26 == 37 and 4 * i not in self.ties and 4 * i + 4 * signed(w & 0x3FFFFFF, 26) == goal}
+        for low in callers:
+            n = bisect.bisect_right(self.bounds, low)
+            named = {self.ties[pc][1] for pc in range(low, self.bounds[n] if n < len(self.bounds) else 4 * len(self.words), 4) if pc in self.ties} & turns
+            if not named: return None
+            out |= named
         return out
 
     def spilled(self, pc, register):
@@ -1225,8 +1240,14 @@ class Image:
         out = set()
         for i, w in enumerate(self.words):
             far = signed(w & 0x3FFFFFF, 26) if w >> 26 == 5 else signed(w >> 5 & 0x7FFFF, 19) if w >> 24 == 0x54 or w >> 25 & 63 == 26 else signed(w >> 5 & 0x3FFF, 14) if w >> 25 & 63 == 27 else 1
-            if far <= 0: out.add(4 * i + 4 * far)
+            if far <= 0 and not self.leaves(i + far): out.add(4 * i + 4 * far)
         return out
+
+    def leaves(self, i):
+        while 0 <= i < len(self.words) and self.words[i] >> 26 != 5 and self.words[i] >> 24 not in (0x54, 0x34, 0x35, 0x36, 0x37, 0xB4, 0xB5, 0xB6, 0xB7):
+            if self.words[i] & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000): return True
+            i += 1
+        return False
 
     def whose(self, pc): return self.bounds[bisect.bisect_right(self.bounds, pc) - 1]
 
@@ -1275,6 +1296,9 @@ class Facts(dict):
         if kind == "pick":
             x = self.truth(v, node[1])
             return None if x is None else self.truth(v, node[2 if x else 3])
+        if kind == "ge":
+            far = v.add(node[2], node[3], -1)
+            if self.truth(v, v.is_zero(v.short(far) if node[1] == 32 else far)): return 1
         return None
 
     def plain(self, v, a):
@@ -1314,6 +1338,13 @@ def name_of(loc):
     return "memory"
 
 
+def named_in(w):
+    out = {w & 31, w >> 5 & 31}
+    if w >> 27 & 7 == 5: return out | {w >> 10 & 31}
+    if w >> 22 == 0x354: return {w & 31}
+    return out if w >> 27 & 7 == 7 and (w >> 24 & 1 or not w >> 21 & 1) or w >> 26 & 7 == 4 else out | {w >> 10 & 31, w >> 16 & 31}
+
+
 class Watched(list):
     def __getitem__(self, i):
         self.took |= 1 << i
@@ -1340,7 +1371,7 @@ class Uses:
         self.everything, self.loose = mask_of(set(range(NF)) - {SP} | {CF}), mask_of(set(range(NF)) - KEPT - {SP, 29, 30, 18} | {CF})
         image, count = self.side.image, len(check.terms)
         self.need, self.out, self.writes, self.rows, self.users, self.sites = [0] * count, [0] * count, [0] * count, {}, collections.defaultdict(set), collections.defaultdict(set)
-        self.group_need, self.group_out = {}, {}
+        self.group_need, self.group_out, self.asks, self.flagged = {}, {}, {}, set()
         self.groups = [[] for _ in range(count)]
         self.whoever = [*check.whoever.parts, *(terms for whole in check.fields.values() for terms in whole.parts), *(check.terms[number] for number in check.closed)]
         for terms in self.whoever: self.groups[terms.key].append("whoever")
@@ -1415,9 +1446,15 @@ class Uses:
                 gave |= made
             inside = [x for x in ((goal,) if type(goal) is int and kind in ("if", "jump", "call") else ()) if low < x < high or x == low and kind == "if"]
             tail = goal if kind in ("jump", "if", "call") and not inside or kind == "ask" else "turn" if kind == "leap" and turns else None
-            if kind not in ("jump", "ret", "trap", "leap") and end < high: inside.append(end)
+            if kind == "leap" and self.changes_stack(end - 4): kind, tail = "switch", None
+            if kind not in ("jump", "ret", "trap", "leap", "switch") and end < high: inside.append(end)
             out[at] = took, gave, kind, tail, inside
+            if kind in ("ask", "call"): self.asks[at] = end - 4
         return order[::-1], out, low, turns
+
+    def changes_stack(self, pc):
+        words = self.side.image.words
+        return self.side.image.starts[self.side.image.whose(pc)] in self.turning and words[pc - 4 >> 2] & 0xFFC07FFF == 0xA8C003FD | (words[pc >> 2] >> 5 & 31) << 10
 
     def copies(self, pc):
         w = self.side.image.words[pc >> 2]
@@ -1429,7 +1466,7 @@ class Uses:
             for _, gave, kind, tail, inside in blocks.values():
                 if kind == "call" and inside and blocks[inside[-1]][2] == "trap" and image.words[inside[-1] >> 2] >> 21 == 0x6A1: continue
                 self.writes[n] |= gave & self.loose
-                if tail != "turn" and (kind in ("ask", "leap") or type(tail) is str): self.writes[n] |= self.loose
+                if tail != "turn" and (kind in ("ask", "leap", "switch") or type(tail) is str): self.writes[n] |= self.loose
                 elif tail in image.starts: callers[image.starts[tail]].add(n)
         work = set(self.rows)
         while work:
@@ -1481,9 +1518,11 @@ class Uses:
                         whole = self.check.tables.get(tail) if kind == "ask" and type(tail) is tuple else home
                         group = whole.key if whole else "whoever"
                         for x in inside: after |= live.get(x, 0)
+                        if (after | after >> 128) >> CF & 1 and at in self.asks: self.flagged.add(self.asks[at])
                         if kind == "ret": after = self.out[n]
                         elif tail == "turn":
                             for x in orphans: after |= live.get(x, 0)
+                        elif kind == "switch": after = 3 << 128
                         elif kind in ("ask", "leap"):
                             if kind == "leap": after = self.out[n]
                             if after & self.everything & self.handed & ~self.group_out[group]:
@@ -1511,6 +1550,58 @@ class Uses:
                         if (new | new >> 128) & self.everything & ~self.group_need[group]:
                             self.group_need[group] |= (new | new >> 128) & self.everything
                             work |= self.users[group]
+
+    def passes(self, n):
+        order, blocks, low, orphans = self.rows[n]
+        check, starts, came, waits, out = self.check, self.side.image.starts, {}, [(low, mask_of(PASSED | {CF}))], 0
+        while waits:
+            at, held = waits.pop()
+            held &= ~came.get(at, 0)
+            if not held: continue
+            came[at] = came.get(at, 0) | held
+            _, gave, kind, tail, inside = blocks[at]
+            held &= ~gave
+            goals = [(x, held) for x in inside]
+            if tail == "turn": goals += [(x, held) for x in orphans]
+            elif kind == "switch": out |= held & ~3
+            elif kind in ("ret", "ask", "leap") or type(tail) is str: out |= held
+            elif tail in starts:
+                terms = check.terms[starts[tail]]
+                left = held & ~mask_of(terms.unpassed[0] & terms.unpassed[1])
+                if kind != "call": out |= left
+                else: goals = [(x, left) for x in inside]
+            waits += goals
+        return {loc for loc in PASSED | {CF} if out >> loc & 1}
+
+    def lives(self, n, lost):
+        order, blocks, low, orphans = self.rows[n]
+        check, live, moved = self.check, {}, True
+        whole = [check.whoever, check.everyone, *check.fields.values(), *check.tables.values(), *(check.all[key] for key in check.asked)]
+        called, given = mask_of(set().union(*(terms.need for terms in whole))), mask_of((check.terms[n].answer | check.terms[n].failed) - lost)
+        while moved:
+            moved = False
+            for at in order:
+                took, gave, kind, tail, inside = blocks[at]
+                after = 0
+                for x in inside: after |= live.get(x, 0)
+                if kind == "ret": after = given
+                elif tail == "turn":
+                    for x in orphans: after |= live.get(x, 0)
+                elif kind == "switch": after = 3
+                elif kind in ("ask", "leap"):
+                    if (after if kind == "ask" else given) & self.loose & ~mask_of(set.intersection(*(terms.answer & terms.failed for terms in whole if terms.parts))): return None
+                    after = after & ~self.loose | called
+                elif type(tail) is str: after = after & ~self.loose | mask_of(range(TAKES.get(tail, 8)))
+                elif tail in self.side.image.starts:
+                    m = self.side.image.starts[tail]
+                    terms = check.terms[m]
+                    if kind != "call": after |= given
+                    if kind != "if" and after & self.writes[m] & ~mask_of(terms.answer & terms.failed & (terms.empty | {CF})): return None
+                    after = (after if kind == "if" else after & ~self.writes[m]) | mask_of(terms.need)
+                elif tail is not None: after = 0
+                new = after & ~gave | took
+                if new != live.get(at, 0): live[at], moved = new, True
+        return live.get(low, 0)
 
     def plausible(self, mask):
         for loc in range(LO, LO + 8):
@@ -1578,7 +1669,7 @@ class Check:
         spots = collections.defaultdict(list)
         for at, (_, goal, _) in sorted(before.ties.items()):
             if goal[0] == "function" and before.words[at >> 2] >> 26 & 31 != 5: spots[goal[1]].append(at)
-        self.closed = {number for number, places in spots.items() if all(self.close(places[i:i + 2]) for i in range(0, len(places), 2))}
+        self.closed = {number for number, places in spots.items() if all(self.close(places[i:i + 2]) or self.hands_on(places[i:i + 2]) for i in range(0, len(places), 2))}
         named = (before.named | after.named) - held.keys() - self.closed
         self.everyone = self.together("shown", named | {i for place in shown - turns for i in before.tables[place]})
         self.whoever = self.together("whoever", named | {i for place, members in before.tables.items() if place not in turns | reached for i in members})
@@ -1592,7 +1683,7 @@ class Check:
         for i, w in enumerate(before.words):
             if w & 0xFFFFFC1F != 0xD61F0000 or not before.sends(4 * i, w >> 5 & 31): continue
             number = before.starts[before.whose(4 * i)]
-            places = tuple(sorted(families.get(number) or turns))
+            places = tuple(sorted(families.get(number) or before.brought(number, turns) or turns))
             if len(places) == 1: self.sent[4 * i] = self.tables[places[0]]
             else:
                 if places not in self.tables:
@@ -1604,7 +1695,9 @@ class Check:
         self.again, self.found, self.why, self.alike_words = set(), {}, {}, set()
         self.asked, self.feeds, self.open = {}, collections.defaultdict(set), set()
         self.likes = {}
-        Uses(self).tell()
+        self.uses = Uses(self)
+        self.uses.tell()
+        self.unflagged = {pc for pc in self.uses.asks.values() if pc not in self.uses.flagged}
         self.wanted = [(set(terms.need), set(terms.answer)) for terms in self.terms]
 
     def together(self, key, members):
@@ -1650,15 +1743,25 @@ class Check:
                 if loc in whole.set_of(which): losses.setdefault((whole.key, which, loc), []).append(why)
         losses = [(loss, whys) for loss, whys in losses.items() if loss not in self.refused]
         waits = [losses] if losses else []
-        while waits:
+        alike = collections.OrderedDict()
+        while waits or alike:
+            if not waits:
+                waits = [some for some in ([loss for loss in rows if loss[0] in self.refused] for rows in alike.values()) if len(some) > 1]
+                alike.clear()
+                continue
             some = waits.pop()
             held = self.held()
             for (key, which, loc), whys in some: self.drop(self.all[key], which, loc, whys[0])
-            if self.fix(set(self.found)): continue
+            if self.fix(set(self.found)):
+                for loss, _ in some: self.refused.pop(loss, None)
+                continue
             broke = sorted(self.found.keys() - held[1].keys())
             self.restore(held)
+            if len({loss[1:] for loss, _ in some}) == 1 and all(loss in self.refused for loss, _ in some): continue
             if len(some) > 1: waits += [some[len(some) // 2:], some[:len(some) // 2]]
-            else: self.refused[some[0][0]] = some[0][1], broke
+            else:
+                self.refused[some[0][0]] = some[0][1], broke
+                alike.setdefault(some[0][0][1:], []).append(some[0])
         return bool(losses)
 
     def held(self):
@@ -1757,6 +1860,107 @@ class Check:
         if len(places) != 2 or places[1] != places[0] + 4: return False
         x, y, z = words[places[0] >> 2:(places[0] >> 2) + 3]
         return x >> 24 & 159 == 144 and y >> 22 == 0x244 and x & 31 == y & 31 == y >> 5 & 31 and (z == 0xD63F0000 | (x & 31) << 5 or z >> 22 == 0x3E4 and z & 31 == x & 31 and z >> 5 & 31 == SP and self.private(self.a.image.starts[self.a.image.whose(places[0])]))
+
+    def hands_on(self, places):
+        image = self.a.image
+        if len(places) != 2 or places[1] != places[0] + 4 or image.words[places[1] >> 2] >> 22 != 0x244: return False
+        register = image.words[places[1] >> 2] & 31
+        return self.only_calls(places[1] + 4, frozenset({register}), {}) == frozenset()
+
+    def only_calls(self, first, given, known):
+        if (first, given) in known: return known[first, given]
+        known[first, given], gives, saved, seen, opens = None, set(), set(), set(), first
+        image, waits = self.a.image, [(first, given | {("to", SP, 0)})]
+        while first in image.starts and image.words[opens >> 2] >> 26 & 31 != 5 and image.words[opens >> 2] >> 25 not in (0x2A, 0x6B, 0x1A, 0x1B, 0x5A, 0x5B): opens += 4
+        while waits:
+            pc, held = waits.pop()
+            if (pc, held) in seen: continue
+            seen.add((pc, held))
+            w, whole = image.words[pc >> 2], {x for x in held if type(x) is int}
+            low, base, places = w & 31, w >> 5 & 31, {x[1]: x[2] for x in held - whole if x[0] == "to"}
+            slots, far = {x[1] for x in held - whole if x[0] == "slot"}, {x[1] for x in held - whole if x[0] == "far"}
+            if not whole and not slots and not far: continue
+            leads = whole | far | (places.keys() - {SP} if slots else set())
+            stays = {x for x in held if type(x) is int and x > 18 or type(x) is tuple and (x[0] == "slot" or x[1] > 18)}
+            free = lambda *lost: {x for x in held if (x if type(x) is int else SP if x[0] == "slot" else x[1]) not in {*lost} - {SP}}
+            above = lambda some, at: {x for x in some if type(x) is int or x[0] != "slot" or x[1] >= at}
+            if w >> 26 & 31 == 5:
+                goal, more = pc + 4 * signed(w & 0x3FFFFFF, 26), stays
+                if pc in image.ties:
+                    if any(x < TAKES.get(image.ties[pc][1][1], 8) for x in leads): return None
+                elif image.inner[0] < goal < image.inner[1]: continue
+                elif w >> 31 == 0 and (goal not in image.starts or places.get(SP) != 0):
+                    waits.append((goal, held))
+                    continue
+                else:
+                    taken = whole | {x for x in held - whole if x[0] == "far" and x[1] != 29} | {("far", r, slot - at) for r, at in places.items() if r not in (SP, 29) for slot in slots}
+                    back = self.only_calls(goal, frozenset(taken), known) if taken else set()
+                    if back is None: return None
+                    more = stays - whole | back
+                    if w >> 31 == 0: gives |= back
+                if w >> 31 == 0: continue
+            elif w & 0xFFDFFC1F == 0xD61F0000:
+                if any(x < 8 and (x != base or x not in whole) for x in leads): return None
+                if w >> 21 & 1 == 0: continue
+                more = stays
+            elif w & 0xFFFFFC1F == 0xD65F0000:
+                gives |= whole
+                continue
+            elif w & 0xFFE0001F == 0xD4200000: continue
+            elif w >> 24 == 0x54 or w >> 25 & 63 in (26, 27):
+                if w >> 24 != 0x54 and low in whole: return None
+                waits.append((pc + 4 * signed(*((w >> 5 & 0x3FFF, 14) if w >> 25 & 63 == 27 else (w >> 5 & 0x7FFFF, 19))), held))
+                more = held
+            elif w & 0xFFE0FFE0 == 0xAA0003E0:
+                of = w >> 16 & 31
+                more = free(low) | {low if type(x) is int else (x[0], low, x[2]) for x in held if x == of or x in held - whole and x[0] != "slot" and x[1] == of != SP}
+            elif w >> 24 in (0x91, 0xD1) and base in places:
+                at = places[base] + ((w >> 10 & 0xFFF) << (w >> 22 & 1) * 12) * (1 if w >> 24 == 0x91 else -1)
+                more = free(low) - {("to", low, places.get(low))} | {("to", low, at)}
+                if low == SP: more = above(more, at)
+            elif w >> 24 in (0x91, 0xD1) and low == SP:
+                if slots: return None
+                more = held - {("to", SP, places.get(SP))} | {("to", SP, -M32)}
+            elif w >> 27 & 5 == 5 and not w >> 25 & 1:
+                pair, wide = w >> 27 & 7 == 5, w >> 26 & 1
+                load, more = w >> 22 & (1 if pair or wide else 3), set(held)
+                size = 4 << (w >> 30 if wide else w >> 31) if pair else 16 if wide and w >> 23 & 1 else 1 << (w >> 30)
+                names = () if wide or w >> 22 == 0x3E6 else (low, w >> 10 & 31) if pair else (low,)
+                at = signed(w >> 15 & 127, 7) * size if pair else (w >> 10 & 0xFFF) * size if w >> 24 & 1 else signed(w >> 12 & 511, 9) if not w >> 21 & 1 else None
+                step = at if (w >> 23 & 1 if pair else w >> 24 & 1 == 0 and w >> 21 & 1 == 0 and w >> 10 & 1) else 0
+                if step and not (w >> 24 & 1 if pair else w >> 11 & 1): at = 0
+                kept = {slot - places[base] for slot in slots} if base in places else {x[2] for x in held - whole if x[0] == "far" and x[1] == base}
+                if base in whole or at is None and (kept or w >> 16 & 31 in whole or not load and low in leads): return None
+                if load:
+                    more = free(*names)
+                    for i, k in ((i, k) for i in range(1 + pair) for k in kept if at is not None and k - size < at + i * size < k + 8):
+                        if at + i * size != k or size != 8 or not names: return None
+                        more.add(names[i])
+                elif at is not None:
+                    for i, name in enumerate(names):
+                        if name > 18 and pc < opens and base == SP:
+                            saved |= {name} & whole
+                            more &= free(name)
+                        elif name in leads:
+                            if name not in whole or size != 8 or base not in places: return None
+                            more.add(("slot", places[base] + at + i * size))
+                if step and base in places:
+                    more = more - {("to", base, places[base])} | {("to", base, places[base] + step)}
+                    if base == SP: more = above(more, places[SP] + step)
+                elif step: more -= {x for x in more if type(x) is tuple and x[0] != "slot" and x[1] == base}
+            elif w >> 25 & 7 == 7:
+                plain = w & 0x5F20FC00 == 0x1E200000 or w & 0x9FE08400 == 0x0E000400
+                if plain and base in leads: return None
+                more = free(low) if plain else held
+            elif w >> 21 in (0x459, 0x659) and SP in (low, base): return None
+            elif not named_in(w) & (leads | places.keys()) - {SP}: more = held
+            elif w >> 25 & 7 == 5 and w >> 21 & 255 != 0xD2 and not leads & {base, w >> 10 & 31, w >> 16 & 31} - {SP}: more = free(low)
+            elif w >> 24 & 159 == 144 or w >> 23 & 63 == 37 and w >> 29 & 3 != 3: more = free(low)
+            elif w >> 23 & 63 in (34, 36, 38) and base not in leads and base not in places: more = free(low)
+            else: return None
+            waits.append((pc + 4, frozenset(more)))
+        known[first, given] = frozenset(gives | saved)
+        return known[first, given]
 
     def private(self, number):
         image, low = self.a.image, self.a.image.places[number]
@@ -1977,8 +2181,10 @@ class Check:
         else: self.found.pop(number, None)
         if out == "words":
             self.alike_words.add(number)
+            for goal in self.equal_words(number): self.terms[goal].users.add(number)
+            passed = self.uses.passes(number)
             for which in ("certain", "touched", ("unpassed", 0), ("unpassed", 1)):
-                for loc in list(terms.set_of(which)): self.drop(terms, which, loc, (number, (0, 0), "words", ""))
+                for loc in list(terms.set_of(which) & passed if type(which) is tuple else terms.set_of(which)): self.drop(terms, which, loc, (number, (0, 0), "words", ""))
             for which in ("answer", "failed"):
                 for loc in self.lacking(number): self.drop(terms, which, loc, (number, (0, 0), "words", ""))
         if stacked and not terms.asks:
@@ -2075,7 +2281,8 @@ class Check:
     def same_words(self, number):
         if number not in self.a.image.steady: return False
         if self.a.image.places[number] == self.a.image.inner[0]: return not self.lacking(number) & (KEPT | {0})
-        return not any(self.lacking(n) or n != number and self.wanted[n][1] - (self.terms[n].answer & (self.terms[n].empty | {CF})) for n in self.equal_words(number))
+        lives = self.equal_words(number) and self.uses.lives(number, self.lacking(number))
+        return lives is not None and not lives & mask_of(self.lacking(number))
 
     def word_in(self, image, start, pc, end):
         w, goal = image.words[pc >> 2], None
@@ -2237,19 +2444,16 @@ class Check:
         alike = {loc for loc in PASSED | {CF} if self.same(facts, sa[loc], sb[loc])}
         maybe = self.careful == 0
         goes = {loc for loc in PASSED if self.is_through(sa, sb, loc)} if maybe else ()
-        ways = [None] if CF not in terms.answer or terms.answer - {CF} == terms.failed - {CF} and terms.unpassed[0] == terms.unpassed[1] and terms.unmade[0] == terms.unmade[1] else [0, 1]
+        ways = [None] if CF not in terms.answer or terms.answer - {CF} == terms.failed - {CF} and terms.unpassed[0] == terms.unpassed[1] and terms.unmade[0] == terms.unmade[1] or pa in self.unflagged else [0, 1]
         full = terms.answer & (terms.empty | {CF})
-        trusted = KEPT & alike if type(terms.key) is not int and terms.key not in self.outside and terms is not OUTSIDE and terms.key not in self.turns and terms not in self.sent.values() else ()
+        trusted = KEPT if type(terms.key) is not int and terms.key not in self.outside and terms is not OUTSIDE and terms.key not in self.turns and terms not in self.sent.values() else ()
         for way, bare in [(way, bare) for way in ways for bare in ((0, 1) if way != 1 and full != terms.answer and 0 in terms.answer else (0,))]:
             ta, tb = (list(sa), list(sb))
             unpassed, unmade = (terms.unpassed[0] & terms.unpassed[1], terms.unmade[0] & terms.unmade[1]) if way is None else (terms.unpassed[way], terms.unmade[way])
             for side, s in ((a, ta), (b, tb)):
                 for loc in range(MEM):
                     if loc in terms.keeps or loc in (29, 30, SP): continue
-                    if loc in unmade: continue
-                    if loc in trusted:
-                        s[loc] = v.make(("got", loc, done))
-                        continue
+                    if loc in unmade or loc in trusted: continue
                     if loc not in unpassed and loc not in alike and (type(terms.key) is int or loc not in terms.failed & terms.answer):
                         if maybe and loc in goes:
                             s[loc] = self.perhaps(loc)
@@ -2259,7 +2463,7 @@ class Check:
                     s[loc] = v.make(("got", loc, done) if loc in (terms.failed if way else full if bare or 0 not in terms.answer else terms.answer) else ("got", loc, done, side.mark, loc in terms.certain))
                 if bare: s[0] = v.const(0)
                 s[MEM] = done
-                if way is not None and (CF in unpassed or CF in alike): s[CF] = v.const(way)
+                if way is not None and (CF in unpassed or CF in alike or type(terms.key) is not int): s[CF] = v.const(way)
             ra, rb = self.back(a, ta), self.back(b, tb)
             if ra in a.image.starts or ra != AWAY and self.ends(ra): return
             work.append(((ra, ta), (rb, tb), facts, False))
@@ -2317,6 +2521,7 @@ class Check:
         through = {loc for loc in PASSED | {CF} if sa[loc] == a.entry[loc] and sb[loc] == b.entry[loc]} | unsure
         x, y = facts.plain(v, sa[CF]), facts.plain(v, sb[CF])
         way = v.number(x) if x == y else None
+        if way is None and CF in terms.answer and not self.same(facts, sa[0], sb[0]): self.regrets += 1
         for loc in {loc for loc in terms.certain if self.unset(sa[loc]) and sa[loc] != a.entry[loc]}: self.lose(terms, "certain", loc, (self.number, self.spot, "", ""))
         for loc in {loc for loc in terms.touched & (terms.answer | terms.failed) if sa[loc] == a.entry[loc]}: self.lose(terms, "touched", loc, (self.number, self.spot, "", ""))
         for one in (way,) if way is not None and CF in terms.answer else (0, 1):
