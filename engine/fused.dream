@@ -3,7 +3,7 @@ use interp.{ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, boxed, holds, raised, un
 use property.{NO_LENGTH, get_elem, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op, opened, put_double}
+use step.{give_double, go, jump, op, opened, put_double}
 use value.Value
 
 const MISSES: u64 = 32
@@ -83,10 +83,8 @@ pub fn op_mul_add() {
         let acc = p
         go! {}
     }
-    let acc = opened(r, other, c, t) + p
-    put_double(r, n.target(), acc, t)
-    let pc = pc.on(1)
-    go! {}
+    let (i, pc) = (n, pc.on(1))
+    give_double! { opened(r, other, c, t) + p }
 }
 
 @op

@@ -13,8 +13,8 @@ comptime fn traits_of(op: Op) -> u8 {
     match op {
         Mul => IS_MARKED | HOLDS_FLOATS
         Mov | Inc | Add | Sub | AddL | AddR | SubL | SubR | MulL | MulR | GetElem | AddI | SubI |
-            BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength =>
-                IS_MARKED
+            BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength |
+            MulI | JNLtI | JNGtI | SetProp | SetElem => IS_MARKED
         Call | CallThis => if TURNS { IS_MARKED } else { 0 }
         ScaleK | Div | KSub | KDiv | AddK | SubK | MulK | DivK => HOLDS_FLOATS
         _ => 0
@@ -362,6 +362,13 @@ fn element_mark(i: Ins, given: u32, turn: bool) -> u64
 }
 
 @inline
+fn stored_mark(i: Ins, stored: u16, given: u32) -> u64
+    ensures result < 4
+{
+    i.bits / 0x100 % 2 + if stored as u32 == given { FROM_RIGHT } else { 0 }
+}
+
+@inline
 pub fn mark_in(i: Ins) -> u64
     ensures result == i.bits / 0x100 % 4
 {
@@ -410,6 +417,10 @@ pub fn mark_of(i: Ins, op: Op, given: u32, turns: u32, n: Ins) -> u64
         GetUp | GetUpVal | GetBox => (i.b() % 4) as u64
         GetGlobal => (i.a() % 4) as u64
         GetLength => 0
+        MulI => if i.b() as u32 == given { FROM_LEFT } else { 0 }
+        JNLtI | JNGtI => if i.a() as u32 == given { FROM_LEFT } else { 0 }
+        SetProp => stored_mark(i, i.b(), given)
+        SetElem => stored_mark(i, i.c(), given)
         _ => if turn { FROM_RIGHT } else { mark_in(i) }
     }
 }
@@ -439,7 +450,6 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
         let was = op_at(code, at)
         if TRAITS[was as usize] & IS_MARKED == 0 {
             given = code[at].a() as u32
-            if was == SetProp && given == 0 { own = own +% 1 }
             at += 1 + SHAPES[was as usize].words as usize
             continue
         }
@@ -448,6 +458,7 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
         let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
         code[at] = renamed(marked(i, mark_of(i, was, given, turns, n)), op)
         given = i.a() as u32
+        if was == SetProp && given == 0 { own = own +% 1 }
         turns = turns ^ turn_bit(was)
         at += 1 + SHAPES[op as usize].words as usize
     }

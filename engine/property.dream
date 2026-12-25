@@ -55,7 +55,7 @@ const UNDEFINED_SLOT: [u64; 1] = [0x0a]
 const STRICT: u8 = 1
 const DEFINES: u8 = 0x80
 const KEEPS_KEY: u8 = 4
-const KEPT_KEY: u8 = 2
+const KEPT_KEY: u8 = 4
 const OUTGROWS: u32 = 2
 
 const ASKS_TYPE: u8 = 4
@@ -884,16 +884,17 @@ pub fn op_get_prop_slow() {
 }
 
 @op
-pub fn op_set_prop_inline() {
+pub fn set_prop_inline<const REAL: bool>() {
+    let given = last
     let v = r.get(pc.first(i))
     let last = v
     if unlikely(v.bits & m != 0) { jump! { op_set_prop_slow } }
     let head = Gc<u64>.at(v.bits).it()
     let ic = pc.word(0)
     if unlikely(head as u32 != ic as u32) { jump! { op_set_prop_slow } }
-    value_put(v.bits, ic >> 32, r.get(pc.second(i)))
+    value_put(v.bits, ic >> 32, if REAL { given } else { r.get(pc.second(i)) })
     let pc = pc.on(2)
-    if unlikely(head & BLACK_BIT != 0) {
+    if !REAL && unlikely(head & BLACK_BIT != 0) {
         let i = Ins { bits: v.bits }
         jump! { op_barrier }
     }
@@ -1747,7 +1748,8 @@ pub fn set_index(mut vm: Vm, v: Value, n: i64, x: Value, strict: bool = true)
 }
 
 @op
-pub fn op_set_elem<const FIXED: bool>() {
+pub fn op_set_elem<const FIXED: bool, const REAL: bool>() {
+    let given = last
     let v = r.get(pc.first(i))
     let last = v
     if v.bits & m != 0 { jump! { op_set_elem_slow } }
@@ -1758,8 +1760,8 @@ pub fn op_set_elem<const FIXED: bool>() {
     if unlikely(n >= o.extent().len as u64) { jump! { op_set_elem_append } }
     let elements = Regs { at: o.bf as u64 }
     if unlikely(elements.pick(n) == EMPTY) { jump! { op_set_elem_append } }
-    elements.put(n, r.get(pc.third(i)))
-    if unlikely(head & (GC_BLACK as u32) << 16 != 0) { jump! { op_barrier_element } }
+    elements.put(n, if REAL { given } else { r.get(pc.third(i)) })
+    if !REAL && unlikely(head & (GC_BLACK as u32) << 16 != 0) { jump! { op_barrier_element } }
     given! { v }
 }
 

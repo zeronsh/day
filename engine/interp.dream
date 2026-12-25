@@ -421,14 +421,58 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize
     }
     if likely(acc.to_bits() == kept.bits +% t) {
         if F == RR && unlikely(other.bits & t == 0) { jump! { op_arith_slow<A, F> } }
-        let g = if on_arm() && F == RR && other.bits < t {
-            unsealed(r.sealed(if RIGHT { pc.second(i) } else { pc.third(i) }), t)
+        let g = if F == RR {
+            number_in(r, if RIGHT { pc.second(i) } else { pc.third(i) }, other, t)
         } else {
             as_number(other, t)
         }
         give_double! { if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) } }
     }
     jump! { arith<A, F, 0> }
+}
+
+@inline
+fn number_in(r: Regs, n: u16, v: Value, t: u64) -> f64 {
+    if on_arm() && v.bits < t { unsealed(r.sealed(n), t) } else { as_number(v, t) }
+}
+
+macro real_in(place: Tokens) -> Code {
+    let (r, pc, i, t) = (Code.ident("r"), Code.ident("pc"), Code.ident("i"), Code.ident("t"))
+    quote {
+        {
+            let v = $r.get($pc.$place($i))
+            if likely(v.bits +% $t < $t +% $t) {
+                opened($r, $pc.$place($i), v, $t)
+            } else {
+                if v.bits & $t == 0 { jump! { op_arith_slow<A, RR> } }
+                low(v) as f64
+            }
+        }
+    }
+}
+
+@op
+pub fn real_first<const A: usize>() {
+    let g = real_in! { third }
+    give_double! { real<A>(acc, g) }
+}
+
+@op
+pub fn real_second<const A: usize>() {
+    let f = real_in! { second }
+    give_double! { real<A>(f, acc) }
+}
+
+@op
+pub fn op_real_scaled() {
+    give_double! { real<MUL>(acc, (pc.far_third(i) as i32) as f64) }
+}
+
+@op
+pub fn real_unless<const C: usize>() {
+    if holds<C, f64>(acc, (pc.far_second(i) as i32) as f64) { go! {} }
+    let pc = pc.jump(i.far_c())
+    go! {}
 }
 
 pub const NEG: usize = 0

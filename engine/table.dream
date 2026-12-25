@@ -13,14 +13,14 @@ use interp.{
     INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB, USHR,
     XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up,
     get_up_value, op_jmp, op_load_callee, load_int, load_k, op_load_prim, mov, op_new_box, op_nop,
-    op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text,
+    op_not, op_post_step, real_first, real_second, op_real_scaled, real_unless, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text,
     store_box, test_jump, typeof_jump, unary
 }
 use property.{
     op_def_field, get_elem, op_get_elem_i, op_get_global, get_global_box, op_get_global_const,
     op_get_length, op_get_prop_getter, get_prop_inline, op_get_prop_mega, get_prop_ool,
     op_get_prop_poly, op_get_prop_primitive, get_prop_proto, op_get_prop_slow, op_mov_get_prop,
-    op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, op_set_prop_inline,
+    op_set_elem, op_set_global, op_set_global_box, op_set_prop_add, set_prop_inline,
     op_set_prop_ool, op_set_prop_poly, op_set_prop_setter, op_set_prop_slow, op_to_key
 }
 use calls.op_unwind
@@ -47,7 +47,7 @@ use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul
 use frame.{Table, table_of}
 use peephole.{TURNS, takes_turns, trusts_either, trusts_first}
 use raw.{atom_put_nth, place}
-use step.{HANDLERS, Handler, op, sync, jump}
+use step.{HANDLERS, Handler, IS_SEEN, NOTES, REALS_AT, Run, op, sync, jump}
 use throw.{op_throw_error, type_error}
 
 @op
@@ -130,15 +130,15 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.Resume as usize] = Handler { run: op_resume }
     t[Op.GetLength as usize] = Handler { run: op_get_length }
     t[Op.SetProp as usize] = Handler { run: op_set_prop_slow }
-    t[Op.SetPropInline as usize] = Handler { run: op_set_prop_inline }
+    t[Op.SetPropInline as usize] = Handler { run: set_prop_inline<false> }
     t[Op.SetPropOOL as usize] = Handler { run: op_set_prop_ool }
     t[Op.SetPropAdd as usize] = Handler { run: op_set_prop_add }
     t[Op.SetPropPoly as usize] = Handler { run: op_set_prop_poly }
     t[Op.DefField as usize] = Handler { run: op_def_field }
     t[Op.GetElem as usize] = Handler { run: get_elem<0> }
     t[Op.GetElemI as usize] = Handler { run: op_get_elem_i }
-    t[Op.SetElem as usize] = Handler { run: op_set_elem<false> }
-    t[Op.SetElemI as usize] = Handler { run: op_set_elem<true> }
+    t[Op.SetElem as usize] = Handler { run: op_set_elem<false, false> }
+    t[Op.SetElemI as usize] = Handler { run: op_set_elem<true, false> }
     t[Op.GetElemI8 as usize] = Handler { run: get_typed<I8> }
     t[Op.GetElemU8 as usize] = Handler { run: get_typed<U8> }
     t[Op.GetElemI16 as usize] = Handler { run: get_typed<I16> }
@@ -342,17 +342,25 @@ impl Marked {
     }
 }
 
+comptime fn left_kept<const A: usize, const HELD: usize>() -> Run {
+    if HELD == 1 { arith<A, RR, 1> } else { held<A, RR, false, 2> }
+}
+
+comptime fn right_kept<const A: usize, const HELD: usize>() -> Run {
+    if HELD == 2 { arith<A, RR, 2> } else { held<A, RR, true, 1> }
+}
+
 comptime fn given<const HELD: usize>(mut t: Marked) {
     let at = HELD * 256
     t.put(at + Op.Add as usize, Handler { run: arith<ADD, RR, HELD> })
     t.put(at + Op.Sub as usize, Handler { run: arith<SUB, RR, HELD> })
     t.put(at + Op.Mul as usize, Handler { run: arith<MUL, RR, HELD> })
-    t.put(at + Op.AddL as usize, Handler { run: held<ADD, RR, false, HELD> })
-    t.put(at + Op.AddR as usize, Handler { run: held<ADD, RR, true, HELD> })
-    t.put(at + Op.SubL as usize, Handler { run: held<SUB, RR, false, HELD> })
-    t.put(at + Op.SubR as usize, Handler { run: held<SUB, RR, true, HELD> })
-    t.put(at + Op.MulL as usize, Handler { run: held<MUL, RR, false, HELD> })
-    t.put(at + Op.MulR as usize, Handler { run: held<MUL, RR, true, HELD> })
+    t.put(at + Op.AddL as usize, Handler { run: left_kept<ADD, HELD>() })
+    t.put(at + Op.AddR as usize, Handler { run: right_kept<ADD, HELD>() })
+    t.put(at + Op.SubL as usize, Handler { run: left_kept<SUB, HELD>() })
+    t.put(at + Op.SubR as usize, Handler { run: right_kept<SUB, HELD>() })
+    t.put(at + Op.MulL as usize, Handler { run: left_kept<MUL, HELD>() })
+    t.put(at + Op.MulR as usize, Handler { run: right_kept<MUL, HELD>() })
     t.put(at + Op.GetElem as usize, Handler { run: get_elem<HELD> })
 }
 
@@ -431,23 +439,62 @@ comptime fn spread() -> [Handler; HANDLERS] {
     t
 }
 
-comptime fn packed() -> [Handler; 256 + MARKED] {
-    let (first, few) = (handlers(), marked())
-    var t = [Handler { run: op_missing }; 256 + MARKED]
-    for i in 0..256usize { t[i] = first[i] }
-    for i in 0..MARKED { t[256 + i] = few.run[i] }
+comptime fn reals_of<const A: usize>(mut t: Marked, ops: [Op; 3]) {
+    for op in ops {
+        t.put(256 + op as usize, Handler { run: real_first<A> })
+        t.put(512 + op as usize, Handler { run: real_second<A> })
+    }
+}
+
+const APART: usize = 25
+
+comptime fn apart() -> Marked {
+    var t = Marked {}
+    reals_of<ADD>(mut t, [Add, AddL, AddR])
+    reals_of<SUB>(mut t, [Sub, SubL, SubR])
+    reals_of<MUL>(mut t, [Mul, MulL, MulR])
+    t.put(256 + Op.MulI as usize, Handler { run: op_real_scaled })
+    t.put(256 + Op.JNLtI as usize, Handler { run: real_unless<LT> })
+    t.put(256 + Op.JNGtI as usize, Handler { run: real_unless<GT> })
+    for mark in 2..4usize {
+        t.put(mark * 256 + Op.SetPropInline as usize, Handler { run: set_prop_inline<true> })
+        t.put(mark * 256 + Op.SetElem as usize, Handler { run: op_set_elem<false, true> })
+    }
+    t
+}
+
+comptime fn shared() -> [Handler; HANDLERS] {
+    let few = apart()
+    var t = spread()
+    for i in 0..APART { t[few.places[i] as usize] = few.run[i] }
+    t
+}
+
+comptime fn places() -> [u16; APART] {
+    let few = apart()
+    var t = [0u16; APART]
+    for i in 0..APART { t[i] = few.places[i] }
+    t
+}
+
+comptime fn own() -> [Handler; APART] {
+    let (few, whole) = (apart(), spread())
+    var t = [Handler { run: op_missing }; APART]
+    for i in 0..APART { t[i] = whole[few.places[i] as usize] }
     t
 }
 
 pub const WHOLE: [Handler; HANDLERS] = spread()
-pub const TABLE: [Handler; 256 + MARKED] = packed()
-const PLACES: [u16; MARKED] = marked().places
+pub const REALS: [Handler; HANDLERS] = shared()
+const OWN: [Handler; APART] = own()
+const PLACES: [u16; APART] = places()
 
 @noinline
 pub fn spread_to(to: Table<Handler>) {
-    let from = table_of(TABLE)
-    for i in 0..HANDLERS as u64 { atom_put_nth<u64>(to.at, i, from.word(i % 256)) }
-    for i in 0..MARKED { atom_put_nth<u64>(to.at, PLACES[i] as u64, from.word(256 + i as u64)) }
+    let (shared, own) = (table_of(REALS), table_of(OWN))
+    if IS_SEEN { atom_put_nth<u64>(to.at, REALS_AT, shared.at) }
+    for i in 0..HANDLERS as u64 { atom_put_nth<u64>(to.at, i, shared.word(i)) }
+    for i in 0..APART { atom_put_nth<u64>(to.at, PLACES[i] as u64, own.word(i as u64)) }
 }
 
 fn copies_only(op: Op) -> bool {
@@ -492,8 +539,26 @@ test "a marked row differs from the plain one only where the mark is proven" {
     }
 }
 
+fn takes_reals(op: Op, mark: usize) -> bool {
+    match op {
+        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR => mark == 1 || mark == 2
+        MulI | JNLtI | JNGtI => mark == 1
+        SetPropInline | SetElem => mark >= 2
+        _ => false
+    }
+}
+
+test "a row after a double differs only where the mark names it" {
+    let (shared, own) = (table_of(REALS), table_of(WHOLE))
+    for i in 0..HANDLERS {
+        let op = OPS.at(i % 256)
+        let takes = op is Some(op) && takes_reals(op, i / 256)
+        expect takes == (shared.word(i as u64) != own.word(i as u64))
+    }
+}
+
 test "the packed table spreads to the whole one" {
-    var room = [0u64; HANDLERS]
+    var room = [0u64; HANDLERS + NOTES]
     let to = Table<Handler> { at: place(room) }
     spread_to(to)
     for i in 0..HANDLERS as u64 { expect to.word(i) == table_of(WHOLE).word(i) }

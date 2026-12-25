@@ -10,8 +10,8 @@ use property.{
     FAR, MEGAS, OWN, at_offset, kept, offset_of, receiver_id, shape_in, tag_of, undefined_slot
 }
 use shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
-use step.{HANDLERS, Handler, callee_of, op}
-use table.WHOLE
+use step.{HANDLERS, Handler, NOTES, REALS_AT, callee_of, op}
+use table.{REALS, WHOLE}
 use value.{EMPTY, NOT_CELL, TAG_INT, Value}
 use vm.Vm
 
@@ -23,7 +23,6 @@ const FOUND: u64 = AFTER + 4
 const INSIDE: u64 = AFTER + 5
 const TURNS: u64 = AFTER + 6
 const KEPT: u64 = AFTER + 7
-pub const NOTES: usize = 8
 const BETWEEN: u64 = 1 << 16
 
 const FROM_LEFT: usize = 1
@@ -45,11 +44,27 @@ const LOOKS: [Handler; 4] = [
     Handler { run: looked<3> }
 ]
 
+const LOOKS_AT_REALS: [Handler; 4] = [
+    Handler { run: looked<4> },
+    Handler { run: looked<5> },
+    Handler { run: looked<6> },
+    Handler { run: looked<7> }
+]
+
+comptime fn seen_reals() -> [Handler; HANDLERS] {
+    var t = [LOOKS_AT_REALS[0]; HANDLERS]
+    for i in 0..HANDLERS { t[i] = LOOKS_AT_REALS[i / 256] }
+    t
+}
+
+const SEEN_REALS: [Handler; HANDLERS] = seen_reals()
+
 pub fn onlooker_open(vm: Vm) -> Onlooker {
     let seen = vm.handlers
     let looks = table_of(LOOKS)
     for i in 0..HANDLERS as u64 { seen.put_word(i, looks.word(i / 256)) }
     for i in AFTER..AFTER + NOTES as u64 { seen.put_word(i, 0) }
+    seen.put_word(REALS_AT, table_of(SEEN_REALS).at)
     Onlooker { seen }
 }
 
@@ -73,6 +88,7 @@ fn apart(op: Op) -> Op {
 
 pub fn steps_apart(vm: Vm) {
     let (seen, whole) = (vm.handlers, table_of(WHOLE))
+    seen.put_word(REALS_AT, seen.at)
     for i in 0..HANDLERS as u64 {
         let byte = i % 256
         let op = OPS.at(byte as usize)
@@ -82,10 +98,12 @@ pub fn steps_apart(vm: Vm) {
 
 @op
 fn looked<const MARK: usize>() {
-    look(vm, i, pc, r, k, d, MARK, last, acc.to_bits())
+    look(vm, i, pc, r, k, d, MARK % 4, last, acc.to_bits())
+    if MARK >= 4 && last.bits +% t != acc.to_bits() { panic("the last result is not the double") }
     if t != TAG_INT || m != NOT_CELL { panic("a constant register was lost") }
-    let at = i.bits % 256 + MARK as u64 * 256
-    become table_of(WHOLE).entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    let at = i.bits % 256 + (MARK % 4) as u64 * 256
+    let table = if MARK >= 4 { table_of(REALS) } else { table_of(WHOLE) }
+    become table.entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 fn count(d: Table<Handler>, what: u64) { d.put_word(what, d.word(what) + 1) }
@@ -119,6 +137,8 @@ pub fn takes(op: Op, mark: usize) -> bool {
         }
         AddI | SubI | BitAndI | ShrI | ShlI => mark == FROM_LEFT
         GetPropInline | GetPropOOL | GetPropProto | Mov => mark % 2 == FROM_LEFT
+        MulI | JNLtI | JNGtI => mark == FROM_LEFT
+        SetPropInline | SetElem => mark >= FROM_RIGHT
         _ => false
     }
 }
@@ -155,20 +175,32 @@ fn look(
     if wrong != "" { panic("{op:?} {i.bits:x}: {wrong}") }
 }
 
+fn taken(i: Ins, op: Op, mark: usize) -> u16 {
+    match op {
+        JNLtI | JNGtI => i.a()
+        SetPropInline => i.b()
+        SetElem => i.c()
+        _ => if mark % 2 == FROM_LEFT { i.b() } else { i.c() }
+    }
+}
+
 fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: Value) {
-    let before = Ins { bits: d.word(BEFORE) }
+    let after = Pc { at: d.word(AFTER) }
+    let fused = Ins { bits: d.word(BEFORE) }
+    let adds = fused.does(MulAdd) && after.on(2).at == pc.at
+    let before = if adds { after.ins() } else { fused }
     if before.does(Return) || before.does(ReturnUndef) {
         let back = Pc { at: pc.at -% 16 }
         if r.get(back.result()) != last {
             panic("a return gave {last.bits:x} and stored something else")
         }
-        if takes(op, mark) && r.get(if mark % 2 == FROM_LEFT { i.b() } else { i.c() }) != last {
+        if takes(op, mark) && r.get(taken(i, op, mark)) != last {
             panic("{op:?} takes {last.bits:x} from a return")
         }
         return
     }
     let words = SHAPES[before.op_byte() as usize].words as u64
-    let next = Pc { at: d.word(AFTER) }.on(words + 1).at
+    let next = after.on(words + if adds { 2 } else { 1 }).at
     if next != pc.at || d.word(FRAME) != r.at {
         panic("{op:?} was not reached from the instruction before it")
     }
@@ -176,7 +208,7 @@ fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: 
         panic("{before.op():?} gave {last.bits:x} to {op:?} and stored something else")
     }
     if !takes(op, mark) { return }
-    let from = if mark % 2 == FROM_LEFT { i.b() } else { i.c() }
+    let from = taken(i, op, mark)
     if r.get(from) != last { panic("{op:?} takes {last.bits:x} for register {from}") }
     count(d, GIVEN)
 }

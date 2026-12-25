@@ -1,15 +1,19 @@
 use platform.on_arm
 use bytecode.Ins
 use calls.op_unwind
-use frame.{Pc, Regs, Table}
+use frame.{Pc, Regs, Table, table_of}
 use layout.{Function, Gc, Thrown}
 use std.macros.{Code, Item, Tokens}
+use table.REALS
 use value.Value
 use vm.Vm
 
 pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64, Value) -> Value
 
 pub const HANDLERS: usize = 1024
+pub const IS_SEEN: bool = true
+pub const REALS_AT: u64 = HANDLERS as u64 + 8
+pub const NOTES: usize = if IS_SEEN { 10 } else { 8 }
 
 pub struct Handler { pub run: Run }
 
@@ -61,6 +65,24 @@ pub fn next_given(
 ) -> Value {
     let n = pc.ins()
     become d.entry(marked_row(n)).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
+}
+
+@inline
+pub fn next_real(
+    _i: Ins,
+    pc: Pc,
+    r: Regs,
+    d: Table<Handler>,
+    mut vm: Vm,
+    k: Regs,
+    t: u64,
+    m: u64,
+    acc: f64,
+    last: Value
+) -> Value {
+    let n = pc.ins()
+    let reals = if IS_SEEN { Table<Handler> { at: d.word(REALS_AT) } } else { table_of(REALS) }
+    become reals.entry(marked_row(n)).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 
 @inline
@@ -136,7 +158,7 @@ pub fn put_double(r: Regs, n: u16, f: f64, t: u64) {
 pub macro give_double(input: Tokens) -> Code {
     let (r, i, t) = (Code.ident("r"), Code.ident("i"), Code.ident("t"))
     let (last, acc) = (Code.ident("last"), Code.ident("acc"))
-    let done = tail(quote { next_given })
+    let done = tail(quote { next_real })
     quote {
         let $acc: f64 = $input
         let $last: Value = if on_arm() {
