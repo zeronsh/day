@@ -249,7 +249,13 @@ fn key_near(mut vm: Vm, source: Source, from: usize) -> (Key, usize)?
     let units = look<u8, 32>(text, from)
     let n = special(units).mask().trailing_zeros() as usize
     if n -% 1 >= 16 || from + n >= text.len || text[from + n] != b'"' { return None }
-    if text[from] -% 48 <= 9 || source.whole is Wide(_) && has_far(units, n) { return None }
+    if text[from] -% 48 <= 9 { return None }
+    if source.whole is Wide(whole) && has_far(units, n) {
+        if n > 8 || from +| 8 > whole.len { return None }
+        let key = look<u16, 8>(whole, from).view_as<u8, 16>() & cover(n * 2)
+        if !key.view_as<u16, 8>().lanes_gt(Simd.splat(0xffu16)).any() { return None }
+        return Some((vm.key_short(key, n * 2, 0)?, from + n + 1))
+    }
     Some((vm.key_short(look<u8, 16>(text, from) & cover(n), n)?, from + n + 1))
 }
 

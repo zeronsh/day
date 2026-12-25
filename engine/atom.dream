@@ -14,7 +14,7 @@ use gc.{alloc, barrier, is_dead, revive}
 use platform.pages_unmap
 use space.{List, Row, row_new}
 use std.cpu.{likely, unlikely}
-use string.{NO_INDEX, new_narrow, new_text, text_of_bytes, text_of_int}
+use string.{NO_INDEX, new_narrow, new_text, new_wide, text_of_bytes, text_of_int}
 use value.Value
 use vm.Vm
 
@@ -101,12 +101,12 @@ impl Atoms {
     @inline
     fn find(self, text: Chars, hash: u32) -> Gc<Text>? {
         if text is Narrow(bytes) && bytes.len <= SHORT {
-            return self.find_short(padded(bytes), bytes.len, hash)
+            return self.find_short(padded(bytes), bytes.len, hash, STR_LATIN1)
         }
         self.find_long(text, hash)
     }
     @inline
-    fn find_short(self, key: Simd<u8, 16>, n: usize, hash: u32) -> Gc<Text>?
+    fn find_short(self, key: Simd<u8, 16>, n: usize, hash: u32, form: u8) -> Gc<Text>?
         requires n <= 16
     {
         let mask = self.slots.len -% 1
@@ -119,7 +119,10 @@ impl Atoms {
             if entry / PLACE == tag {
                 let s = atom_at(entry)
                 let same = lanes_at<u8, 16>(s.bits +% 16).lanes_eq(key).mask()
-                if ~same & want == 0 && s.len as usize == n && s.flags & STR_LATIN1 != 0 {
+                if ~same & want == 0 &&
+                    s.flags & STR_LATIN1 == form &&
+                    (s.len as usize << (form == 0) as u32) == n
+                {
                     return Some(s)
                 }
             }
@@ -297,27 +300,27 @@ impl Vm {
         if n > SHORT || n < 2 || word[0] -% 48 <= 9 { return self.key_of_bytes(word)? }
         let wide = padded(word)
         if (wide & Simd.splat(0x80)).lanes_eq(Simd.splat(0)).all() {
-            return self.key_hashed(wide, n, hash)?
+            return self.key_hashed(wide, n, hash, STR_LATIN1)?
         }
         self.key_of_bytes(word)?
     }
     @inline
-    pub fn key_short(mut self, text: Simd<u8, 16>, n: usize) -> Key
+    pub fn key_short(mut self, text: Simd<u8, 16>, n: usize, form: u8 = STR_LATIN1) -> Key
         requires n > 0 && n <= 16
         fails Thrown
     {
-        self.key_hashed(text, n, hash_short(text))?
+        self.key_hashed(text, n, hash_short(text), form)?
     }
     @noinline
-    fn key_hashed(mut self, text: Simd<u8, 16>, n: usize, hash: u32) -> Key
+    fn key_hashed(mut self, text: Simd<u8, 16>, n: usize, hash: u32, form: u8) -> Key
         requires n > 0 && n <= 16
         fails Thrown
     {
-        if self.atoms.find_short(text, n, hash) is Some(s) {
+        if self.atoms.find_short(text, n, hash, form) is Some(s) {
             if unlikely(is_dead(self, s.bits)) { revive(mut self, s.cell()) }
             return Key.of(s)
         }
-        let s = new_narrow(mut self, n)?
+        let s = if form == 0 { new_wide(mut self, n / 2)? } else { new_narrow(mut self, n)? }
         drop_at(s.bits +% 16, text)
         self.atom_put(s, hash)?
         Key.of(s)
@@ -360,18 +363,31 @@ impl Vm {
     fn key_short_held(mut self, s: Gc<Text>) -> (Key, u32?) {
         let seen = self.atoms.recent[seen_at(s)]
         if seen.text == s.bits { return (Key { bits: seen.key }, None) }
-        let n = s.len as usize
-        let is_short = n -% 1 < SHORT &&
-            s.flags & (STR_LATIN1 | STR_ROPE | STR_SLICE) == STR_LATIN1 &&
-            s.narrow(0, 1)[0] -% 48 > 9
-        if !is_short { return (NONE, None) }
+        let form = s.flags & STR_LATIN1
+        let n = s.len as usize << (form == 0) as u32
+        if n -% 1 >= SHORT || s.flags & (STR_ROPE | STR_SLICE) != 0 {
+            return (self.key_whole(s), None)
+        }
         let text = lanes_at<u8, 16>(s.bits +% 16) & cover(n)
+        let is_other = if form == 0 {
+            (text & Simd<u16, 8>.splat(0xff00).view_as<u8, 16>()).lanes_eq(Simd.splat(0)).all()
+        } else {
+            text.lane(0) -% 48 <= 9
+        }
+        if is_other { return (NONE, None) }
         let hash = hash_short(text)
-        let Some(atom) = self.atoms.find_short(text, n, hash) else { return (NONE, Some(hash)) }
+        let Some(atom) = self.atoms.find_short(text, n, hash, form) else { return (NONE, Some(hash)) }
         if unlikely(is_dead(self, atom.bits)) { revive(mut self, atom.cell()) }
         self.atoms.recent[seen_at(s)] = Seen { text: s.bits, key: Key.of(atom).bits }
         self.atoms.seen = true
         (Key.of(atom), None)
+    }
+    @noinline
+    fn key_whole(self, s: Gc<Text>) -> Key {
+        if s.flags & STR_SLICE == 0 { return NONE }
+        let slice = s.to<Slice>()
+        let whole = slice.start == 0 && slice.parent.len == s.len
+        if whole && slice.parent.flags & STR_ATOM != 0 { Key.of(slice.parent) } else { NONE }
     }
     @noinline
     pub fn key_held(mut self, s: Gc<Text>) -> Key { self.key_short_held(s).0 }
@@ -385,12 +401,6 @@ impl Vm {
         if hash is Some(hash) {
             self.atom_put(s, hash)?
             return Key.of(s)
-        }
-        if s.flags & STR_SLICE != 0 {
-            let slice = s.to<Slice>()
-            if slice.start == 0 && slice.parent.len == s.len && slice.parent.flags & STR_ATOM != 0 {
-                return Key.of(slice.parent)
-            }
         }
         let text = self.chars(s)?
         if s.flags & STR_NOT_INDEX == 0 {
