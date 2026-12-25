@@ -935,6 +935,18 @@ fn has_dollar(put: u64, size: u64, wide: bool) -> bool {
     false
 }
 
+@noinline
+fn holds_dollar(run: Run, n: u64) -> bool {
+    var i = 0u64
+    while i < n
+        decreases n -| i
+    {
+        if unit_near(run.from, i, run.is_wide) == b'$' as u32 { return true }
+        i += 1
+    }
+    false
+}
+
 @inline
 fn swapped(
     mut vm: Vm,
@@ -1017,16 +1029,18 @@ fn pieced(
     let each = if template is None { callback_open(mut vm, by, UNDEFINED, 3)? } else { callback_idle(vm) }
     let (n, w) = (s.len as u64, p.len as u64)
     var out = Strip.over(base.above(SPOTS), run_of(s), run_of(template.or(s)))
+    let more = template.or(s).len as u64
+    let is_plain = is_put || template is Some(_) && !holds_dollar(out.by, more)
     var (done, count) = (0u64, found)
     loop {
         for k in 0..min(count, SPOTS) {
             let at = base.pick(k).bits
             out.part(mut vm, done, at)?
             done = at +% w
-            if is_put {
-                out.add(mut vm, out.by, 0, Gc<Text>.at(by.bits).len as u64)?
-            } else if template is Some(t) {
-                substitute(mut out, mut vm, t.len as u64, at, done, n)?
+            if is_plain {
+                out.add(mut vm, out.by, 0, more)?
+            } else if template is Some(_) {
+                substitute(mut out, mut vm, more, at, done, n)?
             } else {
                 let made = vm.to_text(each.element(mut vm, p.value(), at as i64, s.to())?)?
                 if made.is_rope() { vm.chars(made)? }
