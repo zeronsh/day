@@ -829,7 +829,9 @@ impl Heap {
         self.block(span.start + n.n).link = count
     }
     @noinline
-    fn widen(mut self, n: Blocks) -> bool {
+    fn widen(mut self, n: Blocks) -> bool
+        ensures result implies self.count < self.committed
+    {
         self.make_way(n)
         let start = self.count
         if n.n >= self.most - start ||
@@ -869,7 +871,11 @@ impl Heap {
     pub fn has_room(self, n: Blocks) -> bool {
         n.n < self.most - self.count || self.spans.items().iter().any(|span| span.count.n >= n.n)
     }
-    fn commit(mut self, to: u32) -> bool {
+    fn commit(mut self, to: u32) -> bool
+        requires to < self.most
+        ensures result implies to < self.committed
+        ensures self.most == old(self.most) && self.count == old(self.count)
+    {
         if likely(to < self.committed) { return true }
         let more = if self.committed < CAREFUL_BLOCKS {
             max(self.committed / 2, 2)
@@ -879,13 +885,18 @@ impl Heap {
         let far = min(self.most, max(to + 1, self.committed +| more))
         self.commit_to(far) || self.commit_to(min(self.most, to + 1))
     }
-    fn commit_to(mut self, goal: u32) -> bool {
+    fn commit_to(mut self, goal: u32) -> bool
+        ensures result implies self.committed == goal
+        ensures self.most == old(self.most) && self.count == old(self.count)
+    {
         let from = self.block_at(self.committed) as usize
         if !self.claim(from, (goal -| self.committed) as usize * BLOCK as usize) { return false }
         self.committed = goal
         true
     }
-    fn tables_reach(mut self, to: u32) -> bool {
+    fn tables_reach(mut self, to: u32) -> bool
+        ensures self.committed == old(self.committed)
+    {
         if likely(to as usize <= self.tables.held) { return true }
         let most = self.most as usize
         let near = self.tables.held
@@ -909,7 +920,9 @@ impl Heap {
         }
         self.claim(at, most * TABLES_PER_BLOCK) && self.tables_move(at, most, most)
     }
-    fn tables_move(mut self, at: usize, most: usize, held: usize) -> bool {
+    fn tables_move(mut self, at: usize, most: usize, held: usize) -> bool
+        ensures self.committed == old(self.committed)
+    {
         let old = self.tables
         if most > 0x10_0000 || held > most || old.held > held { return false }
         self.tables = Tables.over(at, most * 32, most * 288, held)
