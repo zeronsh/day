@@ -1,5 +1,5 @@
 use roots.starved
-use chars.{Chars, ascii_prefix, is_latin1}
+use chars.{Chars, ascii_prefix, is_latin1, same_bytes}
 use key.{Key, NONE}
 use names.{SHORT, cover, hash_short, padded}
 use near.{drop_at, lanes_at, load_at}
@@ -139,7 +139,9 @@ impl Atoms {
             if entry == 0 { return None }
             if entry / PLACE == tag {
                 let s = atom_at(entry)
-                if s.len as usize == text.len() && atom_chars(s).equal(text) { return Some(s) }
+                if s.len as usize == text.len() && same_bytes(atom_chars(s).bytes(), text.bytes()) {
+                    return Some(s)
+                }
             }
             i = (i +% 1) & mask
         }

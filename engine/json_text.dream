@@ -274,6 +274,10 @@ pub fn number(text: [u8], from: usize) -> (Number, usize)
     ensures from < result.1 && result.1 <= text.len
     fails JsonError
 {
+    let (first, second) = (text[from] as u32 -% 48, at(text, from + 1))
+    if first <= 9 && (second == 44 || second | 32 == 125) {
+        return (Whole(first as i32), from + 1)
+    }
     let minus = text[from] as u32 == 45
     if minus && from + 1 == text.len { fail End }
     let start = from + minus as usize
