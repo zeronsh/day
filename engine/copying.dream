@@ -4,11 +4,11 @@ use create.copy_values
 use describe.own_read
 use elements.copy_slots
 use frame.{Regs, Slot}
-use gc.barrier_cell
+use gc.{barrier, barrier_cell}
 use key.Key
 use keys.own_keys
 use layout.{
-    Gc, NON_EXTENSIBLE, OBJECT, Object, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
+    Gc, Link, NON_EXTENSIBLE, OBJECT, Object, SHAPE_DICTIONARY, SHAPE_FIXED_LENGTH, SHAPE_FROZEN,
     SHAPE_SEALED, SLOW_ELEMENTS, Shape, Thrown
 }
 use property.is_ready_key
@@ -145,7 +145,17 @@ fn copy_plain(mut vm: Vm, to: Gc<Object>, from: Gc<Object>, left_out: [Value], f
             continue
         }
         vm.set_shape(to, s)
-        if fresh { vm.slot_add(to, key, v, PLAIN)? } else { vm.create_data(to, key, v)? }
+        let held = if fresh { Link.none() } else { vm.shape_lookup(s, key)? }
+        if held.get() is Some(own) {
+            if own.attrs == PLAIN {
+                to.slot(own.slot).set(v)
+                barrier(mut vm, to.cell(), v)
+            } else {
+                vm.create_data(to, key, v)?
+            }
+        } else {
+            vm.slot_add(to, key, v, PLAIN)?
+        }
         s = vm.shape_of(to)
         n = s.slots
     }
