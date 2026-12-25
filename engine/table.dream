@@ -45,7 +45,7 @@ use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
 use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add}
 use frame.{Table, table_of}
-use peephole.{takes_turns, trusts_either, trusts_first}
+use peephole.{TURNS, takes_turns, trusts_either, trusts_first}
 use raw.{atom_put_nth, place}
 use step.{HANDLERS, Handler, op, sync, jump}
 use throw.{op_throw_error, type_error}
@@ -367,12 +367,15 @@ comptime fn given_first(mut t: Marked) {
     t.put(256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<1> })
 }
 
+const SECOND: usize = if TURNS { 2 } else { 0 }
+const OTHER: usize = if TURNS { 3 } else { 2 }
+
 comptime fn second_copies(mut t: Marked) {
-    t.put(512 + Op.AddI as usize, Handler { run: arith<ADD, RI, 2> })
-    t.put(512 + Op.SubI as usize, Handler { run: arith<SUB, RI, 2> })
+    t.put(512 + Op.AddI as usize, Handler { run: arith<ADD, RI, SECOND> })
+    t.put(512 + Op.SubI as usize, Handler { run: arith<SUB, RI, SECOND> })
     t.put(768 + Op.AddI as usize, Handler { run: arith<ADD, RI, 1> })
     t.put(768 + Op.SubI as usize, Handler { run: arith<SUB, RI, 1> })
-    t.put(768 + Op.GetElem as usize, Handler { run: get_elem<3> })
+    t.put(768 + Op.GetElem as usize, Handler { run: get_elem<OTHER> })
 }
 
 comptime fn paired(mut t: Marked) {
@@ -388,10 +391,12 @@ comptime fn copies<const C: usize>(mut t: Marked) {
     t.put(C * 256 + Op.GetGlobalBox as usize, Handler { run: get_global_box<C> })
 }
 
-comptime fn property_copies<const C: usize>(mut t: Marked) {
-    t.put(C * 256 + Op.GetPropInline as usize, Handler { run: get_prop_inline<C> })
-    t.put(C * 256 + Op.GetPropOOL as usize, Handler { run: get_prop_ool<C> })
-    t.put(C * 256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<C> })
+const THIRD: usize = if TURNS { 3 } else { 1 }
+
+comptime fn property_copies<const C: usize, const RUN: usize>(mut t: Marked) {
+    t.put(C * 256 + Op.GetPropInline as usize, Handler { run: get_prop_inline<RUN> })
+    t.put(C * 256 + Op.GetPropOOL as usize, Handler { run: get_prop_ool<RUN> })
+    t.put(C * 256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<RUN> })
 }
 
 comptime fn marked() -> Marked {
@@ -404,8 +409,8 @@ comptime fn marked() -> Marked {
     copies<1>(mut t)
     copies<2>(mut t)
     copies<3>(mut t)
-    property_copies<2>(mut t)
-    property_copies<3>(mut t)
+    property_copies<2, SECOND>(mut t)
+    property_copies<3, THIRD>(mut t)
     t
 }
 
