@@ -359,7 +359,7 @@ copy_props :: proc "contextless" (vm: ^VM, i: Ins, r, k: [^]Value) -> (ok: bool)
 	if is_plain_source(r[ins_b(i)]) {
 		from := as_object(r[ins_b(i)])
 		s := obj_shape(vm, to)
-		if s.count == 0 && s.proto == vm.protos[.Object] && elem_hdr(to).len == 0 {
+		if s.count == 0 && s.proto == vm.protos[.Object] && elem_hdr(to).len == 0 && .Slow_Elements not_in to.flags {
 			if o := clone_plain(vm, from); o != nil {
 				r[ins_a(i)] = from_cell(o)
 				return true
