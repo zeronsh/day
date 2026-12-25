@@ -20,7 +20,17 @@ use near.{drop_at, lanes_at, load_at, put_at}
 use space.{byte_at, word_at}
 use raw.{load, move_bytes, store}
 use search.{
-    ENDS, FIRST, FIRSTS, HOLDS, LAST, NOWHERE, STARTS, all_units, first_near, near_wide, same_units,
+    ENDS,
+    FIRST,
+    FIRSTS,
+    HOLDS,
+    LAST,
+    NOWHERE,
+    STARTS,
+    all_units,
+    first_near,
+    near_wide,
+    same_units,
 }
 use native.{Member, arg, called, method, same, tag}
 use property.get_index
@@ -32,9 +42,8 @@ use std.alloc.Arena
 use std.cpu.likely
 use string.{
     TEXT_MOST, char_text, code_point_text, concat, cut_wide, is_latin1_near, leaf_chars, leaf_head,
-    leaf_put,
-    new_narrow, new_wide, piece, put_chars, slice, text_of, too_long, units_place, wide_char_text,
-    wrapped_text
+    leaf_put, new_narrow, new_wide, piece, put_chars, slice, text_of, too_long, units_place,
+    wide_char_text, wrapped_text
 }
 use strip.{ROOM, Run, Strip, run_of}
 use throw.{range_error, type_error}
@@ -504,7 +513,11 @@ fn filled(mut vm: Vm, all: usize, s: Gc<Text>, filler: Gc<Text>, at_start: bool)
     if fill.len() == 1 && more <= FILL_MOST {
         let kept = lanes_at<u8, 16>(start -% 16)
         let unit = fill.at(0)
-        let units = if wide { Simd<u16, 8>.splat(unit).view_as() } else { Simd<u8, 16>.splat(unit as u8) }
+        let units = if wide {
+            Simd<u16, 8>.splat(unit).view_as()
+        } else {
+            Simd<u8, 16>.splat(unit as u8)
+        }
         var k = more
         while k > 0
             decreases k
@@ -879,7 +892,7 @@ fn spots_from(spots: Regs, s: Gc<Text>, p: Gc<Text>, first: u64, all: bool) -> u
     let (text, wide) = (from_of(s, head), head & LATIN == 0)
     let (n, w) = (s.len as u64, p.len as u64)
     let wanted = if w == 0 { None } else { near_place(p, wide, mut room) }
-    if wanted is None && !wide && w != 0 { return 0 }
+
     var (count, from) = (0u64, first)
     while count <= SPOTS && from +| w <= n
         invariant count <= SPOTS + 1
@@ -1032,7 +1045,11 @@ fn pieced(
     if stack_low(vm, top) { fail too_deep(mut vm) }
     vm.top = top.at
     let template = by.string()
-    let each = if template is None { callback_open(mut vm, by, UNDEFINED, 3)? } else { callback_idle(vm) }
+    let each = if template is None {
+        callback_open(mut vm, by, UNDEFINED, 3)?
+    } else {
+        callback_idle(vm)
+    }
     let (n, w) = (s.len as u64, p.len as u64)
     var out = Strip.over(base.above(SPOTS), run_of(s), run_of(template.or(s)))
     let more = template.or(s).len as u64

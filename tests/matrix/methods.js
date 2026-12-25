@@ -9,7 +9,7 @@ for (const n of ["parseInt", "parseFloat", "isNaN", "isFinite", "encodeURICompon
 targets.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 const local = /toLocale|localeCompare|toString$|Date.*String$|Date\.parse|Date\.UTC|get.*(Hours|Day|Date|Month|FullYear|Year|Minutes|TimezoneOffset)|prepareStackTrace|captureStackTrace|stackTraceLimit|Error\.isError|^Function|^new Function|^Date$|__proto__|Function\.prototype\.(arguments|caller)|^RegExp\.|^get RegExp\.|^set RegExp\./;
 const lists = [];
-const first = ["undef", "zero", "one", "m1", "half", "big32", "max31", "short", "ch", "rope", "wslice", "bignum", "big1", "arr", "sparse", "holey", "like", "obj", "iter", "arrow", "cmp", "native", "bound", "set", "setdel", "map", "re", "reg", "reu", "u8", "track", "f64", "ab", "rab", "proxya", "args", "sym", "prim", "thrower", "genobj", "strs", "pairs", "getter", "dict", "arrit", "setlike"];
+const first = ["undef", "zero", "one", "m1", "half", "big32", "max31", "short", "ch", "rope", "wslice", "asciiw", "numw", "slice", "bignum", "big1", "arr", "sparse", "holey", "like", "obj", "iter", "arrow", "cmp", "native", "bound", "set", "setdel", "map", "re", "reg", "reu", "u8", "track", "f64", "ab", "rab", "proxya", "args", "sym", "prim", "thrower", "genobj", "strs", "pairs", "getter", "dict", "arrit", "setlike"];
 lists.push([]); for (const a of first) lists.push([a]);
 for (const l of [["one", "three"], ["m1", "one"], ["zero", "short"], ["zero", "zero", "short"], ["three", "one", "arr"], ["ch", "rope"], ["re", "arrow"], ["reg", "short"], ["u8", "one"], ["sparse", "one"], ["arr", "three"], ["arrow", "arr"], ["cmp", "zero"], ["one", "sparse"], ["ab", "zero", "three"], ["short", "prim"], ["short", "acc"], ["fn", "sparse"], ["fn", "undef", "sparse"], ["undef", "args"], ["undef", "sparse"], ["undef", "hollow"], ["cls", "sparse"], ["max31", "three"], ["zero", "big32", "short"], ["m1", "m1", "one", "one"], ["zero", "bignum", "one"], ["zero", "big1", "tru"], ["one", "half", "tru"]]) lists.push(l);
 const iterators = new Set(["mapit", "setit", "arrit", "strit", "help", "mall", "doneit", "genobj"]);
@@ -19,6 +19,7 @@ function fits(name, t, l) {
   if (/repeat|padStart|padEnd|ArrayBuffer|BigInt.as|resize|grow|transfer/.test(name) && l.some(huge)) return false;
   if (/^Array|^new (Array|Uint8|Float|BigInt64)|Array|Iterator|Reflect|String.raw|fill|join/.test(name) && (l.some(huge) || huge(t))) return false;
   if (name === "new Date" && l.length === 0 || /sort|Sorted/.test(name) && uneven.has(l[0])) return false;
+  if (/drop|take/.test(name) && l[0] === "numw") return false;
   if (/includes|join/.test(name) && iterators.has(t)) return false;
   return !(/\.set$/.test(name) && (t === "big64" || l[0] === "big64"));
 }
