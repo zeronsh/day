@@ -3,7 +3,7 @@ use bigint.{bigint_binary, bigint_order, bigint_unary, text_to_bigint}
 use bigint_ops.{
     are_small, both_big, is_big, op_arith_cells, op_raise_cells, op_unary_cells, small_place
 }
-use bytecode.{Ins, MAY_BE_EMPTY, TDZ_NAMED}
+use bytecode.{Ins, MAY_BE_EMPTY, Op, TDZ_NAMED}
 use calls.op_unwind
 use chars.Chars.Narrow
 use convert.{Hint.Number, f64_to_int32}
@@ -11,7 +11,7 @@ use frame.Regs
 use gc.alloc
 use interp.{
     ADD, AND, DEC, DIV, EQ, EXP, GE, GT, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK,
-    SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, from_double
+    SEQ, SHL, SHR, SNE, SUB, USHR, XOR, as_number, both_numbers, from_double
 }
 use layout.{BOX, Box, Gc, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown}
 use math.pow
@@ -244,6 +244,25 @@ fn compared(i: Ins, r: Regs, k: Regs) -> (Value, Value) {
 @inline
 fn beside(i: Ins, r: Regs, k: Regs) -> Value {
     if i.op_byte() as usize / 16 == RK { k.get(i.b()) } else { r.get(i.b()) }
+}
+
+const TESTS_KEPT: u32 = 0x9BCE_6431
+
+@op
+pub fn op_compare_jump_kept() {
+    let (a, b) = (r.get(pc.first(i)), k.get(pc.second(i)))
+    let test = (i.op_byte() -% Op.JLtK as u8) as usize % 8
+    if unlikely(!both_numbers(a, b, t)) {
+        let i = named(i, test % 4 + RK * 16 + test / 4 * 8)
+        jump! { op_compare_jump_any }
+    }
+    let (x, y) = (as_number(a, t), as_number(b, t))
+    let order = if x < y { 1u32 } else if x == y { 2 } else if x > y { 4 } else { 8 }
+    if TESTS_KEPT >> (test as u32 * 4) & order != 0 {
+        let pc = pc.jump(i.far_c())
+        go! {}
+    }
+    go! {}
 }
 
 @op
