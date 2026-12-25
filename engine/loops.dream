@@ -16,13 +16,14 @@ use iterate.{
     pair_quick, step_by
 }
 use layout.{
-    ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STR_LATIN1,
-    STR_ROPE, STR_SLICE, Text, Thrown
+    ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STRING,
+    STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown
 }
 use property.shape_in
-use quick_string.{is_narrow_at, narrow_unit, unit_at}
+use quick_string.{is_narrow_at, leaf_form, narrow_unit, units_from}
+use near.{drop_at, lanes_at, load_at, put_at}
+use string.leaf_head
 use shape.ACCESSOR
-use near.{drop_at, lanes_at}
 use rows.filled
 use space.word_at
 use std.cpu.{likely, unlikely}
@@ -95,15 +96,6 @@ pub fn op_iter_next() {
     if i.bits & HOW != 0 { go! {} }
     let pc = pc.jump(i.far_c())
     go! {}
-}
-
-@inline
-fn text_unit(mut vm: Vm, v: Value, at: u64, t: u64, m: u64) -> Value {
-    if unlikely(v.bits & m != 0) { return DONE }
-    let (head, n) = (word_at(v.bits), at as u32)
-    if likely(is_narrow_at(head, v, n)) { return vm.atoms.char(narrow_unit(head, v, n)).value() }
-    let unit = unit_at(v, Value { bits: t | at }, t, m)
-    if unit >= 256 { DONE } else { vm.atoms.char(unit as u8).value() }
 }
 
 @inline
@@ -185,7 +177,28 @@ fn op_iterate_text() {
     let it: Gc<Cursor> = Gc.at(r.get(pc.second(i)).bits)
     if it.a == UNDEFINED { jump! { op_iter_next_slow } }
     let at = it.index as u64
-    iterated! { it, at, text_unit(mut vm, it.a, at, t, m) }
+    let (head, n) = (word_at(it.a.bits), at as u32)
+    if unlikely(!is_narrow_at(head, it.a, n)) { jump! { op_iterate_wide } }
+    iterated! { it, at, vm.atoms.char(narrow_unit(head, it.a, n)).value() }
+}
+
+@op
+@noinline
+fn op_iterate_wide() {
+    let it: Gc<Cursor> = Gc.at(r.get(pc.second(i)).bits)
+    let (at, head) = (it.index as u64, word_at(it.a.bits))
+    let s: Gc<Text> = Gc.at(it.a.bits)
+    if leaf_form(head) != STRING as u64 || at >= s.len as u64 { jump! { op_iter_next_slow } }
+    let place = units_from(head, it.a) +% at *% 2
+    let unit = load_at<u16>(place)
+    if unit / 0x400 == 54 && at + 1 < s.len as u64 && load_at<u16>(place +% 2) / 0x400 == 55 {
+        let Some(cell) = vm.heap.alloc_fast_leaf(20, STRING) else { jump! { op_iter_next_slow } }
+        leaf_head(cell.to(), 2, true)
+        put_at(cell.bits +% 16, load_at<u32>(place))
+        iterated! { it, at + 1, cell.value() }
+    }
+    let Some(made) = vm.atoms.char_near(unit) else { jump! { op_iter_next_slow } }
+    iterated! { it, at, made.value() }
 }
 
 @op

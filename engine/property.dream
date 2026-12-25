@@ -24,7 +24,7 @@ use layout.{
     SYMBOL, TYPED_ARRAY, Text, Thrown, PropEntry, PropTable
 }
 use object.{box_new, box_store}
-use quick_string.{is_narrow_at, narrow_unit, unit_at}
+use quick_string.{char_at, is_narrow_at, narrow_unit}
 use shape.{probe, ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
@@ -1396,9 +1396,7 @@ fn op_get_fixed_other() {
     let o: Gc<Object> = Gc.at(v.bits)
     if o.kind() == TYPED_ARRAY { jump! { op_get_elem_typed } }
     let e = if o.kind() == STRING {
-        let unit = unit_at(v, Value.int(n as i32), t, m)
-        if unit >= 256 { jump! { op_get_elem_slow } }
-        Value { bits: vm.atoms.chars[unit as usize].bits }
+        char_at(vm, v, n)
     } else if o.kind() >= OBJECT {
         o.held(n)
     } else {
@@ -1434,6 +1432,15 @@ fn op_get_elem_beyond() {
 
 @op
 @noinline
+fn op_get_elem_char() {
+    let e = char_at(vm, r.get(pc.second(i)), r.get(pc.third(i)).bits as u32)
+    if e == EMPTY { jump! { op_get_elem_slow } }
+    r.set(i.target(), e)
+    go! {}
+}
+
+@op
+@noinline
 fn op_get_elem_other() {
     let (v, x) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if x.bits < t { jump! { op_get_elem_named } }
@@ -1453,13 +1460,8 @@ fn op_get_elem_other() {
     }
     let kind = o.kind()
     if kind == TYPED_ARRAY { jump! { op_get_elem_typed } }
-    if kind == STRING {
-        let unit = unit_at(v, x, t, m)
-        if unit < 256 {
-            r.set(i.target(), Value { bits: vm.atoms.chars[unit as usize].bits })
-            go! {}
-        }
-    } else if kind >= OBJECT {
+    if kind == STRING { jump! { op_get_elem_char } }
+    if kind >= OBJECT {
         let e = o.held(n)
         if e != EMPTY {
             r.set(i.target(), e)

@@ -8,7 +8,7 @@ use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use step.{go, jump, op}
 use string.{NO_INDEX, cut_wide, narrow_head, slice}
-use value.{TRUE, UNDEFINED, Value}
+use value.{EMPTY, TRUE, UNDEFINED, Value}
 use vm.Vm
 
 pub const CODE: usize = 0
@@ -20,14 +20,12 @@ const NARROW: u64 = STRING as u64 | STR_LATIN1 as u64 << 8
 const FORMS: u64 = 0x100 * (STR_LATIN1 | STR_ROPE) as u64 + 0x100
 pub const SLICE_BIT: u64 = STR_SLICE as u64 << 40
 
-const NO_UNIT: u32 = u32.MAX
-
 const WIDE_FORM: u64 = STR_LATIN1 as u64 << 8
 
 law no_other_flag_is_part_of_the_form { FORMS == 0x400 && STR_LATIN1 | STR_ROPE == 3 }
 
 @inline
-fn leaf_form(head: u64) -> u64 { head / 0x1_0000_0000 % FORMS }
+pub fn leaf_form(head: u64) -> u64 { head / 0x1_0000_0000 % FORMS }
 
 @inline
 pub fn is_narrow_at(head: u64, v: Value, n: u32) -> bool {
@@ -45,7 +43,7 @@ pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
 }
 
 @inline
-fn units_from(head: u64, v: Value) -> u64 {
+pub fn units_from(head: u64, v: Value) -> u64 {
     16 +% if head & SLICE_BIT == 0 {
         v.bits
     } else {
@@ -64,27 +62,13 @@ pub fn narrow_at(s: Gc<Text>) -> u64? {
     if leaf_form(head) != NARROW { None } else { Some(bytes_from(head, s.value())) }
 }
 
-@inline
-fn unit_of(s: Gc<Text>, at: u64) -> u32 {
-    if s.flags & STR_LATIN1 != 0 {
-        s.narrow(at as usize, 1)[0] as u32
-    } else {
-        s.wide(at as usize, 1)[0] as u32
-    }
-}
-
 @noinline
-pub fn unit_at(this: Value, at: Value, t: u64, m: u64) -> u32 {
-    if at.bits < t || this.bits & m != 0 { return NO_UNIT }
-    let s: Gc<Text> = Gc.at(this.bits)
-    let n = at.bits as u32
-    if s.cell.kind != STRING || n >= s.len { return NO_UNIT }
-    if unlikely(s.flags & (STR_ROPE | STR_SLICE) != 0) {
-        if s.flags & STR_ROPE != 0 { return NO_UNIT }
-        let slice = s.to<Slice>()
-        return unit_of(slice.parent, slice.start +% n as u64)
-    }
-    unit_of(s, n as u64)
+pub fn char_at(vm: Vm, v: Value, n: u32) -> Value {
+    let head = word_at(v.bits)
+    let form = leaf_form(head)
+    if form | WIDE_FORM != NARROW || n >= Gc<Text>.at(v.bits).len { return EMPTY }
+    let unit = if form == NARROW { narrow_unit(head, v, n) as u32 } else { wide_unit(head, v, n) }
+    if vm.atoms.char_near(unit as u16) is Some(s) { s.value() } else { EMPTY }
 }
 
 @op
