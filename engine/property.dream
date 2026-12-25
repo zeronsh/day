@@ -5,7 +5,7 @@ use layout.CLASS_CTOR
 use buffer.TRACKING
 use element.shift_of
 use layout.TypedArray
-use quick.{MAP_SIZE, REGEXP_FLAG, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
+use quick.{MAP_SIZE, REGEXP_FLAG, REGEXP_SOURCE, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
 use calls.{call, op_unwind, resume_frame}
@@ -740,10 +740,11 @@ fn told_at_once(v: Value, getter: Value) -> Value? {
         return Some(Value.int(c.size as i32))
     }
     let flag = f.quick -% REGEXP_FLAG as u16
-    if flag < 8 {
+    if flag < 8 || f.quick == REGEXP_SOURCE as u16 {
         let re: Gc<RegExp> = Gc.at(v.bits)
         if re.cell().kind != REGEXP { return None }
-        return Some(Value.bool(re.pattern.flags >> flag as u32 & 1 != 0))
+        if flag < 8 { return Some(Value.bool(re.pattern.flags >> flag as u32 & 1 != 0)) }
+        return Some(re.pattern.escaped.get()?.value())
     }
     if f.quick != TYPED_LENGTH as u16 && f.quick != TYPED_BYTES as u16 { return None }
     let view: Gc<TypedArray> = Gc.at(v.bits)

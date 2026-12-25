@@ -38,3 +38,5 @@ for (const o of [new Map(), new Map()]) {
     console.log(e.name);
   }
 }
+const parts = [/a\/b/g, new RegExp('/'), new RegExp('\n'), new RegExp(''), /\u0436/u, new Mine('x|y')];
+for (let turn = 0; turn < 2; turn++) console.log(parts.map((r) => r.source).join(' '), RegExp.prototype.source);
