@@ -1,0 +1,16 @@
+const seen = [];
+const say = (...all) => seen.push(all.map(String).join(" "));
+(function (arguments, a = () => arguments) { say(1, arguments); var arguments = "m"; say(1, arguments, a()); })("p");
+(function (x, a = () => x) { say(2, x); var x = "m"; say(2, x, a()); })("p");
+(function (x, a = 1) { say(3, x + a); var x = 5; say(3, x + a); })("p");
+(function (x) { say(4, x); var x = "m"; say(4, x); })("p");
+(function (x, a = () => x) { say(5, x); var x; say(5, x, a()); x = 7; say(5, x, a()); })("p");
+(function (x, a = () => (x = "z")) { a(); say(6, x); var x = "m"; a(); say(6, x); })("p");
+(function (x, a = 0) { const f = () => x; say(7, f()); var x = null; say(7, f()); })("p");
+(function (x, a = 0) { say(8, typeof x, x === 3 ? "three" : "other"); if (a) { var x = 3; } say(8, x); })("p");
+(function (x, a = 0) { for (let i = 0; i < 3; i++) { say(9, x); var x = 40; } })("p");
+((x, a = 0) => { say(10, x); var x = true; say(10, x); })("p");
+const g = (function* (x, a = 0) { yield x; var x = "m"; yield x; })("p"); say(11, g.next().value, g.next().value);
+(async function (x, a = 0) { say(12, x); await 0; say(12, x); var x = "m"; say(12, x); console.log(seen.join("\n")); })("p");
+(function ({ x }, [y] = [x]) { say(13, x, y); var x = 1, y = 2; say(13, x, y); })({ x: "q" });
+(function (x, a = 0) { say(14, x); var x = undefined; say(14, x); })("p");
