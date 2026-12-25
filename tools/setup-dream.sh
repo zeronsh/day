@@ -16,8 +16,9 @@ home=$prefix/dream-$version
   curl -fsSL -o "$work/dream.tar.gz" "https://github.com/zeronsh/dream/releases/download/v$version/dream-$machine.tar.gz"
   if command -v sha256sum > /dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
   echo "$(told $machine)  $work/dream.tar.gz" | $sum -c - > /dev/null
-  mkdir -p "$home"
-  tar -xzf "$work/dream.tar.gz" -C "$home"
+  rm -rf "$home.part"; mkdir -p "$home.part"
+  tar -xzf "$work/dream.tar.gz" -C "$home.part"
+  rm -rf "$home"; mv "$home.part" "$home"
 }
 mkdir -p "$prefix/bin"
 ln -sf "$home/dream" "$prefix/bin/dream"

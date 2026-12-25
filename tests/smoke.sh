@@ -7,9 +7,9 @@ usage() {
 }
 update=
 case ${1:-} in -u) update=1; shift ;; -*) usage ;; esac
-day=build/day-debug
+day=build/day-release
 if [ -z "$update" ] && [ $# -gt 0 ]; then day=$1; shift; fi
-[ -n "$update" ] || [ -x "$day" ] || { echo "missing $day; run ./build.sh debug"; exit 2; }
+[ -n "$update" ] || [ -x "$day" ] || { echo "missing $day; run ./build.sh release"; exit 2; }
 out=build/smoke/$(basename "$day")
 mkdir -p "$out"
 failed=0 total=0

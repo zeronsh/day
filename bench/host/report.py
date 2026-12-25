@@ -1,7 +1,7 @@
 import json, os, statistics, subprocess, sys
 
 out, runs = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 5
-engines = [e for e in ("day", "layer", "quickjs-ng", "quickjs-fork") if os.path.exists(os.path.join(out, e))]
+engines = [e for e in ("day", "quickjs-ng") if os.path.exists(os.path.join(out, e))]
 told = "day, told"
 frames = {"tree": 3000, "list": 300, "rebuild": 1500, "calls": 800, "images": 200}
 only = sys.argv[3].split(",") if len(sys.argv) > 3 else list(frames)

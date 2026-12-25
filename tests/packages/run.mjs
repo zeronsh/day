@@ -16,7 +16,7 @@ const HELP = `usage: node tests/packages/run.mjs [options] [name ...]
 Runs the programs in tests/packages/programs, each bundled with real npm packages into one script,
 and compares the output with node. Run tests/packages/fetch.mjs first.
 
-  -d, --day PATH      day binary (default build/day-debug)
+  -d, --day PATH      day binary (default build/day-release)
   -m, --measure       time and peak memory of day, quickjs-ng and node --jitless instead
   -r, --reps N        runs per engine when measuring, best counts (default 3)
   -t, --timeout SEC   limit per run (default 60)
@@ -26,7 +26,7 @@ and compares the output with node. Run tests/packages/fetch.mjs first.
 const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    day: { type: "string", short: "d", default: join(ROOT, "build/day-debug") },
+    day: { type: "string", short: "d", default: join(ROOT, "build/day-release") },
     measure: { type: "boolean", short: "m" },
     reps: { type: "string", short: "r", default: "3" },
     timeout: { type: "string", short: "t", default: "60" },

@@ -17,7 +17,7 @@ Runs programs on day and compares the output with node; when they differ, quickj
 back node for it to count. Without files: the corpus, then generated programs. Failures are grouped,
 shrunk and written to build/fuzz/. When one of them sides with day instead, the program counts as disputed.
 
-  -d, --day PATH       day binary, repeatable to test several builds (default build/day-debug)
+  -d, --day PATH       day binary, repeatable to test several builds (default build/day-release)
   -p, --profile LIST   ${Object.keys(PROFILES).join(",")} (default: all)
   -s, --seed N         first seed (default: random)
   -n, --count N        programs instead of a time limit
@@ -75,7 +75,7 @@ if (opts.emit) {
   process.exit();
 }
 
-const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-debug")]).map((p) => ({ command: [resolve(p)] }));
+const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-release")]).map((p) => ({ command: [resolve(p)] }));
 const base = opts.base && { command: [resolve(opts.base)] };
 if (opts.stress) days.push({ command: [resolve(opts.stress)], stress: true });
 const targets = opts.references ? [REFERENCES.ng] : days;

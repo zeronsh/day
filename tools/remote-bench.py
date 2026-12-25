@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-import base64, io, json, os, re, shlex, subprocess, sys, tarfile
+import base64, io, json, os, re, shlex, shutil, subprocess, sys, tarfile
 
 TARGETS = {
-    "ubuntu-xeon": ("linux_amd64", "cascadelake"),
-    "m1-laptop": ("darwin_arm64", "apple-m1"),
+    "ubuntu-xeon": ("x86_64-linux", "x86_64-linux-gnu.2.17"),
+    "m1-laptop": ("aarch64-macos", "aarch64-macos.11.0"),
 }
 USAGE = """usage: remote-bench.py ubuntu-xeon|m1-laptop [--ref OLD_REF] [--suites] [bench options]
 
@@ -11,12 +11,13 @@ Run from a Day worktree. Compiles the working tree for that machine here, sends 
 engine and bench/, runs bench/run.mjs there under a machine-wide lock, prints its output.
 --suites runs bench/suites.mjs instead: the V8, Octane and Are We Fast Yet suites.
 --ref OLD_REF also builds that git ref and runs --compare OLD NEW.
+Needs zig, tools/setup-cross.sh installs it.
 Benchmarks only: do not use these machines for anything else."""
 
 if len(sys.argv) < 2 or sys.argv[1] not in TARGETS:
     sys.exit(USAGE)
 device, args = sys.argv[1], sys.argv[2:]
-target, arch = TARGETS[device]
+target, compiler = TARGETS[device]
 ref = None
 if "--ref" in args:
     at = args.index("--ref")
@@ -39,28 +40,13 @@ with open(marker) as f:
     name = f.read()
 
 
-link = {}
-
-
 def build(tree, label):
-    with open(os.path.join(tree, "build.sh")) as script:
-        text = script.read()
-    aligned = "-mbranches-within-32B-boundaries"
-    padded = arch == "cascadelake" and aligned in text
-    mode = ["-build-mode:asm" if padded else "-build-mode:obj", "-reloc-mode:pic"]
-    path = os.path.join(out, label + (".S" if padded else ".o"))
-    options = re.findall(r"-(?:o|source-code-locations):\w+", re.search(r"small=.*|release\).*", text)[0])
-    unwind = r"-Wl,-no_compact_unwind" if target.startswith("darwin") else r"-Wl,-T,tools/no-unwind.ld|-Wl,--no-eh-frame-hdr"
-    link[label] = " ".join(re.findall(unwind, text))
-    subprocess.run(["odin", "build", os.path.join(tree, "cmd/day"), "-target:" + target, "-microarch:" + arch,
-                    *options, "-no-bounds-check", "-disable-assert", "-no-type-assert", "-out:" + path, *mode], check=True)
-    if padded:
-        subprocess.run(["clang", "-c", "-x", "assembler", "--target=x86_64-linux-gnu", "-march=" + arch, aligned, path, "-o", path[:-1] + "o"], check=True)
-        os.remove(path)
-        path = path[:-1] + "o"
-    spacer = os.path.join(tree, "tools/space-handlers.py")
-    if target == "darwin_arm64" and os.path.exists(spacer):
-        subprocess.run([sys.executable, spacer, path, path], check=True)
+    path = os.path.join(out, label + ".d")
+    shutil.rmtree(path, ignore_errors=True)
+    script = os.path.join(tree, "engine/objects.sh")
+    with open(script) as text:
+        kind = "day" if " day|lib" in text.read() else "release"
+    subprocess.run(["sh", script, kind, target, path], env={**os.environ, "CC": "zig cc -target " + compiler}, check=True)
     return path
 
 
@@ -100,9 +86,12 @@ for i in range(0, len(data), 90000):
     if code:
         sys.exit(text)
 
-steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench tools", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
-flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs" if target.startswith("linux") else "-Wl,-dead_strip"
-steps += [f"cc {label}.o -o {label} {flags} {link[label]}" for label, _ in builds]
+steps = [f'cd "{where}"', f'[ "$(wc -c < in.b64)" -eq {len(data)} ]', "rm -rf bench tools day-new.d day-old.d", "base64 -d < in.b64 | tar -xJf -", "rm in.b64"]
+if target.endswith("linux"):
+    flags = "-pie -Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-z,pack-relative-relocs -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr"
+else:
+    flags = "-Wl,-dead_strip"
+steps += [f"cc {label}.d/day.o {label}.d/main.o {label}.d/older.o -o {label} {flags}" for label, _ in builds]
 which = ["--compare", "day-old", "day-new"] if ref else ["--day", "day-new"]
 run = " ".join(shlex.quote(a) for a in ["node", script_name, *which, *args])
 lock = """perl -MFcntl=:flock -e 'open F,">>","$ENV{HOME}/.cache/day-bench/lock"; flock F,LOCK_EX; exit(system(@ARGV)>>8)'"""

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 import json, os, random, subprocess, sys, tempfile
 
-ucd, odin, checker = sys.argv[1:4]
-random.seed(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
+if len(sys.argv) < 3:
+    sys.exit("usage: [DAY_REFERENCE=PATH] tools/check_unicode.py UCD CHECKER [SEED]\nCompares CHECKER, engine/unicode_check.dream built with dream, with the files in UCD and with DAY_REFERENCE or node.")
+ucd, checker = sys.argv[1:3]
+other = os.environ.get("DAY_REFERENCE", "node")
+random.seed(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
 LIMIT = 0x110000
 
 def rows(name):
@@ -76,26 +79,26 @@ with tempfile.TemporaryDirectory() as room:
     paths = [os.path.join(room, n) for n in ('each.js', 'forms.js', 'forms.txt')]
     for path, text in zip(paths, (EACH, SHOW + 'for(const l of (`' + '\n'.join(lines) + FORMS, '\n'.join(lines) + '\n')):
         open(path, 'w').write(text)
-    jobs = [run(odin, paths[0]), run(checker), run(odin, paths[1]), run(checker, paths[2])]
-    each_odin, each, forms_odin, forms = [[l.rstrip() for l in job.stdout] for job in jobs]
+    jobs = [run(other, paths[0]), run(checker), run(other, paths[1]), run(checker, paths[2])]
+    each_other, each, forms_other, forms = [[l.rstrip() for l in job.stdout] for job in jobs]
 
 def canonical(c):
     u = upper.get(c, c)
     return c if c > 0xffff or c in special or u > 0xffff or c >= 128 > u else u
 
-bad = {'ucd': 0, 'odin code points': abs(len(each) - len(each_odin)), 'normalization test': 0, 'odin strings': abs(len(forms) - len(forms_odin))}
-for line, other in zip(each, each_odin):
+bad = {'ucd': 0, 'other code points': abs(len(each) - len(each_other)), 'normalization test': 0, 'other strings': abs(len(forms) - len(forms_other))}
+for line, told in zip(each, each_other):
     f = line.split(' ')
     c = int(f[0], 16)
     flags = (c in has['ID_Start'], c in has['ID_Continue'], category[c] == 'Zs' or c in (9, 10, 11, 12, 13, 0x2028, 0x2029, 0xfeff))
     maps = (kinds[category[c]], lower.get(c, c), c if c in special else upper.get(c, c), folded.get(c, c), canonical(c))
     bad['ucd'] += f[3:] != [''.join('01'[x] for x in flags)] + ['%x' % x for x in maps]
-    bad['odin code points'] += f[:4] != other.split(' ')
+    bad['other code points'] += f[:4] != told.split(' ')
 for want, line in zip(wanted, forms):
     bad['normalization test'] += line.split(' ')[:4] != want
-for line, mine, other in zip(lines, forms, forms_odin):
-    if mine != other:
-        bad['odin strings'] += 1
-        print('differs from Odin:', line[:300])
+for line, mine, told in zip(lines, forms, forms_other):
+    if mine != told:
+        bad['other strings'] += 1
+        print('differs:', line[:300])
 print(len(each), 'code points,', len(wanted), 'cases of NormalizationTest,', len(forms), 'strings; wrong:', bad)
 sys.exit(any(bad.values()))

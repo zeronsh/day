@@ -61,7 +61,7 @@ export const same = (a, b) => (a.status === b.status || rejected(a, b)) && (a.ou
 
 export function signature(expected, actual) {
   if (actual.status === "crash" || /runtime assertion|Invalid|panic|out of bounds|out of range|out of memory/i.test(actual.err)) {
-    const where = actual.err.match(/([\w-]+\.odin)[(:](\d+)/) ?? [];
+    const where = actual.err.match(/([\w-]+\.dream)[(:](\d+)/) ?? [];
     const what = actual.err.split("\n").find((l) => l.trim()) ?? "";
     return `crash ${actual.signal ?? ""} ${where[1] ?? ""}:${where[2] ?? ""} ${where[1] ? "" : what.slice(0, 80)}`.trim();
   }

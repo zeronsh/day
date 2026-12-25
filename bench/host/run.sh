@@ -2,11 +2,18 @@
 set -e
 cd "$(dirname "$0")/../.."
 ng=${QUICKJS_NG:-${DAY_ENGINES:-$HOME/.cache/day-engines}/quickjs-ng}
-headers=${QUICKJS_HEADERS:?set it to the folder with quickjs.h and quickjs-atom.h of the QuickJS version the layer stands in for}
 out=$PWD/build/host; mkdir -p "$out/ng"
 if [ -z "$SKIP_BUILD" ]; then
-  DAY_HOST_STATS=true ./build.sh lib "$out/lib" & builds=$!
-  DAY_HOST_STATS=true ./build.sh quickjs "$out/layer-lib" & builds="$builds $!"
+  rm -rf "$out/tree"; mkdir -p "$out/tree"; cp -R build.sh engine tools "$out/tree"
+  cat >> "$out/tree/engine/library.dream" <<'D'
+
+pub foreign fn day_collections(home: usize, told: usize) {
+    let stats = vm_at(home).heap.stats
+    let words = [stats.minor as u64 + stats.major as u64, stats.nanos, stats.longest]
+    for i in 0..3 { raw.store(told as u64 + i as u64 * 8, words[i]) }
+}
+D
+  "$out/tree/build.sh" lib "$out/lib" & builds=$!
   cp "$ng"/*.c "$ng"/*.h "$out/ng/"
   python3 - "$out/ng/quickjs.c" <<'P'
 import sys
@@ -17,7 +24,7 @@ assert text.count(head) == 1
 text = text.replace(head, """#include <time.h>
 static uint64_t host_gc[3];
 static void run_gc(JSRuntime *rt);
-void host_gc_stats(void *rt, uint64_t *count, uint64_t *total, uint64_t *longest) { *count = host_gc[0]; *total = host_gc[1]; *longest = host_gc[2]; }
+void collections(uint64_t *told) { memcpy(told, host_gc, sizeof host_gc); }
 void JS_RunGC(JSRuntime *rt)
 {
     struct timespec a, b;
@@ -37,10 +44,8 @@ P
     clang -O3 -DNDEBUG -std=gnu11 -DQUICKJS_NG_BUILD -D_GNU_SOURCE -funsigned-char -w ${QUICKJS_FLAGS:-} -c "$out/ng/$f.c" -o "$out/$f.o" & builds="$builds $!"
   done
   for b in $builds; do wait $b; done
-  host="clang -O2 -DHOST_STATS bench/host/host.c"; libs="-lm -ldl -lpthread"
+  host="clang -O2 bench/host/host.c"; libs="-lm -ldl -lpthread"
   $host -DHOST_DAY -Iinclude "$out/lib/libday.a" $libs -o "$out/day"
-  $host -I"$headers" "$out/layer-lib/libquickjs.a" $libs -o "$out/layer"
   $host -I"$out/ng" "$out/quickjs.o" "$out/libregexp.o" "$out/libunicode.o" "$out/dtoa.o" $libs -o "$out/quickjs-ng"
-  [ -z "$FORK_OBJECTS" ] || $host -UHOST_STATS -I"$headers" "$FORK_OBJECTS"/*.o $libs -o "$out/quickjs-fork"
 fi
 exec python3 bench/host/report.py "$out" "$@"

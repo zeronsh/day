@@ -13,13 +13,14 @@ const HELP = `usage: node bench/pauses.mjs [options] [day binary...]
 
 Builds a heap of a given size, then replaces parts of it while making garbage, and prints how long
 the collector stopped the program: stops, median, 99th percentile and longest in ms, collector and
-run time in ms, peak memory in MB. The binaries need -define:DAY_GC_LOG=true.
+run time in ms, peak memory in MB. The binaries are engine/gc_script.dream built with
+DREAM (dream); without one the working tree is built.
 
   -k, --kinds LIST   ${KINDS.join(",")} (default: all)
   -s, --sizes LIST   live megabytes (default 0.1,1,10,100)
   -j, --jobs N       runs at once (default 1)
   -f, --file PATH    run this program instead, repeatable
-      --build PATH   build the working tree with the log into PATH and measure it`;
+      --build PATH   build the working tree into PATH and measure it`;
 const { values: opts, positionals: binaries } = parseArgs({
   allowPositionals: true,
   options: {
@@ -36,12 +37,11 @@ if (opts.help) {
   process.exit(0);
 }
 mkdirSync(WORK, { recursive: true });
+if (!binaries.length) opts.build ??= join(WORK, "day");
 if (opts.build) {
-  const flags = ["-o:size", "-no-bounds-check", "-disable-assert", "-no-type-assert", "-microarch:native", "-define:DAY_GC_LOG=true"];
-  if (spawnSync("odin", ["build", "cmd/day", "-out:" + resolve(opts.build), ...flags], { cwd: ROOT, stdio: "inherit" }).status !== 0) process.exit(1);
+  if (spawnSync(process.env.DREAM ?? "dream", ["build", "-O", "gc_script.dream", "-o", resolve(opts.build)], { cwd: join(ROOT, "engine"), stdio: "inherit" }).status !== 0) process.exit(1);
   binaries.push(opts.build);
 }
-if (!binaries.length) binaries.push(join(ROOT, "build/day-pauses"));
 
 const tests = opts.file.map((path) => ({ name: basename(path), path }));
 if (!tests.length) {
@@ -67,7 +67,7 @@ function run(binary, test, id) {
   return new Promise((done) => {
     const log = join(WORK, `log-${process.pid}-${id}`);
     const fd = openSync(log, "w");
-    const child = spawn("/usr/bin/time", [...(MAC ? ["-l"] : ["-f", "%M %U %S"]), resolve(binary), test.path], { stdio: ["ignore", "pipe", "pipe", fd], timeout: 60000 });
+    const child = spawn("/usr/bin/time", [...(MAC ? ["-l"] : ["-f", "%M %U %S"]), resolve(binary), test.path, "0", "0", "0", "0", "0", "log"], { stdio: ["ignore", "pipe", "pipe", fd], timeout: 60000 });
     closeSync(fd);
     let out = "", err = "";
     child.stdout.on("data", (d) => (out += d));

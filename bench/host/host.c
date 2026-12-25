@@ -154,23 +154,20 @@ static uint64_t ticks(void) {
 #endif
 }
 
-void host_gc_ran(uint64_t ns) {
-	gc_count++;
-	gc_ns += ns;
-	if (ns > gc_longest) gc_longest = ns;
-}
-#ifdef HOST_STATS
-void host_gc_stats(void *engine, uint64_t *count, uint64_t *total, uint64_t *longest);
-static void gc_sample(C c) {
 #ifdef HOST_DAY
-	host_gc_stats(c, &gc_count, &gc_ns, &gc_longest);
+void day_collections(C c, uint64_t *told);
 #else
-	host_gc_stats(rt, &gc_count, &gc_ns, &gc_longest);
+void collections(uint64_t *told);
 #endif
+static void gc_sample(C c) {
+	uint64_t told[3];
+#ifdef HOST_DAY
+	day_collections(c, told);
+#else
+	collections(told);
+#endif
+	gc_count = told[0], gc_ns = told[1], gc_longest = told[2];
 }
-#else
-static void gc_sample(C c) {}
-#endif
 
 enum { STYLES = 12 };
 struct Node {

@@ -12,13 +12,13 @@ Agents write a SharedArrayBuffer without any order while others read, sort, sear
 the bytes are, an element has to be a number of its type, a text has to be made of its letters, and nothing may crash.
 Failures are kept in build/fuzz/.
 
-  -d, --day PATH     day binary (default build/day-debug)
+  -d, --day PATH     day binary (default build/day-release)
   -s, --seed N       first seed (default 1)
   -t, --time SEC     run this long (default 50)
   -j, --jobs N       parallel programs (default 2)
       --emit         print the program of -s and exit`;
 const { values: opts } = parseArgs({ options: {
-  day: { type: "string", short: "d", default: join(ROOT, "build/day-debug") }, seed: { type: "string", short: "s", default: "1" },
+  day: { type: "string", short: "d", default: join(ROOT, "build/day-release") }, seed: { type: "string", short: "s", default: "1" },
   time: { type: "string", short: "t", default: "50" }, jobs: { type: "string", short: "j", default: "2" },
   emit: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } });

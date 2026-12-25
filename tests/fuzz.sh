@@ -3,7 +3,7 @@ cd "$(dirname "$0")/.." || exit 2
 usage() {
   echo "usage: tests/fuzz.sh NEW [STRESS]"
   echo "Runs programs of the fuzz profiles for TIME (50) seconds in JOBS (cores, at most 8) processes on the day binary NEW and on STRESS, a build of the same code that collects all the time."
-  echo "Fails when one of them crashes or prints something other than both node and BASE, a day binary from before the change; without BASE the origin/dream commit the branch grew from is built and kept."
+  echo "Fails when one of them crashes or prints something other than both node and BASE, a day binary from before the change; without BASE the commit of origin/main the branch grew from is built and kept."
   echo "SEED repeats a run, PROFILES chooses, SHRINK gives each failure more seconds to become small (5)."
   exit 2
 }
@@ -12,13 +12,18 @@ for day in "$@"; do [ -x "$day" ] || { echo "fuzz: missing $day"; exit 2; }; don
 node -e 'process.exit(process.versions.node.split(".")[0] < 24 ? 1 : 0)' || { echo "fuzz: needs node 24 or later"; exit 2; }
 
 if [ -z "${BASE:-}" ]; then
-  commit=$(git merge-base HEAD origin/dream) || { echo "fuzz: no origin/dream, give BASE"; exit 2; }
+  for main in origin/main origin/dream; do
+    commit=$(git merge-base HEAD $main 2> /dev/null) && git cat-file -e "$commit:engine/objects.sh" 2> /dev/null && break
+    commit=
+  done
+  [ "$commit" ] || { echo "fuzz: origin/main has no commit to compare with, give BASE"; exit 2; }
   BASE=build/fuzz/base/$commit
   if [ ! -x "$BASE" ]; then
     rm -rf build/fuzz/base; mkdir -p build/fuzz/base/tree
-    git archive "$commit" engine tools | tar x -C build/fuzz/base/tree
+    git archive "$commit" $(git ls-tree --name-only "$commit" build.sh engine tools) | tar x -C build/fuzz/base/tree
     echo "fuzz: building $commit"
-    (cd build/fuzz/base/tree/engine && sh build.sh release ../../building) > build/fuzz/base/log 2>&1 && mv build/fuzz/base/building "$BASE" || { tail -5 build/fuzz/base/log; exit 2; }
+    builder=build.sh; [ ! -f build/fuzz/base/tree/engine/build.sh ] || builder=engine/build.sh
+    sh "build/fuzz/base/tree/$builder" release "$PWD/build/fuzz/base/building" > build/fuzz/base/log 2>&1 && mv build/fuzz/base/building "$BASE" || { tail -5 build/fuzz/base/log; exit 2; }
     rm -rf build/fuzz/base/tree
   fi
 fi

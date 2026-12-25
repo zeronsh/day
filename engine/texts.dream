@@ -60,20 +60,13 @@ pub fn hash_units(bytes: [u8]) -> u32 {
     h as u32 ^ (h >> 32) as u32 | 0x8000_0000
 }
 
-const SWITCHES_LIKE_ODIN: bool = false
-
-@inline
-fn hash_switch(units: [u8]) -> u32 {
-    if SWITCHES_LIKE_ODIN { hash_units(units) } else { hash_bytes(units) }
-}
-
 pub fn hash_text(bytes: [u8]) -> u32
     needs Alloc
 {
     match units_of(bytes) {
-        Same => hash_switch(bytes)
-        Narrow(units) => hash_switch(units)
-        Wide(units) => hash_switch(units.as_slice().as_bytes())
+        Same => hash_bytes(bytes)
+        Narrow(units) => hash_bytes(units)
+        Wide(units) => hash_bytes(units.as_slice().as_bytes())
     }
 }
 

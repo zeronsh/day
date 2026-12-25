@@ -12,14 +12,14 @@ Random Atomics.wait, waitAsync, notify and lock programs over several $262.agent
 notify reports has to be one "ok" of a waiter, a counter behind a lock has to add up, and a waiter on a
 buffer nobody else has must time out. Failures are kept in build/fuzz/.
 
-  -d, --day PATH     day binary (default build/day-debug)
+  -d, --day PATH     day binary (default build/day-release)
   -s, --seed N       first seed (default 1)
   -t, --time SEC     run this long (default 50)
   -j, --jobs N       parallel programs (default 2)
       --timeout SEC  limit per program (default 30)
       --emit         print the program of -s and exit`;
 const { values: opts } = parseArgs({ options: {
-  day: { type: "string", short: "d", default: join(ROOT, "build/day-debug") }, seed: { type: "string", short: "s", default: "1" },
+  day: { type: "string", short: "d", default: join(ROOT, "build/day-release") }, seed: { type: "string", short: "s", default: "1" },
   time: { type: "string", short: "t", default: "50" }, jobs: { type: "string", short: "j", default: "2" }, timeout: { type: "string", default: "30" },
   emit: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } });

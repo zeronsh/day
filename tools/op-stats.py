@@ -1,21 +1,44 @@
 #!/usr/bin/env python3
-import array, collections, os, re, subprocess, sys, tempfile
+import array, collections, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINARY = os.path.join(ROOT, "build/day-stats")
-USAGE = "usage: tools/op-stats.py [--no-build] FILE.js...\nCounts executed opcodes, pairs and triples; every file has the same weight."
+WORK = os.path.join(ROOT, "build/op-stats")
+BINARY = os.path.join(WORK, "day")
+USAGE = "usage: [DREAM=PATH] tools/op-stats.py [--no-build] FILE.js...\nCounts executed opcodes, pairs and triples; every file has the same weight."
+COUNTS = "0x90_0000_0000"
+BYTES = "0x800_0008"
 
 def op_names():
-    source = open(os.path.join(ROOT, "src/bytecode.odin")).read()
-    body = re.search(r"^Op :: enum u8 \{(.*?)^\}", source, re.S | re.M).group(1)
-    return [name for name in re.findall(r"\w+", re.sub(r"//.*", "", body))]
+    source = open(os.path.join(ROOT, "engine/bytecode.dream")).read()
+    return re.findall(r"\w+", re.search(r"^pub enum Op \{(.*?)^\}", source, re.S | re.M).group(1))
+
+def build():
+    tree = os.path.join(WORK, "engine")
+    shutil.rmtree(tree, ignore_errors=True)
+    shutil.copytree(os.path.join(ROOT, "engine"), tree, ignore=shutil.ignore_patterns(".dream"))
+    def change(name, pattern, by, times):
+        path = os.path.join(tree, name)
+        text, n = re.subn(pattern, by, open(path).read())
+        if n != times: sys.exit(f"op-stats: {name} is written in another way: {pattern} found {n} times")
+        open(path, "w").write(text)
+    count = "    let seen = (raw.load<u64>(OP_COUNTS) % 0x1_0000) *% 256 +% n.op_byte() as u64\n    raw.store(OP_COUNTS, seen)\n    raw.store(OP_COUNTS + 8 + seen * 8, raw.load<u64>(OP_COUNTS + 8 + seen * 8) +% 1)\n"
+    change("step.dream", r"(let n = pc\.ins\(\)\n)", r"\1" + count, 3)
+    change("step.dream", r"\Ause ", f"use raw\nuse ", 1)
+    change("step.dream", r"\npub type Run ", f"\npub const OP_COUNTS: u64 = {COUNTS}\n\npub type Run ", 1)
+    change("calls.dream", r"(?=    become d\.entry\(plain_row\(n\)\)\.run\(n, to\.)", count, 1)
+    change("calls.dream", r"\Ause ", "use raw\nuse step.OP_COUNTS\nuse ", 1)
+    change("system.dream", r"pub fn leave\(code: usize\) \{", f"pub fn leave(code: usize) {{\n    var told = 0usize\n    while told < {BYTES} {{\n        let n = sys.write(3, {COUNTS} + told, {BYTES} - told)\n        if n <= 0 {{ break }}\n        told += n as usize\n    }}\n   ", 1)
+    change("main.dream", r"    program\(args\)\n", f"    let _ = pages_open({COUNTS}, {BYTES})\n    program(args)\n    leave(0)\n", 1)
+    change("main.dream", r"\A", "use platform.pages_open\nuse system.leave\n", 1)
+    made = subprocess.run([os.environ.get("DREAM", "dream"), "build", "-O", "main.dream", "-o", BINARY], cwd=tree, capture_output=True, text=True)
+    if made.returncode: sys.exit(made.stderr[-3000:] + made.stdout[-3000:])
 
 def run(path):
     with tempfile.TemporaryFile() as out:
         os.dup2(out.fileno(), 3)
         subprocess.run([BINARY, path], pass_fds=[3], stdout=subprocess.DEVNULL, timeout=60, check=True)
         out.seek(0)
-        counts = array.array("Q", out.read())
+        counts = array.array("Q", out.read())[1:]
     total = sum(counts)
     print(f"{total:>14,}  {path}")
     return {i: n / total for i, n in enumerate(counts) if n}
@@ -28,11 +51,9 @@ def report(title, table, names, width, limit):
 
 def main():
     args = sys.argv[1:]
-    build = "--no-build" not in args
     files = [a for a in args if not a.startswith("-")]
     if not files: sys.exit(USAGE)
-    if build:
-        subprocess.run(["odin", "build", "cmd/day", "-out:" + BINARY, "-o:speed", "-no-bounds-check", "-disable-assert", "-define:DAY_OP_STATS=true"], cwd=ROOT, check=True)
+    if "--no-build" not in args: build()
     singles, pairs, triples = (collections.Counter() for _ in range(3))
     for path in files:
         for key, share in run(path).items():
