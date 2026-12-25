@@ -63,7 +63,7 @@ def next_of(pair):
 
 
 def shorter(code, targets):
-    used = {r for _, w in code for r in (w & 31, w >> 5 & 31, w >> 16 & 31)}
+    used = {r for _, w in code for r in (w & 31, w >> 5 & 31, w >> 16 & 31, w >> 10 & 31 if w & 0x3A000000 == 0x28000000 or w & 0x1F000000 == 0x1B000000 else 31)}
     spare = next((r for r in range(9, 16) if r not in used), None)
     out, i = [], 0
     while i < len(code):

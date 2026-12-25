@@ -11,7 +11,7 @@ tools/place-handlers.py does that later.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
-WORTH, FAR_WORTH = 5, 6
+WORTH, FAR_WORTH, PAIR_AHEAD = 5, 6, 9
 OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
 RARE = {"agents", "cli", "compile_module", "dynamic", "first_load", "inspect", "member_table", "module", "module_files", "module_scan", "namespace", "ops_module", "platform", "program", "realm", "system", "test262", "vm"}
 
@@ -119,6 +119,9 @@ def is_kept(w):
 def is_trap(w): return w & 0xFFE0001F == 0xD4200000 and not KEEPS_FRAMES
 
 
+def is_move(w): return w & 0xFFE0FFE0 == 0xAA0003E0
+
+
 def sets_frame(w): return w & 0xFFC003FF == 0x910003FD
 
 
@@ -144,6 +147,10 @@ def knows_return(w):
     if w & 0x1F800000 == 0x12800000: return w & 31 == 30
     if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 30 in fields(w)[:2]
     return 30 in fields(w)
+
+
+def paired_with(w):
+    return {0xF9400000: (0xA9400000, 8), 0xB9400000: (0x29400000, 4), 0xFD400000: (0x6D400000, 8), 0x3DC00000: (0xAD400000, 16)}.get(w & 0xFFC00000)
 
 
 class Item:
@@ -391,6 +398,31 @@ class Function:
                 work.append(n)
         gone = {i for i, item in enumerate(items) if item.word == DONE and came.get(i) is False and i + 1 < len(items)}
         for i in gone: self.became[items[i].old] = items[i + 1].old
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        return len(gone)
+
+    def paired(self):
+        items, used, gone = self.items, self.used(), set()
+        for i, item in enumerate(items):
+            w, pair = item.word, paired_with(item.word)
+            to, base = w & 31, w >> 5 & 31
+            if i in gone or not pair or item.ties or not w >> 26 & 1 and to == base: continue
+            passed = []
+            for j in range(i + 1, min(i + PAIR_AHEAD, len(items))):
+                if items[j].old in used: break
+                if j in gone: continue
+                v = items[j].word
+                far = (v >> 10 & 0xFFF) - (w >> 10 & 0xFFF)
+                if v & 0xFFC003E0 == w & 0xFFC003E0 and not items[j].ties and abs(far) == 1 and v & 31 != to and min(v >> 10 & 0xFFF, w >> 10 & 0xFFF) < 64 and not any(v & 31 in fields(x) for x in passed):
+                    low, high = (w, v) if far > 0 else (v, w)
+                    item.word = pair[0] | (low >> 10 & 0xFFF) << 15 | (high & 31) << 10 | base << 5 | low & 31
+                    gone.add(j)
+                    break
+                if items[j].aim is not None or is_last(v) or leaves(v) or may_write(v, base) or reaches_memory(v) and not v >> 22 & 1: break
+                passed.append(v)
+        for i, item in enumerate(items):
+            w, before = item.word, items[i - 1].word if i else 0
+            if i and i - 1 not in gone and item.old not in used and is_move(w) and is_move(before) and (w & 31, w >> 16 & 31) in ((before >> 16 & 31, before & 31), (before & 31, before >> 16 & 31)): gone.add(i)
         self.items = [item for i, item in enumerate(items) if i not in gone]
         return len(gone)
 
@@ -667,7 +699,7 @@ def layout(function, at, align):
 def squeeze(words, size, names, ties):
     starts = sorted(a for a in names if a < size)
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, carried, extended, alone, bare_calls, folds, unread, hands, clear = [], collections.Counter(), 0, 0, 0, 0, 0, 0, 0, 0
+    functions, odd, carried, extended, alone, bare_calls, folds, unread, hands, clear, pairs = [], collections.Counter(), 0, 0, 0, 0, 0, 0, 0, 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
@@ -679,6 +711,7 @@ def squeeze(words, size, names, ties):
             hands += f.handed(names)
             clear += f.cleared()
             if not KEEPS_FRAMES: unread += f.unread_frame()
+            if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
             folds += f.folded()
             f.merge()
             functions.append(f)
@@ -770,7 +803,7 @@ def squeeze(words, size, names, ties):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "parts": len(parts), "taken from": sites}
+    return body, moved, stays, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
 
 
 def rewrite_elf(data):
