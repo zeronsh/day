@@ -1,3 +1,4 @@
+use raw.Extent
 use ast.{ClassId, Id}
 use compile_expr.accessor
 use compiler.{Compiler, FRAME, THIS}
@@ -52,6 +53,7 @@ impl Compiler {
     fn private_text(mut self, name: Name, before: [u8]) -> Name
         needs Alloc
     {
+        if !self.goes_on(Extent {}, self.r.tree.name_bytes(name).len * 4) { return name }
         var bytes: Vec<u8> = []
         bytes.extend(before)
         bytes.push(b'#')
@@ -110,6 +112,7 @@ impl Compiler {
         if index >= 65536 { self.refuse("Function has too many inner functions") }
         self.g.pos = pos
         self.emit(NewClass, ctor, parent, index, (name_reg != NO_REG) as u32)
+        if index as usize >= self.g.inner.len { return }
         let code = self.g.inner[index as usize] as usize
         self.unit.functions[code].start = pos
         self.unit.functions[code].end = end

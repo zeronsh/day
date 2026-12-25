@@ -1,4 +1,6 @@
+use bounds.{Ground, claims}
 use calls.too_deep
+use gc.work_room
 use layout.Thrown
 use platform.{
     addresses, pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap
@@ -23,10 +25,11 @@ pub const SPARE_BYTES: usize = LEAST_PLACE
 pub const SPARE_FIRST: usize = 0x1000
 const ENOUGH: usize = 0x10_0000_0000
 const STEP: usize = 0x1_0000
-const WANTED_PER_BYTE: usize = 256
 const NEEDED_PER_BYTE: usize = 48
 const MOST_PER_BYTE: usize = 1024
 const SHARE_OF_ADDRESSES: usize = 4
+const CLAIMED_PER_BYTE: i64 = 32
+const ROOMS: usize = 2
 
 pub struct Room {
     at: usize = 0
@@ -42,6 +45,7 @@ pub struct Scratch {
     aside: Room = Room {}
     pub held: usize = 0
     pub soiled: bool = false
+    pub ground: usize = 0
     pub sharing: Sharing
 }
 
@@ -61,7 +65,14 @@ impl Mark {
         min(self.all, PLACE)
     }
     pub fn place(self) -> mut [u8; PLACE] { held_at<[u8; PLACE]>(self.at as u64) }
-    pub fn whole(self) -> mut [u8] { room_at<u8>(self.at as u64, self.all) }
+    pub fn whole(self) -> mut [u8] { Ground.space(self.at) }
+    pub fn is_whole(self) -> bool { Ground.end(self.at) == self.at + self.all }
+
+    @noinline
+    pub fn narrow(self) {
+        let end = self.at + self.all
+        if !self.is_whole() { pages_unmap(end, Ground.end(self.at) - end) }
+    }
     pub fn bytes(self, from: usize, to: usize) -> [u8]
         requires from <= to && to <= min(self.all, PLACE)
         ensures result.len == to - from
@@ -164,6 +175,7 @@ impl Scratch {
         let room = self.rooms[i]
         self.rooms[i] = self.aside
         self.aside = room
+        self.ground = 0
         true
     }
     pub fn take_aside(mut self) {
@@ -216,7 +228,7 @@ impl Scratch {
             let room = self.rooms[i]
             if room.at != mark.at || room.at == 0 || room.bytes >= bytes { continue }
             let next = (bytes + STEP - 1) / STEP * STEP
-            if pages_claim(room.at + room.bytes, next - room.bytes) {
+            if claims(room.at + room.bytes, next - room.bytes) {
                 self.rooms[i].bytes = next
                 return Mark.of(self.rooms[i])
             }
@@ -237,6 +249,7 @@ impl Scratch {
         self.rooms[i] = far
         Some(Mark.of(far))
     }
+
     fn gives_back(mut self) -> bool {
         self.closed +|= 1
         self.closed == 1 || self.closed % OFTEN == 0
@@ -251,6 +264,10 @@ impl Scratch {
         if room.bytes > usual {
             pages_unmap(room.at + usual, room.bytes - usual)
             self.rooms[i].bytes = usual
+        }
+        if room.at != 0 && room.at == self.ground {
+            Mark.of(room).narrow()
+            self.ground = 0
         }
         let bytes = min(room.bytes, usual)
         if !wide || bytes <= KEPT { return }
@@ -268,38 +285,31 @@ pub fn scratch_open(mut vm: Vm, bytes: usize) -> Mark
         fail if vm.scratch.is_deep() { too_deep(mut vm) } else { starved(mut vm) }
     }
     if mark.all >= PLACE { return mark }
-    widened(mut vm, mark, bytes) else {
+    let least = min(bytes, PLACE / NEEDED_PER_BYTE) * NEEDED_PER_BYTE
+    let wide = vm.scratch.widen(mark, least)
+    if wide.all < least {
         vm.scratch.close(false)
         fail ran_out(mut vm)
     }
+    wide
 }
 
 pub fn scratch_for_source(mut vm: Vm, bytes: usize) -> Mark
     fails Thrown
 {
     let mark = scratch_open(mut vm, bytes)?
-    if bytes <= PLACE / MOST_PER_BYTE { return mark }
+    if bytes <= PLACE / MOST_PER_BYTE { return laid(mut vm, mark, bytes, 0) }
     let most = min(WIDEST, addresses() / SHARE_OF_ADDRESSES)
-    vm.scratch.enlarge(min(min(bytes, PLACE) * MOST_PER_BYTE, most)) else { mark }
+    let far = vm.scratch.enlarge(min(min(bytes, PLACE) * MOST_PER_BYTE, most)) else { mark }
+    laid(mut vm, far, bytes, 0)
 }
 
-@cold
 @noinline
-fn widened(mut vm: Vm, mark: Mark, bytes: usize) -> Mark? {
-    let text = min(bytes, PLACE)
-    let least = min(text * NEEDED_PER_BYTE, PLACE)
-    var wanted = min(text * WANTED_PER_BYTE, PLACE)
-    wanted = min(wanted, max(addresses() / SHARE_OF_ADDRESSES, least))
-    loop
-        decreases wanted
-    {
-        if wanted <= mark.all { break }
-        let wide = vm.scratch.widen(mark, wanted)
-        if wide.all > mark.all { return Some(wide) }
-        if wanted <= least { return None }
-        wanted = max(wanted / 2, least)
-    }
-    Some(mark)
+pub fn laid(mut vm: Vm, mark: Mark, bytes: usize, used: usize) -> Mark {
+    let room = work_room(mut vm, bytes as i64 *% CLAIMED_PER_BYTE) as usize *% ROOMS
+    Ground.lay(mark.at, mark.all, used +| room)
+    vm.scratch.ground = mark.at
+    mark
 }
 
 test "a room kept aside is never handed out again"(steps: [u8]) {
@@ -336,11 +346,11 @@ test "a room for a large source is whole and goes back to its usual size"(more: 
     let bytes = PLACE + (more as usize + 1) * STEP
     let Some(far) = rooms.enlarge(bytes) else { return }
     pages_commit(far.start() + bytes - STEP, STEP)
-    expect far.whole().len == bytes && far.room() == PLACE
+    expect far.all == bytes && far.room() == PLACE
     room_at<u8>((far.start() + bytes - 1) as u64, 1).fill(more)
     expect items_at<u8>((far.start() + bytes - 1) as u64, 1) == [more]
     rooms.close(true)
     let Some(again) = rooms.open() else { return }
-    expect again.start() == far.start() && again.whole().len == PLACE
-    expect first.whole().len == PLACE
+    expect again.start() == far.start() && again.all == PLACE
+    expect first.all == PLACE
 }

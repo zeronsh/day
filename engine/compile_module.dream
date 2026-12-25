@@ -1,3 +1,5 @@
+use bounds.Ground
+use raw.{Extent, extent}
 use compiler.Compiler
 use module_scan.module_scan
 use names.Name
@@ -17,6 +19,11 @@ impl Scan {
     fn add_slot(mut self, name: Name, is_boxed: bool, starts_undefined: bool) -> u32
         needs Alloc
     {
+        if self.module.slots.len == self.module.slots.capacity() &&
+            !Ground.holds(self.by_name.ground, extent(self.module.slots))
+        {
+            return 0
+        }
         self.module.slots.push(Slot { name: name.at, is_boxed, starts_undefined })
         self.module.slots.len as u32 - 1
     }
@@ -52,6 +59,20 @@ impl Compiler {
     pub fn scan_module(mut self)
         needs Alloc
     {
+        self.scan.by_name.ground = self.r.ground
+        self.scan.namespaces.ground = self.r.ground
+        self.scan.members.ground = self.r.ground
+        var specs = 0usize
+        for x in self.r.tree.items(self.r.tree.func(self.r.tree.root).body) {
+            match self.r.tree.what(x) {
+                Import { specs: list, .. } | Export { specs: list, .. } | ExportFrom {
+                    specs: list,
+                    ..
+                } => specs += self.r.tree.count(list)
+                _ => {}
+            }
+        }
+        if !self.goes_on(Extent {}, self.r.tree.names.count() * 8 + specs * 384) { return }
         let found = module_scan(self.r.tree)
         for id in found.requests {
             let request = self.r.tree.request(id)

@@ -1,7 +1,8 @@
+use raw.extent
 use resolve.RegionId
 use ast.FuncId
 use ast.ScopeKind
-use ast.{Decl, DeclId, Func, FuncKind, Id, PropKind, Scope, ScopeId}
+use ast.{put, Decl, DeclId, Func, FuncKind, Id, PropKind, Scope, ScopeId}
 use compiler.Compiler
 use names.Name
 use resolve.{
@@ -83,8 +84,12 @@ impl Compiler {
             e.place = Upvalue
             e.index = self.upval_of(b)
         }
-        s.entries.push(e)
-        s.entries.len as u32 - 1
+        if s.entries.len < s.entries.capacity() ||
+            self.goes_on(extent(s.entries), extent(s.privates).bytes * 2)
+        {
+            s.entries.push(e)
+        }
+        s.entries.len as u32 -% 1
     }
 
     pub fn eval_scope(mut self, env: EnvId) -> u32
@@ -181,8 +186,12 @@ impl Compiler {
             let init = self.eval_entry(mut s, info.init_b)
             s.field_init = init
         }
-        self.unit.scopes.push(move s)
-        self.konst(Constant.of(EvalScope, self.unit.scopes.len as u32 - 1))
+        if self.unit.scopes.len < self.unit.scopes.capacity() ||
+            self.goes_on(extent(self.unit.scopes))
+        {
+            self.unit.scopes.push(move s)
+        }
+        self.konst(Constant.of(EvalScope, self.unit.scopes.len as u32 -% 1))
     }
 }
 
@@ -222,7 +231,11 @@ impl Resolver {
         while at > 0 {
             at -= 1
             let env = s.envs[at]
-            let holds = if env.has_scope { Some(SCOPE_KINDS[env.scope_kind as usize]) } else { None }
+            let holds = if env.has_scope {
+                Some(SCOPE_KINDS[env.scope_kind as usize])
+            } else {
+                None
+            }
             let id = self.outer_env(f, ENV_KINDS[env.kind as usize], holds, outermost, region)
             let first = self.bindings.len as u32
             let home = if holds == Some(Module) { root } else { id }
@@ -240,7 +253,7 @@ impl Resolver {
         self.fns[owner].nt_b = pick(s.new_target)
         self.fns[owner].callee_b = pick(s.callee)
         self.fns[owner].args_b = pick(s.arguments)
-        if s.field_init != NONE {
+        if s.field_init != NONE && self.has_room(extent(self.classes)) {
             self.fns[owner].class = self.classes.len as u32
             self.classes.push(ClassInfo {
                 has_fields: true

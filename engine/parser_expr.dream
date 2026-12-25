@@ -1,3 +1,4 @@
+use raw.extent
 use ast.NO_FUNC
 use ast.{
     BinaryOp, Class, ClassId, DIRECT_EVAL, FuncId, FuncKind, Func, Id, List, LogicalOp, PropKind,
@@ -167,8 +168,7 @@ impl Parser {
 
     @inline
     fn is_atom(self) -> bool {
-        self.tok.kind == Ident ||
-            (self.tok.kind == Num || self.tok.kind == Str) && !self.tok.octal
+        self.tok.kind == Ident || (self.tok.kind == Num || self.tok.kind == Str) && !self.tok.octal
     }
 
     @inline
@@ -570,7 +570,11 @@ impl Parser {
         fails Bad
     {
         let (name, pos) = (self.tok.name, self.tok.pos)
-        self.private_refs.push(Mention { name, pos })
+        if self.private_refs.len < self.private_refs.capacity() ||
+            !self.is_full(extent(self.private_refs))
+        {
+            self.private_refs.push(Mention { name, pos })
+        }
         if self.class_depth == 0 && !self.outer_private.contains(name) {
             fail self.undeclared_private(name, pos)
         }
@@ -1423,8 +1427,8 @@ impl Parser {
         self.check_depth()?
         let pos = self.tok.pos
         self.lex_next()?
-        let c = ClassId { at: self.tree.classes.len as u32 }
-        put(mut self.tree.classes, self.tree.span / 256, Class { pos })
+        put(mut self.tree.classes, self.tree.span / 256, Class { pos }, self.ground)
+        let c = ClassId { at: self.tree.classes.len as u32 - 1 }
         let outer_strict = self.strict
         self.strict = true
         var name = Mention { name: Name {}, pos: 0 }
@@ -1501,7 +1505,12 @@ impl Parser {
             self.privates[at - 1].paired = true
             return
         }
-        self.privates.push(PrivateDecl { name, before: at as u32, kind, fixed, paired: false })
+        put(
+            mut self.privates,
+            0,
+            PrivateDecl { name, before: at as u32, kind, fixed, paired: false },
+            self.ground
+        )
         set(mut self.private_tops, name.at as usize, self.privates.len as u32, 0)
     }
 

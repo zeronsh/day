@@ -1,11 +1,11 @@
-use bounds.Bounds
+use bounds.{Bounds, Ground}
 use ast.NO_FUNC
 use ast.{
     ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, OWN_NAME,
-    Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What, put, widen
+    Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What, put
 }
 use platform.pages_give_back
-use raw.{here, place, taken_out}
+use raw.{Extent, extent, here, place, taken_out, top}
 use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
 use nested.{known_at, own_length}
 use names.{ARGUMENTS, EVAL, LET, Name, Text}
@@ -36,7 +36,7 @@ pub struct Options {
     pub private_names: [[u8]] = []
     pub params_end: u32 = 0
     pub stack: usize = DEFAULT_STACK
-    pub room: usize = 0
+    pub ground: usize = 0
 }
 
 pub struct Form {
@@ -139,6 +139,7 @@ pub struct Parser {
     pub cover: u32
     pub scope: ScopeId
     pub floor: usize
+    ground: usize
     pub now: FnState
     pub tree: Tree
     pub buf: Vec<u8>
@@ -172,12 +173,12 @@ pub fn set<T: Copy>(mut table: Vec<T>, i: usize, value: T, rest: T)
 }
 
 @noinline
-pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str?
+pub fn check_regex(pattern: [u8], flags: [u8], bounds: Bounds) -> str?
     needs Alloc
 {
     let kinds = parse_flags(flags) else { 0 }
     if kinds & (UNICODE | UNICODE_SETS) == 0 && is_plain(pattern) { return None }
-    regexp_parse.parse(pattern, kinds, Bounds { floor }, checks: true) catch {
+    regexp_parse.parse(pattern, kinds, bounds, checks: true) catch {
         e => return Some(e.message())
     }
     None
@@ -185,10 +186,12 @@ pub fn check_regex(pattern: [u8], flags: [u8], floor: usize) -> str?
 
 impl Parser {
     @noinline
-    fn new(text: [u8], span: usize, stack: usize) -> Parser
+    fn new(text: [u8], span: usize, stack: usize, ground: usize) -> Parser
         needs Alloc
         requires text.len < LONGEST
     {
+        var tree = Tree.new(text, span)
+        tree.names.ground = ground
         Parser {
             text,
             pos: 0,
@@ -200,8 +203,9 @@ impl Parser {
             cover: NO_POS,
             scope: ScopeId {},
             floor: here() -| stack,
+            ground,
             now: NO_STATE,
-            tree: Tree.new(text, span),
+            tree: move tree,
             buf: [],
             stack: [],
             labels: [],
@@ -274,6 +278,7 @@ impl Parser {
         needs Alloc
     {
         var message: Vec<u8> = []
+        if self.floor == usize.MAX { return SyntaxError { pos: 0, message: move message } }
         message.extend(self.fault.before.bytes())
         message.extend(self.tree.names.text(self.fault.what))
         message.extend(self.fault.after.bytes())
@@ -370,6 +375,19 @@ impl Parser {
         if here() < self.floor { fail self.too_deep() }
     }
 
+    pub fn bounds(self) -> Bounds { Bounds { floor: self.floor, ground: self.ground } }
+
+    @cold
+    @noinline
+    pub fn is_full(mut self, list: Extent, more: usize = 0) -> bool
+        needs Alloc
+    {
+        if Ground.holds(self.ground, list, more) { return false }
+        self.floor = usize.MAX
+        self.pos = self.text.len
+        true
+    }
+
     @cold
     @noinline
     fn too_deep(mut self) -> Bad { self.fault(self.tok.pos, TOO_DEEP) }
@@ -408,6 +426,7 @@ impl Parser {
     fn node_beyond(mut self, pos: u32, what: What) -> Id
         needs Alloc
     {
+        if self.is_full(extent(self.tree.nodes)) { return Id {} }
         self.tree.nodes.reserve(1)
         self.quick_node(pos, what)
     }
@@ -422,7 +441,18 @@ impl Parser {
     pub fn push(mut self, x: Id)
         needs Alloc
     {
+        if self.stack.len == self.stack.capacity() { return self.push_beyond(x) }
         self.stack.push(x.at)
+    }
+
+    @cold
+    @noinline
+    fn push_beyond(mut self, x: Id)
+        needs Alloc
+    {
+        if self.is_full(extent(self.stack)) { return }
+        self.stack.reserve(1)
+        self.push(x)
     }
 
     @noinline
@@ -433,7 +463,7 @@ impl Parser {
         if count == 0 { return List {} }
         let at = self.tree.words.len as u32
         if self.tree.words.len + count >= self.tree.words.capacity() {
-            widen(mut self.tree.words, self.tree.words_wanted() + count + 1)
+            return self.take_beyond(mark, count + 1)
         }
         self.tree.words.push(count as u32)
         for x in self.stack[mark..] { self.tree.words.push(x) }
@@ -441,13 +471,35 @@ impl Parser {
         List { at }
     }
 
+    @cold
+    @noinline
+    fn has_words(mut self, more: usize) -> bool
+        needs Alloc
+    {
+        let more = min(self.tree.words_wanted(), 1 << 22) -| self.tree.words.len + more
+        if self.is_full(extent(self.tree.words), more * 4) { return false }
+        self.tree.words.reserve(more)
+        true
+    }
+
+    @cold
+    @noinline
+    fn take_beyond(mut self, mark: usize, more: usize) -> List
+        needs Alloc
+    {
+        if !self.has_words(more) { return List {} }
+        self.take(mark)
+    }
+
     @noinline
     pub fn words(mut self, words: [u32]) -> Pair
         needs Alloc
     {
         let at = self.tree.words.len as u32
-        if self.tree.words.len + words.len > self.tree.words.capacity() {
-            widen(mut self.tree.words, self.tree.words_wanted() + words.len)
+        if self.tree.words.len + words.len > self.tree.words.capacity() &&
+            !self.has_words(words.len)
+        {
+            return Pair {}
         }
         self.tree.words.extend(words)
         Pair { at }
@@ -477,7 +529,7 @@ impl Parser {
     pub fn new_func(mut self, move func: Func) -> FuncId
         needs Alloc
     {
-        put(mut self.tree.funcs, self.tree.span / 128, move func)
+        put(mut self.tree.funcs, self.tree.span / 128, move func, self.ground)
         FuncId { at: self.tree.funcs.len as u32 - 1 }
     }
 
@@ -514,14 +566,20 @@ impl Parser {
             above = below
             below = self.tree.decl(below).shadowed
         }
-        put(mut self.tree.decls, self.tree.span / 40, Decl {
-            name,
-            pos,
-            func,
-            scope: s,
-            shadowed: below,
-            kind
-        })
+        put(
+            mut self.tree.decls,
+            self.tree.span / 40,
+            Decl {
+                name,
+                pos,
+                func,
+                scope: s,
+                shadowed: below,
+                kind
+            },
+            self.ground
+        )
+        if id.at as usize == self.tree.decls.len { return DeclId {} }
         if above.is_none() {
             set(mut self.tops, name.at as usize, id.at, 0)
         } else {
@@ -554,7 +612,7 @@ impl Parser {
     pub fn new_scope(mut self, kind: ScopeKind, func: FuncId, parent: ScopeId) -> ScopeId
         needs Alloc
     {
-        put(mut self.tree.scopes, self.tree.span / 80, Scope { kind, func, parent })
+        put(mut self.tree.scopes, self.tree.span / 80, Scope { kind, func, parent }, self.ground)
         ScopeId { at: self.tree.scopes.len as u32 - 1 }
     }
 
@@ -619,7 +677,13 @@ impl Parser {
                     _ => fail self.redeclared(name, pos)
                 }
             }
-            if self.scope != vs { self.hoisted.push(Mention { name, pos }) }
+            if self.scope != vs {
+                if self.hoisted.len < self.hoisted.capacity() ||
+                    !self.is_full(extent(self.hoisted))
+                {
+                    self.hoisted.push(Mention { name, pos })
+                }
+            }
             return
         }
         if self.declares(self.scope, name) || self.shadowed_by_params(name) {
@@ -662,7 +726,11 @@ impl Parser {
             self.add_decl(s, name, Function, pos, func)
         }
         if plain && s != self.now.var_scope {
-            self.candidates.push(Candidate { name, stmt, scope: s })
+            if self.candidates.len < self.candidates.capacity() ||
+                !self.is_full(extent(self.candidates))
+            {
+                self.candidates.push(Candidate { name, stmt, scope: s })
+            }
         }
     }
 
@@ -1239,6 +1307,13 @@ impl Parser {
 }
 
 impl Parser {
+    @noinline
+    fn finish(mut self, whole: bool)
+        needs Alloc
+        fails SyntaxError
+    {
+        if self.is_full(Extent {}, self.tree.weight()) || !whole { fail self.error() }
+    }
     fn first_loose(mut self) -> usize
         needs Alloc
     {
@@ -1260,16 +1335,21 @@ pub fn parse(text: [u8], options: Options = Options {}) -> Tree from text
     fails SyntaxError
 {
     if text.len >= LONGEST { fail too_long() }
-    let ample = text.len >= DENSE_FROM && text.len <= options.room / DENSE_BYTES
-    var p = Parser.new(text, if ample { text.len * DENSE } else { text.len }, options.stack)
+    let ample = text.len >= DENSE_FROM && Ground.allows(options.ground, text.len * DENSE_BYTES)
+    var p = Parser.new(
+        text,
+        if ample { text.len * DENSE } else { text.len },
+        options.stack,
+        options.ground
+    )
     p.module = options.goal == Module
     p.strict = options.strict || p.module
     for name in options.private_names { p.outer_private.push(p.tree.names.intern(name)) }
     let from = if ample { p.first_loose() } else { 0 }
-    p.program(options) catch { _ => fail p.error() }
+    let read = try p.program(options)
+    p.finish(read is Ok(_))?
     if ample && p.tree.lies_before(from) {
-        let end: Vec<u8> = Vec.with_capacity(1)
-        pages_give_back(from, place(end) as usize -| from)
+        pages_give_back(from, top() -| from)
     }
     move p.tree
 }
@@ -1279,14 +1359,15 @@ pub fn parse_again(
     text: [u8],
     form: Form,
     known: [u32] = [],
-    stack: usize = DEFAULT_STACK
+    stack: usize = DEFAULT_STACK,
+    ground: usize = 0
 ) -> Tree from (text, known)
     needs Alloc
     fails SyntaxError
 {
     let end = min(form.end as usize, text.len)
     if end >= LONGEST { fail too_long() }
-    var p = Parser.new(text[..end], own_length(known, form.end -| form.pos) as usize, stack)
+    var p = Parser.new(text[..end], own_length(known, form.end -| form.pos) as usize, stack, ground)
     p.module = form.module
     p.strict = form.strict
     p.checked = true
@@ -1296,6 +1377,7 @@ pub fn parse_again(
         p.known_at.put(known[at] as u64, at as u32)
         at = max(known_at(known, at).to, at + 1)
     }
-    p.function_again(form) catch { _ => fail p.error() }
+    let read = try p.function_again(form)
+    p.finish(read is Ok(_))?
     move p.tree
 }

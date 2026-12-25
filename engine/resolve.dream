@@ -1,3 +1,4 @@
+use bounds.Ground
 use ast.{NO_FUNC, all_before, begun, roomy}
 use ast.Loop as ForParts
 use ast.{
@@ -6,7 +7,7 @@ use ast.{
 }
 use fold
 use compile_eval.BIND_KINDS
-use raw.{here, place, taken_out}
+use raw.{Extent, extent, here, place, taken_out}
 use nested.{KNOWN_WORD, KNOWN_WRITTEN, known_at}
 use lexer.word_end
 use names.{
@@ -314,6 +315,7 @@ pub struct Resolver {
     pub default_b: BindingId = BindingId {}
     self_refs: Vec<BindingId> = []
     pub floor: usize
+    pub ground: usize = 0
     pub too_deep: bool = false
     code_ran: bool = false
     pub walked: bool = false
@@ -346,7 +348,7 @@ impl Tree {
 }
 
 impl Resolver {
-    pub fn new(move tree: Tree, stack: usize) -> Resolver
+    pub fn new(move tree: Tree, stack: usize, ground: usize = 0) -> Resolver
         needs Alloc
     {
         let (slots, scopes, funcs, classes) = (
@@ -372,8 +374,11 @@ impl Resolver {
             dynamics: [Dynamic { binding: BindingId {}, scopes: Run {} }]
             fn_of: [FnId {}; funcs]
             env_of: [EnvId {}; scopes]
-            pool: Pool { words: roomy(slots * 6) }
+            pool: Pool { words: roomy(slots * 6), ground }
+            notes: Index { ground }
+            private_names: Index { ground }
             floor: here() -| stack
+            ground
         }
     }
 
@@ -437,8 +442,10 @@ impl Resolver {
     fn dynamic(mut self, binding: BindingId, scopes: Run, tdz: bool) -> Ref
         needs Alloc
     {
-        self.dynamics.push(Dynamic { binding, scopes })
-        Ref { bits: (self.dynamics.len as u32 - 1) << 2 | 2 | tdz as u32 }
+        if self.dynamics.len < self.dynamics.capacity() || self.has_room(extent(self.dynamics)) {
+            self.dynamics.push(Dynamic { binding, scopes })
+        }
+        Ref { bits: (self.dynamics.len as u32 -% 1) << 2 | 2 | tdz as u32 }
     }
     @noinline
     pub fn ref_of(self, x: Id) -> Ref {
@@ -457,9 +464,23 @@ impl Resolver {
     fn next_binding(mut self, bound: Bound) -> BindingId
         needs Alloc
     {
+        if self.bindings.len == self.bindings.capacity() { return self.binding_beyond(bound) }
         self.bindings.push(taken_out(place(NO_BINDING)))
         self.bound.push(bound)
         BindingId { at: self.bindings.len as u32 - 1 }
+    }
+
+    @cold
+    @noinline
+    fn binding_beyond(mut self, bound: Bound) -> BindingId
+        needs Alloc
+    {
+        if !self.has_room(extent(self.bindings), extent(self.bound).bytes * 2) {
+            return BindingId { at: self.bindings.len as u32 - 1 }
+        }
+        self.bindings.reserve(1)
+        self.bound.reserve(1)
+        self.next_binding(bound)
     }
 
     pub fn new_binding(mut self, name: Name, kind: BindKind, env: EnvId) -> BindingId
@@ -502,8 +523,11 @@ impl Resolver {
         needs Alloc
     {
         let p = PrivateId { at: self.privates.len as u32 }
+        if self.privates.len < self.privates.capacity() || self.has_room(extent(self.privates)) {
+            self.privates.push(private)
+        }
+        if p.at as usize == self.privates.len { return PrivateId {} }
         self.private_names.put(private_spot(e, private.name), p.at)
-        self.privates.push(private)
         self.privates[p.at as usize].next = self.envs[e.at as usize].privates
         self.envs[e.at as usize].privates = p
         p
@@ -513,7 +537,9 @@ impl Resolver {
     fn new_region(mut self, region: Region) -> RegionId
         needs Alloc
     {
-        self.regions.push(region)
+        if self.regions.len < self.regions.capacity() || self.has_room(extent(self.regions)) {
+            self.regions.push(region)
+        }
         RegionId { at: self.regions.len as u32 - 1 }
     }
 
@@ -572,11 +598,19 @@ impl Resolver {
         env.stmt_tick = self.tick
         env.on_loop = f.on_loop
         env.region = f.region
-        self.envs.push(move env)
-        let e = EnvId { at: self.envs.len as u32 - 1 }
-        self.env = e
+        let e = self.add_env(move env)
         if scope.is_some() { self.env_of[scope.at as usize] = e }
         e
+    }
+
+    fn add_env(mut self, move env: Env) -> EnvId
+        needs Alloc
+    {
+        if self.envs.len < self.envs.capacity() || self.has_room(extent(self.envs)) {
+            self.envs.push(move env)
+        }
+        self.env = EnvId { at: self.envs.len as u32 - 1 }
+        self.env
     }
 
     fn declare_scope(mut self, e: EnvId)
@@ -590,7 +624,7 @@ impl Resolver {
         let script = scope.kind == Script
         let first = self.bindings.len as u32
         var d = scope.first
-        self.room_for_names()
+        if !self.room_for_names() { return }
         var owned = self.fns[home.at as usize].owned
         while d.is_some() {
             let decl = self.tree.decl(d)
@@ -631,11 +665,15 @@ impl Resolver {
         self.envs[e.at as usize].count = self.bindings.len as u32 - first
     }
 
-    fn room_for_names(mut self)
+    fn room_for_names(mut self) -> bool
         needs Alloc
     {
         let names = self.tree.names.count()
-        if self.open.len < names { self.open.resize(names, 0) }
+        if self.open.len < names {
+            if !self.has_room(extent(self.open), names * 4) { return false }
+            self.open.resize(names, 0)
+        }
+        true
     }
 
     pub fn open_names(mut self, e: EnvId, first: u32)
@@ -643,7 +681,7 @@ impl Resolver {
     {
         self.envs[e.at as usize].first = first
         self.envs[e.at as usize].count = self.bindings.len as u32 - first
-        self.room_for_names()
+        if !self.room_for_names() { return }
         for i in first as usize..self.bound.len {
             let name = self.bound[i].name.at as usize
             self.bound[i].hides = self.open[name]
@@ -743,6 +781,9 @@ impl Resolver {
     fn new_fn(mut self, func: FuncId) -> FnId
         needs Alloc
     {
+        if self.fns.len == self.fns.capacity() && !self.has_room(extent(self.fns)) {
+            return self.now
+        }
         let outer = self.fn_at(self.now)
         let f = FnId { at: self.fns.len as u32 }
         var made: Fn = taken_out(place(NO_FN))
@@ -1157,7 +1198,11 @@ impl Resolver {
             if f == self_fn {
                 if !self.bindings[b.at as usize].self_ref {
                     self.bindings[b.at as usize].self_ref = true
-                    self.self_refs.push(b)
+                    if self.self_refs.len < self.self_refs.capacity() ||
+                        self.has_room(extent(self.self_refs))
+                    {
+                        self.self_refs.push(b)
+                    }
                 }
                 if mode != Read {
                     self.bindings[b.at as usize].reassigned = true
@@ -1709,6 +1754,17 @@ impl Resolver {
         self.close_fn(f, saved.1, saved.2)
     }
 
+    @cold
+    @noinline
+    pub fn has_room(mut self, list: Extent, more: usize = 0) -> bool
+        needs Alloc
+    {
+        if Ground.holds(self.ground, list, more) { return true }
+        self.floor = usize.MAX
+        self.too_deep = true
+        false
+    }
+
     fn walk_body(mut self, e: EnvId, body: List, hoist_all: bool)
         needs Alloc
     {
@@ -1780,7 +1836,9 @@ impl Resolver {
     {
         self.tick += 1
         let parent = self.fns[self.now.at as usize].on_loop
-        self.loops.push(Loop { parent, start_tick: self.tick })
+        if self.loops.len < self.loops.capacity() || self.has_room(extent(self.loops)) {
+            self.loops.push(Loop { parent, start_tick: self.tick })
+        }
         let l = LoopId { at: self.loops.len as u32 - 1 }
         self.fns[self.now.at as usize].on_loop = l
         if parent.at == 0 {
@@ -2530,7 +2588,11 @@ impl Resolver {
             return
         }
         let call = Call { from: self.now, to: b }
-        if !self.follow(call) && !self.again { self.calls.push(call) }
+        if !self.follow(call) && !self.again {
+            if self.calls.len < self.calls.capacity() || self.has_room(extent(self.calls)) {
+                self.calls.push(call)
+            }
+        }
     }
 
     fn follow(mut self, call: Call) -> bool {
@@ -2919,8 +2981,7 @@ impl Resolver {
     {
         var outside = self.env_at(e).clone()
         outside.privates = PrivateId {}
-        self.envs.push(move outside)
-        self.env = EnvId { at: self.envs.len as u32 - 1 }
+        self.add_env(move outside)
         self.walk_expr(heritage)
     }
 
@@ -2932,6 +2993,15 @@ impl Resolver {
     pub fn fn_made(mut self, kind: FuncKind) -> FnId
         needs Alloc
     {
+        if self.fn_of.len == self.fn_of.capacity() {
+            if !self.has_room(extent(self.fn_of)) { return self.now }
+            self.fn_of.reserve(1)
+        }
+        if self.tree.funcs.len == self.tree.funcs.capacity() &&
+            !self.has_room(extent(self.tree.funcs))
+        {
+            return self.now
+        }
         var func: Func = taken_out(place(NO_FUNC))
         func.kind = kind
         self.tree.funcs.push(move func)

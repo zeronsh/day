@@ -4,7 +4,7 @@ use resolve.FnId
 use names.Name
 use compiler.{Compiler, generate}
 use names.Names
-use raw.{here, place}
+use raw.{here, place, top}
 use parser.{Form, Options, parse, parse_again}
 use resolve.{EnvId, Resolver, World}
 use unit.{
@@ -75,8 +75,7 @@ fn close(move c: Compiler) -> Compiled
     let done = if c.r.tree.names.is_within(from, to) { 0 } else { to -| from }
     let waits = c.unit.waiting.len != 0 && !c.r.module && !c.r.again
     let last = if waits && c.r.lies_before(c.last) {
-        let end: Vec<u8> = Vec.with_capacity(1)
-        place(end) as usize
+        top()
     } else {
         c.last
     }
@@ -117,7 +116,7 @@ pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -
     let tree = parse(text, options) catch {
         e => fail Refused { pos: e.pos, message: move e.message }
     }
-    var r = Resolver.new(move tree, options.stack)
+    var r = Resolver.new(move tree, options.stack, options.ground)
     r.defers = !whole && text.len >= LAZY_FROM
     r.defers_late = !whole
     var root = r.resolve_program(EnvId {})
@@ -138,17 +137,18 @@ pub fn compile_waiting(
     text: [u8],
     inside: Inside,
     told: Told,
-    stack: usize
+    stack: usize,
+    ground: usize = 0
 ) -> Compiled from (text, inside)
     needs Alloc
     fails Refused
 {
-    let tree = parse_again(text, inside.form, inside.known, stack) catch {
+    let tree = parse_again(text, inside.form, inside.known, stack, ground) catch {
         e => fail Refused { pos: e.pos, message: move e.message }
     }
     let func = tree.root
     var given: Vec<BindingId> = []
-    var r = Resolver.new(move tree, stack)
+    var r = Resolver.new(move tree, stack, ground)
     let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, told)
     r.module = inside.form.module
     r.known = inside.known
@@ -158,7 +158,13 @@ pub fn compile_waiting(
     finish(move r, f, move given, name)?
 }
 
-pub fn compile_eval(text: [u8], scope: EvalScope, told: Told, stack: usize) -> Compiled from text
+pub fn compile_eval(
+    text: [u8],
+    scope: EvalScope,
+    told: Told,
+    stack: usize,
+    ground: usize = 0
+) -> Compiled from text
     needs Alloc, World
     fails Refused
 {
@@ -173,8 +179,9 @@ pub fn compile_eval(text: [u8], scope: EvalScope, told: Told, stack: usize) -> C
         in_class_field: scope.modes & EVAL_FIELD_INIT != 0
         private_names: names
         stack
+        ground
     }) catch { e => fail Refused { pos: e.pos, message: move e.message } }
-    var r = Resolver.new(move tree, stack)
+    var r = Resolver.new(move tree, stack, ground)
     r.defers = text.len >= LAZY_FROM
     let outer = r.rebuild_scope(scope, told)
     let taken = r.hoist_conflict(outer)

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 LIMIT = 64
 ALLOWED = LIMIT * 1.5 + 16
+ALLOWED_COMPILING = LIMIT * 3
 MB = 1 << 20
 
 CASES = {
@@ -179,6 +180,56 @@ CASES = {
     "template_objects": "keep = []; for (;;) keep.push(`${keep.length}${latin(1000)}`)",
 }
 
+HOSTILE = {
+    "captured_scopes": "'{let a=1;()=>a;}'.repeat(1e5)",
+    "for_await": "'async function*q(){for await(let x of y)yield*x}'.repeat(1e5)",
+    "literal": "'x=[' + '1.5,'.repeat(4e5) + '1]'",
+    "concat": "'x=\\'\\'' + '+\\'abcdefgh\\''.repeat(2e5)",
+    "functions": "each(1e5, i => 'function f' + i + '(a){return a+' + i + '}')",
+    "nest": "'{let a=1;()=>a;'.repeat(3e3) + '}'.repeat(3e3)",
+    "nested_functions": "'(function(){let a=1;()=>a;'.repeat(2e3) + '})();'.repeat(2e3)",
+    "nested_try": "'try{'.repeat(3e3) + 'try{return 1}finally{}'.repeat(300) + '}finally{}'.repeat(3e3)",
+    "labels": "'a:;'.repeat(3e5)",
+    "breaks": "'a:{break a}'.repeat(2e5)",
+    "jumps": "'return a' + '&&a'.repeat(5e5)",
+    "optional": "'return a' + '?.b'.repeat(5e5)",
+    "declarations": "'let ' + each(3e5, i => 'a' + i + ',') + 'z'",
+    "parameters": "'(function(' + 'a,'.repeat(1e6) + 'a){})'",
+    "names": "'if(0){' + each(5e5, i => 'a' + i + ';') + '}'",
+    "blocks": "'{let a}'.repeat(4e5)",
+    "classes": "'x=[' + 'class{},'.repeat(3e5) + ']'",
+    "fields": "'class A{' + '[a]=b;'.repeat(2e5) + '}'",
+    "privates": "'class A{' + each(2e5, i => '#m' + i + ';') + '}'",
+    "accessors": "'class A{' + each(1e5, i => `get #m${i}(){}set #m${i}(a){}`) + '}'",
+    "long_private": "('class A{#' + 'q'.repeat(2e5) + '(){}}').replace(/.*/, c => ('{' + c + '}').repeat(20))",
+    "loops": "'for(let i of a){()=>i}'.repeat(1e5)",
+    "withs": "'with(o){'.repeat(40) + 'a;'.repeat(2e5) + '}'.repeat(40)",
+    "evals": "'eval(a);'.repeat(2e5)",
+    "nested_evals": "'{let a=1;eval(b);'.repeat(2e3) + '}'.repeat(2e3)",
+    "handlers": "'try{a}catch{}'.repeat(2e5)",
+    "exits": "'try{' + 'if(a)return 1;'.repeat(2e5) + '}finally{b}'",
+    "bigints": "'x=[' + ('0x' + 'f'.repeat(3e3) + 'n,').repeat(2e3) + ']'",
+    "regexps": "'if(0){' + each(2e5, i => '/a' + i + '/;') + '}'",
+    "templates": "'if(0){' + 'f`a${b}`;'.repeat(2e5) + '}'",
+    "switches": "'switch(a){' + each(2e5, i => 'case \"s' + i + '\":b;') + '}'",
+    "globals": "'var ' + each(3e5, i => 'a' + i + ',') + 'z'",
+    "constants": "each(3e5, i => 'a=' + i + '.5;')",
+    "lines": "'\\na()'.repeat(4e5)",
+    "strict": "'\"use strict\";'.repeat(5e5)",
+}
+WAYS = {
+    "function": "keep = Function(source)",
+    "eval": "keep = (0, eval)('(function(){' + source + '\\n})')",
+    "late": "keep = (0, eval)('(function(){' + '0;'.repeat(3e3) + 'return function(){' + source + '\\n}})')(); try { keep() } catch (e) { if (!(e instanceof ReferenceError)) throw e }",
+}
+COMPILES = """const each = (n, f) => { const out = []; for (let i = 0; i < n; i++) out.push(f(i)); return out.join('') };
+  const source = %s;
+  %s"""
+for hostile, text in HOSTILE.items():
+    for way, step in WAYS.items():
+        CASES[f"{way}_{hostile}"] = COMPILES % (text, step)
+COMPILING = {f"{way}_{hostile}" for hostile in HOSTILE for way in WAYS}
+
 PRELUDE = """
 const MB = %d, M = %d;
 const latin = n => 'a'.repeat(n), wide = n => '\\u0436'.repeat(n);
@@ -216,6 +267,10 @@ def source_of(name):
     return PRELUDE % (MB, LIMIT * MB, CASES[name].strip()) + CLOSING
 
 
+def allowed(name):
+    return ALLOWED_COMPILING if name in COMPILING else ALLOWED
+
+
 def run(day, name):
     source = source_of(name)
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as script:
@@ -236,7 +291,7 @@ def main():
     args = sys.argv[1:]
     if args[:1] in (["-h"], ["--help"]):
         print("usage: tests/heap_limit.py [day-binary] [name...]\n       tests/heap_limit.py --write DIRECTORY")
-        print(f"Runs each case four times in one VM at a {LIMIT} MB limit; peak memory must stay under {ALLOWED:.0f} MB and the VM must keep working.")
+        print(f"Runs each case four times in one VM at a {LIMIT} MB limit; peak memory must stay under {ALLOWED:.0f} MB ({ALLOWED_COMPILING:.0f} MB while compiling) and the VM must keep working.")
         return 0
     if args[:1] == ["--write"]:
         for name in CASES:
@@ -248,7 +303,7 @@ def main():
     failed = 0
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
         for name, code, peak, seconds, text in pool.map(lambda name: run(day, name), names):
-            good = code == 0 and text.startswith("usable") and peak <= ALLOWED
+            good = code == 0 and text.startswith("usable") and peak <= allowed(name)
             failed += not good
             if not good or args[1:]:
                 print(f"{'ok  ' if good else 'FAIL'} {name:24} {peak:5.0f} MB {seconds:5.1f} s exit {code} {text[-200:]!r}")

@@ -226,6 +226,26 @@ pub fn here() -> usize {
 pub fn place<T>(items: [T]) -> u64 { slice_ptr(items).address() as u64 }
 
 @inline
+pub fn size_of_items<T>(list: Vec<T>) -> usize { size_of<T>() }
+
+@noinline
+pub fn top() -> usize
+    needs Alloc
+{
+    Alloc.alloc(0, 1).address()
+}
+
+pub struct Extent {
+    pub at: usize = 0
+    pub bytes: usize = 0
+}
+
+@inline
+pub fn extent<T>(list: Vec<T>) -> Extent {
+    Extent { at: slice_ptr(list).address(), bytes: list.capacity() *% size_of<T>() }
+}
+
+@inline
 pub fn room<T>(mut items: [T]) -> u64 { slice_ptr(items).address() as u64 }
 
 @inline

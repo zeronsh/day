@@ -2,18 +2,20 @@ use ast.What
 use ast.Scope
 use ast.ScopeKind
 use resolve.{LoopId, NO_ENV, edit}
-use raw.{place, taken_out}
+use raw.{extent, place, taken_out}
 use ast.{NO_FUNC, OWN_NAME}
 use ast.{Node, FuncId, FuncKind, Id, ScopeId}
 use compiler.Compiler
 use nested.{HEAD, KNOWN_FAR, KNOWN_WORD, KNOWN_WRITTEN, KnownFunction, known_at}
 use names.{ARGUMENTS, CALLEE, FIRST_OWN, NEW_TARGET, Name, THIS, WITH_OBJECT}
 use compile_eval.BIND_KINDS
-use resolve.{BindKind, Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World}
+use resolve.{
+    BindKind, Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World
+}
 use unit.{
     Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
-    FREE_SOON, FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST, Upvalue,
-    Waiting
+    FREE_SOON, FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told,
+    UPVALUE_LAST, Upvalue, Waiting
 }
 
 pub struct Outside {
@@ -22,6 +24,8 @@ pub struct Outside {
     pub itself: Vec<BindingId>
     pub given: Vec<BindingId>
 }
+
+const WIDEST_FREE: usize = 32
 
 impl Compiler {
     fn may_defer(self, free: [u32]) -> bool {
@@ -145,8 +149,18 @@ impl Compiler {
     {
         let list = self.r.fns[f.at as usize].free
         if !self.may_defer(self.r.pool.of(list)) { return None }
-        let from = self.unit.free.len
-        let first = self.unit.upvalues.len
+        let (from, first, more) = (self.unit.free.len, self.unit.upvalues.len, list.len as usize)
+        if max(
+            from + more -| self.unit.free.capacity(),
+            first + more -| self.unit.upvalues.capacity()
+        ) != 0 &&
+            !self.goes_on(
+                extent(self.unit.free),
+                extent(self.unit.upvalues).bytes * 2 + more * WIDEST_FREE
+            )
+        {
+            return None
+        }
         for i in 0..list.len as usize / 2 {
             let b = BindingId { at: self.r.pool.of(list)[i * 2] }
             let tdz = self.r.pool.of(list)[i * 2 + 1] % 2 == 1
@@ -237,9 +251,15 @@ impl Compiler {
     fn write_known(mut self, f: FnId) -> bool
         needs Alloc
     {
-        let list = self.r.pool.of(self.r.fns[f.at as usize].free)
-        if !self.may_defer(list) { return false }
-        let from = self.unit.known.len
+        let run = self.r.fns[f.at as usize].free
+        if !self.may_defer(self.r.pool.of(run)) { return false }
+        let (from, more) = (self.unit.known.len, run.len as usize + HEAD)
+        if from + more > self.unit.known.capacity() &&
+            !self.goes_on(extent(self.unit.known), more * 4)
+        {
+            return false
+        }
+        let list = self.r.pool.of(run)
         self.unit.known.extend([0; HEAD])
         for i in 0..list.len / 2 {
             let b = BindingId { at: list[i * 2] }
@@ -305,6 +325,9 @@ impl Resolver {
     ) -> EnvId
         needs Alloc
     {
+        if !self.has_room(extent(self.tree.scopes), extent(self.env_of).bytes * 2) {
+            return EnvId {}
+        }
         let id = EnvId { at: self.envs.len as u32 }
         var scope = ScopeId {}
         if holds is Some(kind) {
@@ -347,7 +370,11 @@ impl Resolver {
         } else {
             What.Undefined
         }
-        self.tree.nodes.push(Node { pos: 0, what })
+        if self.tree.nodes.len < self.tree.nodes.capacity() ||
+            self.has_room(extent(self.tree.nodes))
+        {
+            self.tree.nodes.push(Node { pos: 0, what })
+        }
         Id { at: self.tree.nodes.len as u32 - 1 }
     }
 

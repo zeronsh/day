@@ -1,5 +1,6 @@
 use compile_eval.{is_hidden, is_pseudo}
-use scratch.{Mark, PLACE, scratch_for_source}
+use scratch.{Mark, PLACE, laid, scratch_for_source}
+use bounds.Ground
 use platform.pages_give_back
 use ast.FuncKind
 use calls.{call, frame_argc, op_unwind, stack_low, too_deep}
@@ -11,7 +12,7 @@ use compile_source.{
 use frame.{Pc, Regs}
 use function.{closure_new, upvalues_of}
 use nested.own_length
-use raw.{held_at, here, place}
+use raw.{held_at, here, place, top}
 use later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
 use image_write.{Keep, write}
 use first_load.{load_begins, load_ends}
@@ -32,14 +33,15 @@ use throw.syntax_error
 use trace_lines.{line_of, put_source, source_new, source_room}
 use bytecode.Op
 use calls.op_call_slow
-use gc.{barrier_apart as barrier_cell, claim}
+use gc.barrier_apart as barrier_cell
 use quick.EVAL
 use native.arg
 use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
     ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
-    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, HOLE, LAZY, METHOD, STRICT, Told, UNTOLD
+    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, HOLE, LAZY, METHOD, STRICT, Told,
+    UNTOLD
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -51,8 +53,6 @@ pub const HOSTS: [FuncKind; 12] = [
 ]
 
 const STACK_MOST: usize = 4 << 20
-const WORK_PER_LETTER: i64 = 16
-const CLAIMED_FROM: u64 = 0x1000
 const STACK_KEPT: usize = 64 << 10
 const TOO_DEEP: [u8] = b"Maximum nesting depth exceeded"
 
@@ -165,6 +165,7 @@ pub fn bytes_of(mut vm: Vm, s: Gc<Text>) -> Vec<u8>
 
 @cold
 fn refused(mut vm: Vm, source: Gc<Source>, e: Refused, told: bool = true) -> Thrown {
+    if Ground.is_spent(vm.scratch.ground) { return ran_out(mut vm) }
     if e.message == TOO_DEEP { return too_deep(mut vm) }
     let message = text_of_bytes(mut vm, e.message) catch { _ => return Thrown {} }
     if !told { return syntax_error(mut vm, "%", message.value()) }
@@ -180,34 +181,9 @@ fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from so
     compile_text(source.told(), options)?
 }
 
-fn work_claim(mut vm: Vm, source: Gc<Source>, from: u64, to: u64, own: u64 = u64.MAX)
-    fails Thrown
-{
-    if min(own, to -| from) < CLAIMED_FROM { return }
-    let most = (to -| from) as i64 *% WORK_PER_LETTER
-    if vm.heap.total() +| vm.heap.young +| most <= vm.heap.limit { return }
-    if own < (to -| from) / 4 { return room_claim(mut vm, own as i64)? }
-    let text = source.told()
-    var letters = 0usize
-    let end = min(to as usize, text.len)
-    for part in text[min(from as usize, end)..end].chunks(128) {
-        var here = 0u8
-        for c in part { here = here +% (c > 32) as u8 }
-        letters += here as usize
-    }
-    room_claim(mut vm, letters as i64)?
-}
-
-fn room_claim(mut vm: Vm, letters: i64)
-    fails Thrown
-{
-    if !claim(mut vm, letters * WORK_PER_LETTER) { fail ran_out(mut vm) }
-}
-
 pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
     fails Thrown
 {
-    work_claim(mut vm, source, 0, source.bytes)?
     if source.bytes > SMALL { later_leaves(mut vm, source.bytes) }
     vm.scratch.soiled |= source.bytes > MIDDLE as u64
     load_begins(mut vm.heap, source.bytes as i64)
@@ -233,12 +209,13 @@ fn compile_within(
     let made = made_of(mut vm, source, Options {
         ..options,
         stack,
-        room: mark.room()
+        ground: vm.scratch.ground
     }) catch {
         e => fail refused(mut vm, source, e)
     }
     if made.rest is Some(_) &&
         mark.room() == PLACE &&
+        mark.is_whole() &&
         source.bytes <= KEPT_MOST &&
         later_fits(vm, source.bytes, made.weight())
     {
@@ -252,8 +229,7 @@ fn compile_within(
 fn room_used(mark: Mark) -> usize
     needs Alloc
 {
-    let end: Vec<u64> = Vec.with_capacity(1)
-    place(end) as usize -| mark.start()
+    top() -| mark.start()
 }
 
 @noinline
@@ -289,7 +265,8 @@ fn kept_load(mut vm: Vm, move made: Compiled, source: Gc<Source>, mark: Mark) ->
 fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
     fails Thrown
 {
-    let mark = vm.scratch.aside_mark()
+    let (aside, used) = (vm.scratch.aside_mark(), vm.later.used)
+    let mark = laid(mut vm, aside, 0, used)
     compile_more(mut mark.whole(), mark, mut vm, c, f)?
 }
 
@@ -310,7 +287,9 @@ fn compile_more(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, f: u32)
     } else {
         None
     }
-    let fits = vm.later.end(room_used(mark))
+    let fits = vm.later.end(room_used(mark)) && mark.is_whole()
+    mark.narrow()
+    vm.scratch.ground = 0
     if refusal is Some(e) {
         later_drop(mut vm)
         fail e
@@ -377,8 +356,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     let source: Gc<Source> = Gc.at(c.source.bits)
     let own = own_length(wait.inside(), c.to - c.from)
     if wait.f != 0 && vm.later.has(source.link()) && !turns_known(c, wait) {
-        work_claim(mut vm, source, c.from as u64, c.to as u64)?
-        if vm.later.has(source.link()) { return compile_later(mut vm, c, wait.f)? }
+        return compile_later(mut vm, c, wait.f)?
     }
     let mark = scratch_for_source(mut vm, own as usize + wait.inside().len)?
     defer vm.scratch.close(own > MIDDLE)
@@ -418,7 +396,6 @@ fn compile_alone(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, own: u32)
         let (kind, upvalue) = (x.kind, x.upvalue)
         free.push(Free { name: told_put(mut told, mut vm, x.name)?, value, kind, flags, upvalue })
     }
-    work_claim(mut vm, source, c.from as u64, c.to as u64, own as u64)?
     let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
     let flags = c.flags
     let inside = Inside {
@@ -445,7 +422,7 @@ fn compile_alone(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, own: u32)
         upvalues: c.n_upvals as usize
         known: wait.inside()
     }
-    let made = compile_waiting(source.told(), inside, told, room(vm)) catch {
+    let made = compile_waiting(source.told(), inside, told, room(vm), vm.scratch.ground) catch {
         e => fail refused(mut vm, source, e, false)
     }
     room_back(mark, made.from, made.done)
@@ -478,7 +455,10 @@ const EVERY: [u64; 2] = [u64.MAX; 2]
 const EVAL_UNITS: u64 = letters(b"eval")
 
 const PSEUDO_UNITS: [u64; 4] = [
-    letters(b"this"), letters(b"super"), letters(b"arguments"), letters(b"new")
+    letters(b"this"),
+    letters(b"super"),
+    letters(b"arguments"),
+    letters(b"new")
 ]
 
 fn letters(word: [u8]) -> u64 {
@@ -566,7 +546,6 @@ fn eval_within(
     let source = source_of(mut vm, b"eval", text)?
     source.now().module = from.module
     source.now().referrer = path_of(from)
-    work_claim(mut vm, source, 0, source.bytes)?
     var told = Told {}
     let scope = scope_of(mut vm, s, source.told(), mut told)?
     let made = eval_made(mut vm, source, scope, told) catch {
@@ -585,9 +564,9 @@ fn eval_made(mut vm: Vm, source: Gc<Source>, scope: EvalScope, told: Told) -> Co
     needs Alloc
     fails Refused
 {
-    let stack = room(vm)
+    let (stack, ground) = (room(vm), vm.scratch.ground)
     provide World = Realm { vm: mut vm }
-    compile_eval(source.told(), scope, told, stack)?
+    compile_eval(source.told(), scope, told, stack, ground)?
 }
 
 @noinline
@@ -844,7 +823,7 @@ fn image_within(
     provide Alloc = Fixed { buffer: mut space }
     let source = source_new(mut vm, name, text, [])?
     let stack = room(vm)
-    let options = Options { ..given, stack }
+    let options = Options { ..given, stack, ground: vm.scratch.ground }
     let made = {
         provide World = Realm { vm: mut vm }
         try compile_text(source.told(), options, true)

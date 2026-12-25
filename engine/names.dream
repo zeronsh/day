@@ -1,5 +1,6 @@
 use ast.{all_before, roomy}
-use raw.place
+use bounds.Ground
+use raw.{extent, place}
 
 @derive(Eq, Ord, Debug)
 pub struct Name { pub at: u32 = 0 }
@@ -234,6 +235,7 @@ pub struct Names {
     entries: Vec<Entry>
     slots: Vec<u64>
     shift: u32
+    pub ground: usize = 0
     invariant slots.len >= FEWEST_SLOTS && shift < 32
     invariant forall e in entries: lies_in(e.text, source.len, kept.len)
 }
@@ -296,6 +298,11 @@ impl Names {
     pub fn keep(mut self, bytes: [u8]) -> Text
         needs Alloc
     {
+        if self.kept.len + bytes.len > self.kept.capacity() &&
+            !Ground.holds(self.ground, extent(self.kept), bytes.len)
+        {
+            return Text {}
+        }
         let from = (self.source.len + self.kept.len) as u32
         self.kept.extend(bytes)
         Text { from, len: bytes.len as u32 }
@@ -416,14 +423,18 @@ impl Names {
     fn add(mut self, text: Text, hash: u32) -> Name
         needs Alloc
     {
+        if (self.entries.len + 1 + LEXED_WORDS) * 2 > self.slots.len && !self.grow() {
+            return Name {}
+        }
         if !self.fits(text) || self.entries.len > MOST_NAMES { return Name {} }
+        if self.entries.len == self.entries.capacity() &&
+            !Ground.holds(self.ground, extent(self.entries))
+        {
+            return Name {}
+        }
         let name = Name { at: self.entries.len as u32 + FIRST_OWN }
         self.entries.push(Entry { text, hash })
-        if (self.entries.len + LEXED_WORDS) * 2 > self.slots.len {
-            self.grow()
-        } else {
-            self.place(name, hash)
-        }
+        self.place(name, hash)
         name
     }
     @noinline
@@ -439,10 +450,11 @@ impl Names {
         self.slots[at] = hash as u64 << 32 | name.at as u64
     }
     @noinline
-    fn grow(mut self)
+    fn grow(mut self) -> bool
         needs Alloc
     {
         let wanted = self.slots.len * 4
+        if !Ground.holds(self.ground, extent(self.slots), wanted * 4) { return false }
         self.slots.fill(0)
         self.slots.resize(wanted, 0)
         self.shift = self.shift -| 2
@@ -450,6 +462,7 @@ impl Names {
         for i in 0..self.entries.len {
             self.place(Name { at: i as u32 + FIRST_OWN }, self.entries[i].hash)
         }
+        true
     }
 }
 

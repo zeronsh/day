@@ -1,3 +1,5 @@
+use bounds.Ground
+use raw.extent
 use bytecode.{Ins, OPS, Op, Operand, SHAPES}
 use pool.Index
 use unit.{Constant, FIRST_INT}
@@ -110,7 +112,7 @@ pub fn shift_in(factor: Constant) -> u64
 }
 
 pub struct Arrivals {
-    from: Index = Index {}
+    pub from: Index = Index {}
     states: Vec<Held> = []
 }
 
@@ -201,6 +203,11 @@ fn hold_results(mut code: [Ins], k: [Constant], mut arrivals: Arrivals, rewrite:
         let offset = jump_offset(op, i)
         if offset < 0 || offset != 0 && op == Jmp {
             arrivals.from.put((next as i64 + offset as i64) as u64, arrivals.states.len as u32)
+            if arrivals.states.len == arrivals.states.capacity() &&
+                !Ground.holds(arrivals.from.ground, extent(arrivals.states))
+            {
+                return
+            }
             arrivals.states.push(held)
         }
         at = next

@@ -1,4 +1,5 @@
-use raw.{place, taken_out}
+use bounds.Ground
+use raw.{extent, place, size_of_items, taken_out}
 use names.{Name, Names, Text}
 
 @derive(Eq, Debug)
@@ -315,20 +316,23 @@ pub fn roomy<T>(wanted: usize) -> Vec<T>
 }
 
 @inline
-pub fn put<T>(mut v: Vec<T>, wanted: usize, move x: T)
+pub fn put<T>(mut v: Vec<T>, wanted: usize, move x: T, ground: usize)
     needs Alloc
 {
-    if v.len == v.capacity() { widen(mut v, wanted) }
+    if v.len == v.capacity() && !widen(mut v, wanted, ground) { return }
     v.push(move x)
 }
 
 @cold
 @noinline
-pub fn widen<T>(mut v: Vec<T>, wanted: usize)
+fn widen<T>(mut v: Vec<T>, wanted: usize, ground: usize) -> bool
     needs Alloc
     ensures v.len == old(v.len)
 {
-    v.reserve(max(min(wanted, 1 << 22) -| v.len, 1))
+    let more = max(min(wanted, 1 << 22) -| v.len, 1)
+    let fits = Ground.holds(ground, extent(v), more * size_of_items(v))
+    if fits { v.reserve(more) }
+    fits
 }
 
 @noinline
@@ -382,6 +386,16 @@ impl Tree {
             root: FuncId {},
             span
         }
+    }
+
+    pub fn weight(self) -> usize {
+        self.nodes.len * 2 +
+            self.slots as usize * 28 +
+            self.decls.len * 125 +
+            self.scopes.len * 81 +
+            self.funcs.len * 354 +
+            self.classes.len * 48 +
+            self.names.count() * 4
     }
     pub fn lies_before(self, at: usize) -> bool {
         self.names.lies_before(at) && all_before(at, [

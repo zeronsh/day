@@ -1,4 +1,5 @@
-use ast.roomy
+use ast.{put, roomy}
+use bounds.Ground
 use ast.{ClassId, FuncId, FuncKind, Id}
 use bytecode.{
     FRAME_SLOTS, Ins, MAX_REGS, MAX_SHORT_JUMP, MAX_UPVALS, MAY_BE_EMPTY, Op, SHAPES, TDZ_NAMED,
@@ -13,7 +14,7 @@ use compile_lazy
 use resolve.World
 use compile_pattern
 use compile_stmt
-use raw.{here, place, taken_out}
+use raw.{Extent, extent, here, place, size_of_items, taken_out}
 use compile_module.Scan
 use names.{FIRST_OWN, LEXED_WORDS, Name, Text}
 use peephole.{Arrivals, HOLDS_FLOATS, TRAITS, fuse_pairs, peephole}
@@ -47,6 +48,8 @@ pub const REFERENCE_ERROR: u32 = 1
 const TOO_DEEP: str = "Maximum nesting depth exceeded"
 const TOO_MANY_VARIABLES: str = "Function has too many variables"
 const MOST_INTERNED: usize = 64
+const LONGEST_LINE: usize = 10
+const USUAL_SPAN: usize = 512
 const COPIES_FROM: usize = 0x40_0000
 
 pub struct Patch {
@@ -170,16 +173,25 @@ const NO_UNIT: [Unit; 1] = [Unit {}]
 
 impl Gen {
     @noinline
-    fn roomy(span: usize) -> Gen
+    fn widen(mut self, span: usize)
         needs Alloc
     {
-        Gen {
-            code: roomy(span / 4)
-            k: roomy(span / 16)
-            lines: roomy(span / 4)
-            labels: roomy(span / 16)
-            patches: roomy(span / 32)
-        }
+        self.code = roomy(span / 4)
+        self.k = roomy(span / 16)
+        self.lines = roomy(span / 4)
+        self.labels = roomy(span / 16)
+        self.patches = roomy(span / 32)
+    }
+    @noinline
+    fn blank(ground: usize) -> Gen {
+        var g: Gen = taken_out(place(NO_GEN))
+        g.k_index.ground = ground
+        g.upval_index.ground = ground
+        g.module_index.ground = ground
+        g.member_index.ground = ground
+        g.cached.ground = ground
+        g.pool.ground = ground
+        g
     }
 }
 
@@ -245,13 +257,16 @@ pub fn is_index(text: [u8]) -> bool {
 impl Compiler {
     @noinline
     pub fn new(move r: Resolver) -> Compiler {
-        Compiler {
+        let ground = r.ground
+        var c = Compiler {
             r: move r
             unit: taken_out(place(NO_UNIT))
-            g: taken_out(place(NO_GEN))
+            g: Gen.blank(ground)
             scan: taken_out(place(NO_SCAN))
             arrivals: taken_out(place(NO_ARRIVALS))
         }
+        c.arrivals.from.ground = ground
+        c
     }
 
     @noinline
@@ -259,6 +274,8 @@ impl Compiler {
         needs Alloc
     {
         let (nodes, fns) = (self.r.tree.nodes.len, self.r.fns.len)
+        let copies = if self.r.tree.span >= COPIES_FROM { self.r.tree.span * 7 } else { 0 }
+        if !self.goes_on(Extent {}, nodes * 12 + fns * 210 + copies) { return }
         self.unit.functions = roomy(fns)
         self.first = place(self.unit.functions) as usize
         self.unit.inner = roomy(fns)
@@ -271,10 +288,10 @@ impl Compiler {
         self.unit.code = roomy(nodes / 4 * 3)
         self.unit.texts = roomy(nodes / 8)
         self.last = place(self.unit.texts) as usize
-        if self.r.tree.span >= COPIES_FROM {
-            self.gens.push(Gen.roomy(self.r.tree.span))
-            self.gens.push(Gen.roomy(self.r.tree.span))
-            swap(mut self.g, mut self.gens[0])
+        self.g.widen(max(copies / 7, USUAL_SPAN))
+        if copies != 0 {
+            for _ in 0..2 { self.gens.push(Gen.blank(self.r.ground)) }
+            self.gens[1].widen(self.r.tree.span)
         }
         if self.r.too_deep {
             self.g.pos = self.r.func_of(root).pos
@@ -303,6 +320,16 @@ impl Compiler {
         if self.refused is None { self.refused = Some(Refusal { pos: self.g.pos, message }) }
     }
 
+    @cold
+    @noinline
+    pub fn goes_on(mut self, list: Extent, more: usize = 0) -> bool
+        needs Alloc
+    {
+        if self.r.has_room(list, more) { return true }
+        self.refuse(TOO_DEEP)
+        false
+    }
+
     @inline
     pub fn within_stack(mut self) -> bool {
         if here() > self.r.floor { return true }
@@ -310,10 +337,33 @@ impl Compiler {
         false
     }
 
+    pub fn add_list(mut self, kind: Kind, items: [u32]) -> Constant
+        needs Alloc
+        requires kind as u64 >= 4
+    {
+        if self.unit.lists.len + items.len >= self.unit.lists.capacity() &&
+            !self.goes_on(extent(self.unit.lists), items.len * 4 + 4)
+        {
+            return HOLE
+        }
+        self.unit.put_list(kind, items)
+    }
+
+    @cold
+    @noinline
+    fn emit_beyond(mut self, op: Op, i: Ins) -> u32
+        needs Alloc
+    {
+        if !self.goes_on(extent(self.g.code)) { return self.g.code.len as u32 -% 1 }
+        self.g.code.reserve(3)
+        self.emit_ins(op, i)
+    }
+
     pub fn emit_ins(mut self, op: Op, i: Ins) -> u32
         needs Alloc
     {
         let at = self.g.code.len as u32
+        if self.g.code.len + 2 >= self.g.code.capacity() { return self.emit_beyond(op, i) }
         if self.g.pos != self.g.line_pos { self.note_line(at) }
         self.g.last_op = at
         self.g.traits |= TRAITS[op as usize]
@@ -341,6 +391,10 @@ impl Compiler {
     fn note_line(mut self, at: u32)
         needs Alloc
     {
+        if self.g.lines.len + LONGEST_LINE > self.g.lines.capacity() {
+            if !self.goes_on(extent(self.g.lines)) { return }
+            self.g.lines.reserve(LONGEST_LINE)
+        }
         put_varint(mut self.g.lines, at - self.g.line_pc)
         let d = self.g.pos as i32 -% self.g.line_pos as i32
         put_varint(mut self.g.lines, (d as u32) << 1 ^ (d >> 31) as u32)
@@ -373,8 +427,8 @@ impl Compiler {
     pub fn push_k(mut self, c: Constant) -> u32
         needs Alloc
     {
-        self.g.k.push(c)
-        self.g.k.len as u32 - 1
+        if self.g.k.len < self.g.k.capacity() || self.goes_on(extent(self.g.k)) { self.g.k.push(c) }
+        self.g.k.len as u32 -% 1
     }
     pub fn konst(mut self, c: Constant) -> u32
         needs Alloc
@@ -389,12 +443,16 @@ impl Compiler {
     pub fn is_index_name(self, name: Name) -> bool { is_index(self.r.tree.name_bytes(name)) }
 
     @noinline
-    fn fresh_text(mut self, text: Text, kind: Kind) -> Constant
+    pub fn fresh_text(mut self, text: Text, kind: Kind) -> Constant
         needs Alloc
         requires kind as u64 >= 4
     {
-        self.unit.texts.push(text)
-        Constant.of(kind, FRESH + self.unit.texts.len as u32 - 1)
+        if self.unit.texts.len < self.unit.texts.capacity() ||
+            self.goes_on(extent(self.unit.texts))
+        {
+            self.unit.texts.push(text)
+        }
+        Constant.of(kind, FRESH + self.unit.texts.len as u32 -% 1)
     }
     pub fn text_value(mut self, text: Text) -> Constant
         needs Alloc
@@ -468,6 +526,9 @@ impl Compiler {
     pub fn joined(mut self, parts: [[u8]]) -> Name
         needs Alloc
     {
+        var more = 0usize
+        for p in parts { more += p.len * 4 }
+        if !self.goes_on(Extent {}, more) { return Name {} }
         var bytes: Vec<u8> = []
         for p in parts { bytes.extend(p) }
         self.r.tree.names.intern(bytes)
@@ -477,13 +538,15 @@ impl Compiler {
     pub fn new_label(mut self) -> u32
         needs Alloc
     {
-        self.g.labels.push(NONE)
-        self.g.labels.len as u32 - 1
+        if self.g.labels.len < self.g.labels.capacity() || self.goes_on(extent(self.g.labels)) {
+            self.g.labels.push(NONE)
+        }
+        self.g.labels.len as u32 -% 1
     }
     @noinline
     pub fn bind(mut self, l: u32) {
         let at = self.g.code.len as u32
-        self.g.labels[l as usize] = at
+        if l as usize < self.g.labels.len { self.g.labels[l as usize] = at }
         self.g.last_bound = at
     }
     pub fn unreachable_here(self) -> bool {
@@ -498,7 +561,9 @@ impl Compiler {
     pub fn patch(mut self, label: u32, at: u32, wide: bool)
         needs Alloc
     {
-        self.g.patches.push(Patch { label, at, wide })
+        if self.g.patches.len < self.g.patches.capacity() || self.goes_on(extent(self.g.patches)) {
+            self.g.patches.push(Patch { label, at, wide })
+        }
     }
     pub fn jump(mut self, l: u32)
         needs Alloc
@@ -601,9 +666,29 @@ impl Compiler {
         self.g.ctl[i].open = false
         let end = self.g.code.len as u32
         if end > c.from {
-            self.g.handlers.push(Handler { start: c.from, end, target: c.handler, live: c.live })
+            self.add_handler(c.from, end, c.handler, c.live)
         }
     }
+    @noinline
+    pub fn add_handler(mut self, start: u32, end: u32, target: u32, live: u32)
+        needs Alloc
+    {
+        if self.g.handlers.len < self.g.handlers.capacity() ||
+            self.goes_on(extent(self.g.handlers))
+        {
+            self.g.handlers.push(Handler { start, end, target, live })
+        }
+    }
+
+    @noinline
+    pub fn add_stub(mut self, stub: Stub)
+        needs Alloc
+    {
+        if self.g.stubs.len < self.g.stubs.capacity() || self.goes_on(extent(self.g.stubs)) {
+            self.g.stubs.push(stub)
+        }
+    }
+
     pub fn outer_handlers(mut self) -> Run
         needs Alloc
     {
@@ -622,6 +707,7 @@ impl Compiler {
     pub fn push_ctl(mut self, c: Ctl)
         needs Alloc
     {
+        if self.g.ctl.len == self.g.ctl.capacity() && !self.goes_on(extent(self.g.ctl)) { return }
         let i = self.g.ctl.len
         self.g.ctl.push(c)
         self.g.ctl[i].live = self.g.next
@@ -633,10 +719,11 @@ impl Compiler {
     pub fn pop_ctl(mut self)
         needs Alloc
     {
+        if self.g.ctl.len == 0 { return }
         let i = self.g.ctl.len - 1
         if self.g.ctl[i].kind.guards() {
             self.range_close(i)
-            self.g.protected -= 1
+            self.g.protected -%= 1
         }
         self.g.ctl.pop()
     }
@@ -741,7 +828,7 @@ impl Compiler {
     {
         let label = self.new_label()
         let outer = self.outer_handlers()
-        self.g.stubs.push(Stub {
+        self.add_stub(Stub {
             kind: if waits { CloseAsyncIterator } else { CloseIterator }
             label
             reg
@@ -778,7 +865,7 @@ impl Compiler {
                     self.close_async_iterator(s.reg, true)
                     let end = self.g.code.len as u32
                     let live = self.g.next
-                    self.g.handlers.push(Handler { start: from, end, target: swallow, live })
+                    self.add_handler(from, end, swallow, live)
                     self.jump(rethrow)
                     self.bind(swallow)
                     self.emit(Catch, s.value + 1)
@@ -796,7 +883,7 @@ impl Compiler {
             for h in 0..s.outer.len as usize / 2 {
                 let pair = self.g.pool.of(s.outer)
                 let (target, live) = (pair[h * 2], pair[h * 2 + 1])
-                self.g.handlers.push(Handler { start, end, target, live })
+                self.add_handler(start, end, target, live)
             }
         }
     }
@@ -890,14 +977,20 @@ impl Compiler {
         self.g.long_jumps = retry
     }
 
-    fn enter_function(mut self)
+    fn enter_function(mut self) -> bool
         needs Alloc
     {
         if self.depth > 0 {
-            while self.gens.len <= self.depth { self.gens.push(taken_out(place(NO_GEN))) }
+            while self.gens.len <= self.depth {
+                if self.gens.len == self.gens.capacity() && !self.goes_on(extent(self.gens)) {
+                    return false
+                }
+                self.gens.push(Gen.blank(self.r.ground))
+            }
             swap(mut self.g, mut self.gens[self.depth])
         }
         self.depth += 1
+        true
     }
     fn leave_function(mut self) {
         self.depth -= 1
@@ -926,7 +1019,10 @@ impl Compiler {
             start: pos
             end
         })
-        self.enter_function()
+        if self.refused is Some(_) || !self.enter_function() {
+            self.refuse(TOO_DEEP)
+            return out
+        }
         for long in [false, true] {
             self.reset(long)
             if self.depth == 1 && !long { self.take_given() }
@@ -951,6 +1047,7 @@ impl Compiler {
             break
         }
         self.leave_function()
+        if Ground.is_spent(self.r.ground) { self.refuse(TOO_DEEP) }
         out
     }
 
@@ -1017,12 +1114,12 @@ impl Compiler {
             registers: self.g.high
             start: made.start
             end: made.end
-            code: append(mut self.unit.code, self.g.code)
-            constants: append(mut self.unit.constants, self.g.k)
-            inner: append(mut self.unit.inner, self.g.inner)
-            upvalues: append(mut self.unit.upvalues, self.g.upvals)
-            handlers: append(mut self.unit.handlers, self.g.handlers)
-            lines: append(mut self.unit.lines, self.g.lines)
+            code: append(mut self.unit.code, self.g.code, self.r.ground)
+            constants: append(mut self.unit.constants, self.g.k, self.r.ground)
+            inner: append(mut self.unit.inner, self.g.inner, self.r.ground)
+            upvalues: append(mut self.unit.upvalues, self.g.upvals, self.r.ground)
+            handlers: append(mut self.unit.handlers, self.g.handlers, self.r.ground)
+            lines: append(mut self.unit.lines, self.g.lines, self.r.ground)
         }
     }
 
@@ -1036,7 +1133,10 @@ impl Compiler {
                 None
             }
             let made = if made is Some(waiting) { waiting } else { self.function(f, name) }
-            self.g.built.push(made)
+            if self.g.built.len < self.g.built.capacity() || self.goes_on(extent(self.g.built)) {
+                self.g.built.push(made)
+            }
+            if self.g.replayed == self.g.built.len { return made }
         }
         self.g.replayed += 1
         self.g.built[self.g.replayed - 1]
@@ -1045,8 +1145,10 @@ impl Compiler {
         needs Alloc
     {
         let made = self.inner_code(f, name)
-        self.g.inner.push(made)
-        self.g.inner.len as u32 - 1
+        if self.g.inner.len < self.g.inner.capacity() || self.goes_on(extent(self.g.inner)) {
+            self.g.inner.push(made)
+        }
+        self.g.inner.len as u32 -% 1
     }
 
     @noinline
@@ -1334,15 +1436,25 @@ impl Compiler {
 fn add_upvalue(mut g: Gen, b: BindingId, made: Upvalue) -> u32
     needs Alloc
 {
+    if g.upvals.len == g.upvals.capacity() &&
+        !Ground.holds(g.upval_index.ground, extent(g.upvals))
+    {
+        return 0
+    }
     let i = g.upvals.len as u32
     g.upvals.push(made)
     g.upval_index.put(b.at as u64, i)
     i
 }
 
-fn append<T: Copy>(mut all: Vec<T>, part: [T]) -> Span
+fn append<T: Copy>(mut all: Vec<T>, part: [T], ground: usize) -> Span
     needs Alloc
 {
+    if all.len + part.len > all.capacity() &&
+        !Ground.holds(ground, extent(all), part.len * size_of_items(all))
+    {
+        return Span {}
+    }
     let from = all.len as u32
     all.extend(part)
     Span { from, to: all.len as u32 }

@@ -1,12 +1,12 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")/.."
-leaks=1; sdk=; narrow=; [ "$(uname)" != Darwin ] || { leaks=0; sdk="-isysroot $(xcrun --show-sdk-path)"; }
+leaks=1; sdk=; narrow=; more=; [ "$(uname)" != Darwin ] || { leaks=0; sdk="-isysroot $(xcrun --show-sdk-path)"; }
 export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=$leaks
 cc=clang; for c in /opt/homebrew/opt/llvm@22/bin/clang /usr/local/opt/llvm@22/bin/clang; do [ ! -x $c ] || cc=$c; done
 work=build/embed; jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}; shards=8
 case ${DAY_ENGINE:-odin} in
-  dream) usual="lib shared stress"; hosts=day; narrow=-DNARROW ;;
+  dream) usual="lib shared stress"; hosts=day; narrow=-DNARROW; more=hostile ;;
   *)     usual="lib shared asan tsan stress asan-stress"; hosts="day day-asan day-boundary" ;;
 esac
 variants=${1:-$usual}
@@ -33,7 +33,7 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest; do
+  for t in api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest $more; do
     $cc $sdk $flags $narrow -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
@@ -50,7 +50,7 @@ for v in $variants; do programs "$v" & done; wait
 for h in $hosts; do echo "smoke $h"; done
 i=0; while [ "$hosts" != day ] && [ $i -lt $shards ]; do echo "image $((i * 150)) 150"; i=$((i + 1)); done
 for v in $variants; do
-  for t in api misuse threads together host interrupt saved edges rest; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
+  for t in api misuse threads together host interrupt saved edges rest $more; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5 6; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; echo "$v-damaged ${i}0000000 10000"; done

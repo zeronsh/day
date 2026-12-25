@@ -1,6 +1,7 @@
+use raw.{Extent, extent}
 use unit.FRESH
 use compiler.Stub
-use ast.{HeadKind, Id, List, ScopeId, TryParts, VarKind}
+use ast.{put, HeadKind, Id, List, ScopeId, TryParts, VarKind}
 use ast.Each as EachParts
 use ast.Loop as ForParts
 use bytecode.Ins
@@ -102,6 +103,7 @@ impl Compiler {
             let s = self.r.tree.item(body, i)
             if e.is_some() { self.create_functions(e, i as u32, mut cursor) }
             if i < settled { self.g.completion = NO_REG }
+            if self.refused is Some(_) { break }
             self.gen_stmt(s)
             self.g.completion = completion
             if self.ends_abruptly(s) { break }
@@ -745,8 +747,10 @@ impl Compiler {
         self.g.local_top = self.g.next
         let entry = self.new_label()
         self.load_prim(value, UNDEFINED)
-        self.g.exits.push(Run {})
-        FinallyState { value, state, entry, exits: self.g.exits.len as u32 - 1, top }
+        if self.g.exits.len < self.g.exits.capacity() || self.goes_on(extent(self.g.exits)) {
+            self.g.exits.push(Run {})
+        }
+        FinallyState { value, state, entry, exits: self.g.exits.len as u32 -% 1, top }
     }
 
     pub fn complete_with(mut self, state: u32, how: u32)
@@ -826,7 +830,7 @@ impl Compiler {
             let start = self.g.code.len as u32
             self.emit(Await, t, t)
             let end = self.g.code.len as u32
-            self.g.handlers.push(Handler { start, end, target: failed, live: self.g.next })
+            self.add_handler(start, end, failed, self.g.next)
             self.jump(entry)
         }
         self.bind(failed)
@@ -849,7 +853,7 @@ impl Compiler {
         let handler = self.new_label()
         let pos = self.r.tree.pos(t.finalizer)
         let outer = self.outer_handlers()
-        self.g.stubs.push(Stub {
+        self.add_stub(Stub {
             kind: EnterFinally
             label: handler
             next: f.entry
@@ -979,7 +983,7 @@ impl Compiler {
     {
         var list: Vec<u32> = [lo as u32]
         list.extend(targets)
-        let table = self.unit.put_list(JumpTable, list)
+        let table = self.add_list(JumpTable, list)
         let k = self.push_k(table)
         let at = self.emit_bc(Switch, v, k, by_text as u32)
         self.g.tables.push(TablePatch { list: table, at })
@@ -1140,6 +1144,7 @@ impl Compiler {
         let env = self.r.env_at(self.r.fns[self.g.fn_id.at as usize].body_env)
         let (from, to) = (env.first, env.first + env.count)
         self.gen_eval_vars(from, to)
+        if !self.goes_on(Extent {}, (to -| from) as usize * 16) { return }
         var all = Globals { deletable: self.g.kind == Eval }
         var total = 0usize
         for i in from..to {
@@ -1157,7 +1162,7 @@ impl Compiler {
         }
         if total == 0 { return }
         self.unit.globals.push(move all)
-        let k = self.push_k(Constant.of(Globals, self.unit.globals.len as u32 - 1))
+        let k = self.push_k(Constant.of(Globals, self.unit.globals.len as u32 -% 1))
         self.emit_bc(DeclGlobals, 0, k)
         let mark = self.g.next
         let t = self.temp()

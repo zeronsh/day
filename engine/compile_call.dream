@@ -240,7 +240,9 @@ impl Compiler {
                 let scope = self.eval_scope(env)
                 let at =
                     self.emit(CallEval, dst, f, argc, spread as u32 | with_this as u32 * 2 | named)
-                self.g.code[at as usize + 1] = Ins.wide(Nop, 0, scope as i32)
+                if at + 1 < self.g.code.len as u32 {
+                    self.g.code[at as usize + 1] = Ins.wide(Nop, 0, scope as i32)
+                }
                 return
             }
         }
@@ -376,7 +378,7 @@ impl Compiler {
             self.leave_to(RETURNS, out)
             self.bind(over)
         } else {
-            self.g.stubs.push(Stub {
+            self.add_stub(Stub {
                 kind: GeneratorReturn
                 label: returned
                 reg: out

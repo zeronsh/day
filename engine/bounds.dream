@@ -1,9 +1,67 @@
-use raw.here
-use raw.place
+use platform.{pages_claim, pages_unmap}
+use raw.{Extent, held_at, here, top, put_new, room_at}
+
+pub const HEAD: usize = 64
+const STEP: usize = 0x1_0000
+const SPARE: usize = 0x2_0000
+const STACK: usize = 0x80_0000
+const LITTLE: usize = 0x400
+const REACH: usize = 1 << 40
+
+pub struct Ground {
+    end: usize
+    most: usize
+    spent: bool
+}
+
+impl Ground {
+    pub fn lay(at: usize, bytes: usize, most: usize) {
+        put_new(at as u64, Ground { end: at + bytes, most: at +| most, spent: false })
+    }
+    pub fn space(at: usize) -> mut [u8] { room_at<u8>((at + HEAD) as u64, REACH) }
+    @noinline
+    pub fn allows(at: usize, bytes: usize) -> bool {
+        if at == 0 { return false }
+        let ground = held_at<Ground>(at as u64)
+        bytes <= min(ground.end, ground.most) -| at
+    }
+    pub fn is_spent(at: usize) -> bool { at != 0 && held_at<Ground>(at as u64).spent }
+    pub fn end(at: usize) -> usize { held_at<Ground>(at as u64).end }
+    @cold
+    @noinline
+    pub fn holds(at: usize, list: Extent, more: usize = 0) -> bool
+        needs Alloc
+    {
+        if at == 0 { return true }
+        let top = top()
+        var ground = held_at<Ground>(at as u64)
+        let is_last = list.at + list.bytes == top
+        let wanted = more + if is_last { list.bytes } else { list.bytes * 2 }
+        let left = ground.end -| top
+        if !ground.spent && top +| wanted <= ground.most {
+            if left >= wanted + SPARE { return true }
+            let wide = (wanted + SPARE - left + STEP) / STEP * STEP
+            if claims(ground.end, wide) {
+                ground.end += wide
+                return true
+            }
+        }
+        ground.spent = true
+        wanted <= LITTLE && LITTLE * 4 <= left
+    }
+}
+
+@cold
+@noinline
+pub fn claims(at: usize, bytes: usize) -> bool {
+    let fits = pages_claim(at, bytes + STACK)
+    if fits { pages_unmap(at + bytes, STACK) }
+    fits
+}
 
 pub struct Bounds {
     pub floor: usize
-    pub ceiling: usize = usize.MAX
+    pub ground: usize = 0
 }
 
 impl Bounds {
@@ -15,8 +73,6 @@ impl Bounds {
         needs Alloc
     {
         if here() < self.floor { return true }
-        if self.ceiling == usize.MAX { return false }
-        let probe: Vec<u64> = [0]
-        place(probe) as usize > self.ceiling
+        !Ground.holds(self.ground, Extent {}, top() -| self.ground)
     }
 }
