@@ -2,10 +2,12 @@ use bigint.{bigint_from_i64, bigint_from_u64, bigint_to_u64, to_bigint}
 use convert.f64_to_int32
 use layout.Thrown
 use math.{f16_bits, f16_value}
-use raw.{load, store}
+use raw.{load, load_nth, store, store_nth}
 use std.cpu.likely
 use value.{NAN_BITS, TAG_INT, Value}
 use vm.Vm
+
+const INFINITE_TWICE: u64 = 0xffe0_0000_0000_0000
 
 pub const INT8: u8 = 0
 pub const UINT8: u8 = 1
@@ -91,6 +93,24 @@ pub fn load_as<const E: usize>(at: u64, t: u64) -> Value {
 }
 
 @inline
+fn unbroken(bits: u64, t: u64) -> Value {
+    Value { bits: if bits +% bits > INFINITE_TWICE { NAN_BITS -% t } else { bits -% t } }
+}
+
+@inline
+pub fn load_nth_as<const E: usize>(base: u64, n: u64, t: u64) -> Value {
+    match E {
+        I8 => whole(load_nth<i8>(base, n) as i32, t)
+        U8 => whole(load_nth<u8>(base, n) as i32, t)
+        I16 => whole(load_nth<i16>(base, n) as i32, t)
+        U16 => whole(load_nth<u16>(base, n) as i32, t)
+        I32 => whole(load_nth<i32>(base, n), t)
+        F64 => unbroken(load_nth<u64>(base, n), t)
+        _ => load_as<E>(base +% (n << shift_of(E as u8)), t)
+    }
+}
+
+@inline
 pub fn number_in(v: Value, t: u64) -> f64 {
     if v.bits >= t { v.bits as u32 as i32 as f64 } else { f64.from_bits(v.bits +% t) }
 }
@@ -112,6 +132,25 @@ pub fn store_whole<const E: usize>(at: u64, x: u32) {
         U8 | I8 => store(at, x as u8)
         U16 | I16 => store(at, x as u16)
         _ => store(at, x)
+    }
+}
+
+@inline
+pub fn store_nth_whole<const E: usize>(base: u64, n: u64, x: u32) {
+    match E {
+        U8 | I8 => store_nth(base, n, x as u8)
+        U16 | I16 => store_nth(base, n, x as u16)
+        _ => store_nth(base, n, x)
+    }
+}
+
+@inline
+pub fn store_nth_as<const E: usize>(base: u64, n: u64, v: Value, t: u64) {
+    if E != F64 { return store_as<E>(base +% (n << shift_of(E as u8)), v, t) }
+    if v.bits >= t {
+        store_nth(base, n, v.bits as u32 as i32 as f64)
+    } else {
+        store_nth(base, n, v.bits +% t)
     }
 }
 

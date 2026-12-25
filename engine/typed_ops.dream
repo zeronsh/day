@@ -6,15 +6,15 @@ use bytecode.{Ins, Op}
 use convert.f64_to_int32
 use element.{
     F16, F32, F64, FLOAT16, FLOAT32, FLOAT64, I16, I32, I8, INT16, INT32, INT8, U16, U32, U8, U8C,
-    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_as, number_at, low_bits, number_in,
-    shift_of, store_as, store_whole
+    UINT16, UINT32, UINT8, UINT8_CLAMPED, clamped, is_near, load_nth_as, number_at, low_bits,
+    number_in, shift_of, store_as, store_nth_as, store_nth_whole
 }
 use frame.{Pc, Regs}
 use layout.{Cell, Gc, TYPED_ARRAY, TypedArray}
 use property.{get_elem, op_get_elem_slow, op_set_elem, op_set_elem_slow}
 use raw.store
 use std.cpu.unlikely
-use step.{go, jump, op}
+use step.{give, given, go, jump, op}
 use value.Value
 use vm.Vm
 
@@ -44,8 +44,7 @@ pub fn get_typed<const E: usize>() {
     if unlikely(view.reads != E as u8) { jump! { op_get_typed_miss } }
     let n = r.get(pc.third(i)).bits -% t
     if unlikely(n >= view.len as u64) { jump! { op_get_typed_miss } }
-    r.set(i.target(), load_as<E>(view.data +% (n << shift_of(E as u8)), t))
-    go! {}
+    give! { load_nth_as<E>(view.data, n, t) }
 }
 
 @op
@@ -58,19 +57,19 @@ pub fn set_typed<const E: usize>() {
     if unlikely(view.writes != E as u8) { jump! { op_set_typed_miss } }
     let n = r.get(pc.second(i)).bits -% t
     if unlikely(n >= view.len as u64) { jump! { op_set_typed_miss } }
-    let at = view.data +% (n << shift_of(E as u8))
+    let base = view.data
     if E == U8 || E == U16 || E == U32 {
         if v.bits >= t {
-            store_whole<E>(at, v.bits as u32)
+            store_nth_whole<E>(base, n, v.bits as u32)
         } else {
             let f = f64.from_bits(v.bits +% t)
             if unlikely(!is_near(f)) { jump! { op_set_typed_huge } }
-            store_whole<E>(at, low_bits(f))
+            store_nth_whole<E>(base, n, low_bits(f))
         }
     } else {
-        store_as<E>(at, v, t)
+        store_nth_as<E>(base, n, v, t)
     }
-    go! {}
+    given! { o }
 }
 
 @inline
