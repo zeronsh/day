@@ -1,6 +1,6 @@
 use bounds.Bounds
 use gc.{WORK_SHARE, work_room}
-use scratch.scratch_open
+use scratch.{PLACE, scratch_open}
 use chars.{Chars, ascii_prefix}
 use chars.Chars.{Narrow, Wide}
 use elements.{Extent, nothing}
@@ -129,6 +129,7 @@ impl Patterns for Watched {
 }
 
 const WORK_PER_LETTER: i64 = 512
+const STRINGS_ROOM: usize = 0xb_0000
 
 @cold
 fn program_new(mut vm: Vm, code: [u64]) -> Gc<ProgramCell>
@@ -147,11 +148,13 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
 {
     let text = vm.chars(p.source)?
     if wanted is None && p.marks & READ != 0 { return }
-    let mark = scratch_open(mut vm, text.len() *% 8)?
+    let least = if p.flags & UNICODE_SETS != 0 { STRINGS_ROOM } else { 0 }
+    let mark = scratch_open(mut vm, max(text.len() *% 8, least))?
     defer vm.scratch.close(text.len() > 0x400)
     provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
     let room = work_room(mut vm, text.len() as i64 * WORK_PER_LETTER)
-    let ceiling = mark.start() + min(room as usize, mark.room() / 4 * 3)
+    let share = if mark.room() < PLACE { 1 } else { 3 }
+    let ceiling = mark.start() + min(room as usize, mark.room() / 4 * share)
     let bounds = Bounds { floor: vm.native_limit, ceiling }
     let tree = if tree_kept(p) is Some(kept) { kept } else { tree_read(mut vm, p, text, bounds)? }
     if p.marks & READ == 0 { facts_keep(mut vm, p, tree)? }

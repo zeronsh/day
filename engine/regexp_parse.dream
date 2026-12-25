@@ -276,7 +276,8 @@ impl Class {
         kept.take(self.strings, other.strings, both)
         self.strings = move kept
         if both { self.may_contain_strings &= other.may_contain_strings }
-        self.set = joined(self.set.view(), other.set.view(), if both { Join.Both } else { Join.First })
+        self.set =
+            joined(self.set.view(), other.set.view(), if both { Join.Both } else { Join.First })
     }
 }
 
@@ -304,6 +305,7 @@ struct Parser {
     unicode: bool
     sets: bool
     named: bool
+    checks: bool
     ignore_case: bool
     multiline: bool
     dot_all: bool
@@ -334,7 +336,7 @@ pub fn parse_flags(text: [u8]) -> u8? {
 }
 
 @cold
-pub fn parse(src: [u8], flags: u8, bounds: Bounds, kept: [Kept] = []) -> Tree
+pub fn parse(src: [u8], flags: u8, bounds: Bounds, kept: [Kept] = [], checks: bool = false) -> Tree
     needs Alloc
     fails RegexpError
 {
@@ -347,6 +349,7 @@ pub fn parse(src: [u8], flags: u8, bounds: Bounds, kept: [Kept] = []) -> Tree
         unicode
         sets
         named: unicode
+        checks
         ignore_case: flags & IGNORE_CASE != 0
         multiline: flags & MULTILINE != 0
         dot_all: flags & DOT_ALL != 0
@@ -1487,14 +1490,16 @@ impl Parser {
             (text, None)
         }
         if property(name, value) is Some(set) {
+            if self.checks { return (Set.new(), false) }
             self.remember(from, to + 1, RAW, Kind.Units, 0, set.view())
             return (move set, false)
         }
         var singles = Set.new()
+        if self.sets { self.room_checked()? }
         if self.sets &&
             !negated &&
             value.is_none() &&
-            string_property(name, mut singles, mut strings)
+            string_property(name, self.checks, mut singles, mut strings)
         {
             return (move singles, true)
         }

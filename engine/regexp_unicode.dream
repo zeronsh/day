@@ -298,10 +298,11 @@ const STRING_PROPERTIES: [u8] =
 
 @cold
 @noinline
-pub fn string_property(name: [u8], mut singles: Set, mut strings: Strings) -> bool
+pub fn string_property(name: [u8], checks: bool, mut singles: Set, mut strings: Strings) -> bool
     needs Alloc
 {
     let wanted = index_of(STRING_PROPERTIES, name) else { return false }
+    if checks { return true }
     for n in 0..EVERY_STRING {
         if wanted != EVERY_STRING && wanted != n { continue }
         match n {
@@ -519,10 +520,10 @@ test "every property can be read" {
 
 test "emoji strings" {
     var (singles, strings) = (Set.new(), Strings {})
-    expect string_property(b"RGI_Emoji", mut singles, mut strings)
+    expect string_property(b"RGI_Emoji", false, mut singles, mut strings)
     expect strings.contains([0x23, 0xfe0f, 0x20e3]) && strings.contains([0x1_f1e9, 0x1_f1ea])
     expect !strings.contains([0x23]) && has(singles.view(), 0x1_f600)
-    expect !string_property(b"Emoji", mut singles, mut strings)
+    expect !string_property(b"Emoji", false, mut singles, mut strings)
 }
 
 test "case" {
