@@ -4,7 +4,7 @@ use regexp_code.{
     low_half
 }
 use near.ahead
-use raw.{load_lanes, load_nth}
+use raw.{load, load_lanes, load_nth}
 use std.macros.{Code, Tokens}
 
 const LANES: usize = 16
@@ -884,40 +884,72 @@ fn wide_mask<const W: usize>(at: [u8], unit: Simd<u8, 32>, mask: Simd<u8, 32>) -
     lanes.lanes_eq(unit.view_as()).view_as()
 }
 
+@inline
+fn block_at(text: [u8], at: usize) -> Simd<u8, 32>
+    requires at <= text.len
+{
+    match ahead<u8, 32>(text, at) {
+        Some(v) => v
+        None => edge(text, at).join(edge(text, min(at +| LANES, text.len)))
+    }
+}
+
+@inline
+fn spread<const W: usize>(set: Words, n: u64) -> Simd<u8, 32> {
+    let at = set.at +% 8 +% n *% 2
+    if W == 1 { return Simd.splat(load<u8>(at)) }
+    let lanes: Simd<u16, 16> = Simd.splat(load<u16>(at))
+    lanes.view_as()
+}
+
+@inline
+fn same_blocks<const W: usize>(a: Simd<u8, 32>, b: Simd<u8, 32>, set: Words) -> Simd<u8, 32> {
+    let (one, two) = (a | spread<W>(set, 2), b | spread<W>(set, 3))
+    if W == 1 { return one.lanes_eq(spread<1>(set, 0)) & two.lanes_eq(spread<1>(set, 1)) }
+    let (head, tail): (Simd<u16, 16>, Simd<u16, 16>) = (one.view_as(), two.view_as())
+    let first = head.lanes_eq(spread<2>(set, 0).view_as())
+    (first & tail.lanes_eq(spread<2>(set, 1).view_as())).view_as()
+}
+
+@inline
+fn first_same<const W: usize>(text: [u8], from: usize, hits: u64, set: Words) -> usize?
+    requires from <= text.len
+    ensures result is Some(p) implies p <= text.len
+{
+    let n = low_half(set.word(3))
+    var left = if W == 2 { hits & 0x5555_5555_5555_5555 } else { hits }
+    while left != 0 {
+        let q = from + min(left.trailing_zeros() as usize, text.len - from)
+        if text.len - q < n { return None }
+        if n <= 2 * W || same_text(text, q, n, set.on(TEXT_WORDS)) { return Some(q) }
+        left &= left -% 1
+    }
+    None
+}
+
 @noinline
 pub fn find_text<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
     requires from <= text.len
     ensures result is Some(p) implies p <= text.len
 {
+    let (offsets, last) = (set.word(0), low_half(set.word(2)))
+    if text.len - from <= last { return None }
+    let room = text.len - from - last
+    if room > 32 { return find_text_far<W>(text, from, set) }
+    let (a, b) = (min(low_half(offsets), last), min(high_half(offsets), last))
+    let same = same_blocks<W>(block_at(text, from + a), block_at(text, from + b), set)
+    first_same<W>(text, from, same.mask() as u64 & low_ones(room), set)
+}
+
+@noinline
+fn find_text_far<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
+    requires from <= text.len
+    ensures result is Some(p) implies p <= text.len
+{
     let pair = pair_of! { set }
-    let n = low_half(set.word(3))
-    let (head, tail) = (splat<W>(pair.first), splat<W>(pair.second))
-    let (bare, dim) = (splat<W>(pair.first_mask), splat<W>(pair.second_mask))
-    var p = from
     let end = text.len -| pair.last
-    if end < 32 {
-        while p < end
-            invariant from <= p && p <= text.len
-            decreases text.len - p
-        {
-            let (a, b) = (min(p + pair.a, text.len - 1), min(p + pair.b, text.len - 1))
-            let hits = equal_lanes<W>(lanes_at! { text, a } | bare, head) &
-                equal_lanes<W>(lanes_at! { text, b } | dim, tail)
-            var left = hits.mask()
-            if W == 2 { left &= 0x5555 }
-            while left != 0 {
-                let q = p + min(left.trailing_zeros() as usize, text.len - p)
-                if text.len - q < n { return None }
-                if n <= 2 * W || same_text(text, q, n, set.on(TEXT_WORDS)) { return Some(q) }
-                left &= left -% 1
-            }
-            p += min(LANES, text.len - p)
-        }
-        return None
-    }
-    let (first, second): (Simd<u8, 32>, Simd<u8, 32>) = (head.join(head), tail.join(tail))
-    let (blind, dull): (Simd<u8, 32>, Simd<u8, 32>) = (bare.join(bare), dim.join(dim))
-    while p < end
+    var p = from
+    while p < end && end >= 32
         invariant from <= p && p <= text.len
         decreases text.len - p
     {
@@ -925,18 +957,12 @@ pub fn find_text<const W: usize>(text: [u8], from: usize, set: Words) -> usize?
         let on = min(end - at, WORD) - 32
         let (a, b) = (text[at + pair.a..][..32], text[at + pair.b..][..32])
         let (c, d) = (text[at + on + pair.a..][..32], text[at + on + pair.b..][..32])
-        let low = wide_mask<W>(a, first, blind) & wide_mask<W>(b, second, dull)
-        let high = wide_mask<W>(c, first, blind) & wide_mask<W>(d, second, dull)
+        let low = same_blocks<W>(Simd.load(a), Simd.load(b), set)
+        let high = same_blocks<W>(Simd.load(c), Simd.load(d), set)
         if (low | high).any() {
-            var left =
-                (low.mask() as u64 | (high.mask() as u64) << on as u32) >> min(p - at, 63) as u32
-            if W == 2 { left &= 0x5555_5555_5555_5555 }
-            while left != 0 {
-                let q = p + min(left.trailing_zeros() as usize, text.len - p)
-                if text.len - q < n { return None }
-                if n <= 2 * W || same_text(text, q, n, set.on(TEXT_WORDS)) { return Some(q) }
-                left &= left -% 1
-            }
+            let hits = low.mask() as u64 | (high.mask() as u64) << on as u32
+            let found = first_same<W>(text, p, hits >> min(p - at, 63) as u32, set)
+            if found is Some(_) { return found }
         }
         if end - at <= WORD { return None }
         p += WORD
