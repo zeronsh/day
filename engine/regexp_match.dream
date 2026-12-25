@@ -760,7 +760,7 @@ fn op_scan_near<const W: usize, const K: usize>() {
     if h.p >= h.text.len && least > 0 { return MISS }
     if is_far<W, K>(set) { to! { op_scan_vague } }
     let text = h.text
-    if !is_full(s, top) && h.p < text.len && has_room(h, W) && !is_far<W, K>(set) {
+    if !is_full(s, top) && h.p < text.len && has_room(h, W) {
         let unit = unit_at<W>(text, h.p)
         var there = h
         if if K == UNIT { unit != high_half(i) as u32 } else { !in_near<W>(set, unit) } {
@@ -788,8 +788,7 @@ fn op_scan_near<const W: usize, const K: usize>() {
 fn op_scan_vague() {
     let (text, set) = (h.text, pc.high(i))
     if !is_full(s, top) && h.p < text.len && has_room(h, 2) {
-        var p = h.p
-        if !in_set(set, unit_at<2>(text, p)) { p = find_vague<1>(text, p, set) }
+        let p = find_vague<1>(text, h.p, set)
         if text.len - p < low_half(pc.word(0)) { return MISS }
         if field_a(i) as u32 & POINTS == 0 || !splits_pair(text, p) {
             s.first().put(0, p as u64)
@@ -902,13 +901,10 @@ fn op_scan_mark() {
                 let from = q - members.before(end)
                 if text.len - from < least { return MISS }
                 s.first().put(0, from as u64)
-                if field_a(i) as u32 & MARKS_BODY != 0 {
-                    let top = top.push(q as u64, pc.on(1))
-                    let (pc, h) = (past_run(i, pc, s, from), Here { text, p: q })
-                    go! {}
-                }
-                let top = top.push(from as u64, pc.on(1))
-                let (pc, h) = (pc.on(2), Here { text, p: from })
+                let marks = field_a(i) as u32 & MARKS_BODY != 0
+                let h = Here { text, p: if marks { q } else { from } }
+                let top = top.push(h.p as u64, pc.on(1))
+                let pc = if marks { past_run(i, pc, s, from) } else { pc.on(2) }
                 go! {}
             }
         }
@@ -936,13 +932,10 @@ fn op_scan_marks() {
         }
         if text.len - from < least { return MISS }
         s.first().put(0, from as u64)
-        if field_a(i) as u32 & MARKS_BODY != 0 {
-            let top = top.push(q as u64, pc.on(1))
-            let (pc, h) = (past_run(i, pc, s, from), Here { text, p: q })
-            go! {}
-        }
-        let top = top.push(from as u64, pc.on(1))
-        let (pc, h) = (pc.on(2), Here { text, p: from })
+        let marks = field_a(i) as u32 & MARKS_BODY != 0
+        let h = Here { text, p: if marks { q } else { from } }
+        let top = top.push(h.p as u64, pc.on(1))
+        let pc = if marks { past_run(i, pc, s, from) } else { pc.on(2) }
         go! {}
     }
 }
