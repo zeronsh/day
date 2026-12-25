@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 import bisect, collections, os, re, struct, sys
 
-USAGE = """usage: tools/place-handlers.py OBJECT [OUTPUT]
-Orders and pads the instruction handlers of an arm64 Mach-O object made by Dream, and lets each of
-them jump without the copy of the target and the extra addition that the compiler leaves behind. For Linux
-tools/share-tails.py arranges them by the same rules. Apple cores tell loads apart by a
+RULES = """The part of tools/share-tails.py that orders and pads the instruction handlers, and lets each of
+them jump without the copy of the target and the extra addition that the compiler leaves behind.
+Apple cores tell loads apart by a
 hash of their address when they predict which store a load waits for, so two handlers whose loads
 share a hash slow each other down. The handlers in tools/dream-handler-heat.txt come first, as many as fit
 in the first page of the program, and no two handlers of a page clash. The start address moves pages
-at random, so clashes between pages are made as unlikely as the padding allows.
-Prints what it did; without OUTPUT the object stays as it is."""
+at random, so clashes between pages are made as unlikely as the padding allows."""
 
 PAGE, BASE, ALIGN = 16384, 4096, 12
 NEAR, AHEAD = 64, 8
 CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
 PAD_COST, TURN_COST = 1e-4, 1e-4
-UNSIGNED, ADDEND, NOP = 0, 10, 0xD503201F
+NOP = 0xD503201F
 NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 KIND = {"plain": 0xC0, "scaled": 0}
@@ -285,120 +283,8 @@ def arranged(words, names, starts, ends, relocated):
             w = words[at // 4]
             if at // 4 in still or at in relocated or w & 0x9F000000 == 0x10000000 or w & 0x3B000000 == 0x18000000: continue
             target = branch_target(w, at)
-            if target in begins: words[at // 4] = reaching(w, target_of[target] - target_of[start] - at + start)
+            home = target if target in begins else 0 if start and w >> 26 == 37 and 0 <= target < ends[0] else None
+            if home is not None: words[at // 4] = reaching(w, target_of[home] + target - home - target_of[start] - at + start)
     body = bytearray(size + stats["padding"])
     for start, end, place in places: struct.pack_into(f"<{end - start >> 2}I", body, place, *words[start // 4:end // 4])
     return body, target_of, stats
-
-
-def uleb(data, at):
-    value = bits = 0
-    while True:
-        b = data[at]
-        value |= (b & 127) << bits
-        at, bits = at + 1, bits + 7
-        if b < 128: return value, at
-
-
-def put_uleb(value):
-    out = bytearray()
-    while value > 127:
-        out.append(value & 127 | 128)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def space(data):
-    data = bytearray(data)
-    magic, cpu, _, kind, count, _, _, _ = struct.unpack_from("<8I", data)
-    if (magic, cpu, kind) != (0xFEEDFACF, 0x100000C, 1): sys.exit("not an arm64 Mach-O object")
-    at, sections, commands = 32, [], {}
-    for _ in range(count):
-        command, length = struct.unpack_from("<2I", data, at)
-        commands[command] = at
-        if command == 0x19:
-            sections = [at + 72 + 80 * i for i in range(struct.unpack_from("<I", data, at + 64)[0])]
-        at += length
-    names = [bytes(data[s:s + 16]).rstrip(b"\0") for s in sections]
-    text = sections[0]
-    if names[0] != b"__text": sys.exit("the first section is not __text")
-    address, size, offset, _, reloff, nreloc = struct.unpack_from("<2Q4I", data, text + 32)
-    if address or size % 4: sys.exit("unexpected layout of __text")
-    words = list(struct.unpack_from(f"<{size // 4}I", data, offset))
-    symoff, nsyms, stroff, strsize = struct.unpack_from("<4I", data, commands[2] + 8)
-    symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
-    starts = sorted({0} | {s[4] for s in symbols if s[1] & 0xE == 0xE and s[2] == 1})
-    text_of = lambda n: bytes(data[stroff + n:data.index(0, stroff + n)]).decode()
-    names = {s[4]: told(text_of(s[0])) for s in symbols if s[1] & 0xE == 0xE and s[2] == 1 and s[4] < size}
-    ends, shifts, relocated = dict(zip(starts, starts[1:] + [size])), {}, {struct.unpack_from("<i", data, reloff + 8 * i)[0] for i in range(nreloc)}
-    for start in starts:
-        if not dispatches(words[start // 4:ends[start] // 4]): continue
-        shift, ends[start] = shorten(words, start, ends[start])
-        ends[start] *= 4
-        shifts.update(shift)
-    body, target_of, stats = arranged(words, names, starts, ends, {shifts.get(a, a) for a in relocated})
-    total = len(body) - size
-
-    def moved(a):
-        if a >= size: return a + total
-        a = shifts.get(a, a)
-        start = starts[bisect.bisect_right(starts, a) - 1]
-        return target_of[start] + a - start
-
-    for index, s in enumerate(sections):
-        where, length, start, _, relocs, n = struct.unpack_from("<2Q4I", data, s + 32)
-        for r in range(relocs, relocs + 8 * n, 8):
-            a, info = struct.unpack_from("<iI", data, r)
-            kind, extern = info >> 28, info >> 27 & 1
-            if index == 0: struct.pack_into("<i", data, r, moved(a))
-            if extern or kind == ADDEND: continue
-            if index == 0 or kind != UNSIGNED or info >> 25 & 3 != 3: sys.exit(f"unexpected relocation in {names[index].decode()}")
-            value, = struct.unpack_from("<Q", data, start + a)
-            struct.pack_into("<Q", data, start + a, moved(value))
-        if index == 0:
-            rows = sorted((struct.unpack_from("<iI", data, r) for r in range(relocs, relocs + 8 * n, 8)), key=lambda row: row[0])
-            for i, row in enumerate(rows): struct.pack_into("<iI", data, relocs + 8 * i, *row)
-        if index: struct.pack_into("<Q", data, s + 32, where + total)
-        else:
-            struct.pack_into("<Q", data, s + 40, size + total)
-            struct.pack_into("<I", data, s + 52, ALIGN)
-        if index and start: struct.pack_into("<I", data, s + 48, start + total)
-        if n: struct.pack_into("<I", data, s + 56, relocs + total)
-    for i, (name, kind, section, flags, value) in enumerate(symbols):
-        if kind & 0xE == 0xE: struct.pack_into("<Q", data, symoff + 16 * i + 8, moved(value))
-    segment = commands[0x19]
-    for field in (32, 48):
-        struct.pack_into("<Q", data, segment + field, struct.unpack_from("<Q", data, segment + field)[0] + total)
-    grown, hints_end = 0, 0
-    if 0x2E in commands:
-        start, length = struct.unpack_from("<2I", data, commands[0x2E] + 8)
-        out, p, hints_end = bytearray(), start, start + length
-        while p < hints_end and data[p]:
-            kind, p = uleb(data, p)
-            n, p = uleb(data, p)
-            out += put_uleb(kind) + put_uleb(n)
-            for _ in range(n):
-                a, p = uleb(data, p)
-                out += put_uleb(moved(a))
-        out += bytes(max(-len(out) % 8, length - len(out)))
-        grown = len(out) - length
-        data[start:hints_end] = out
-        struct.pack_into("<2I", data, commands[0x2E] + 8, start + total, len(out))
-    if 0x29 in commands:
-        start, length = struct.unpack_from("<2I", data, commands[0x29] + 8)
-        if length: sys.exit("data in code")
-        struct.pack_into("<I", data, commands[0x29] + 8, start + total + (grown if start >= hints_end else 0))
-    for field, start in ((8, symoff), (16, stroff)):
-        struct.pack_into("<I", data, commands[2] + field, start + total + (grown if start >= hints_end else 0))
-    data[offset:offset + size] = body
-    return data, stats
-
-
-if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3): sys.exit(USAGE)
-    with open(sys.argv[1], "rb") as f: result, found = space(f.read())
-    if len(sys.argv) == 3:
-        with open(sys.argv[2], "wb") as f: f.write(result)
-    print(", ".join(f"{k} {v}" for k, v in found.items()))
-    if not found["handlers"]: sys.exit("no handlers found")

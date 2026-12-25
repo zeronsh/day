@@ -213,6 +213,7 @@ def read_item(code, at, end, ties, traps):
     tie = ties.get(field)
     if kind in (JUMP, CALL) and tie is None:
         aim = stop + number(code, field, stop - field)
+        if kind == CALL and at in traps: return stop, Item(b"\xe8" + aim.to_bytes(4, "little"), TRAP, None, traps[at], at)
         return stop, Item(b"\xe8\0\0\0\0" if kind == CALL else b"", kind, aim, (), at)
     if tie is not None:
         return stop, Item(code[at:field] + bytes(4) + code[field + 4:stop], kind, None, (field - at,) + tie, at)
@@ -828,6 +829,7 @@ def settle(obj, fixed):
                 text = item.text
                 if kind == TRAP:
                     if item.tie: kept_traps.setdefault(f, []).append((seat, item.tie[1:]))
+                    if text[0] == 0xE8: text = b"\xe8" + (int.from_bytes(text[1:], "little") - seat - len(text)).to_bytes(4, "little", signed=True)
                 elif item.tie: rows.append((seat + item.tie[0], *item.tie[1:]))
             body[seat:seat + len(text)] = text
     table = bytearray()

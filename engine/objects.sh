@@ -17,13 +17,13 @@ compiled() {
 }
 renamed() { perl -0777 -pi -e "$1" "$work/dream.o"; }
 shorter() {
+  [ -z "$DAY_PAIR" ] || cp "$work/dream.o" "$DAY_PAIR/before.o"
   case $target in
     x86_64-linux) python3 "$root/tools/settle-elf.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
     aarch64-linux) python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
-    aarch64-macos)
-      python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o"
-      python3 "$root/tools/place-handlers.py" "$work/dream.o" "$work/dream.o" ;;
+    aarch64-macos) python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o" ;;
   esac
+  [ -z "$DAY_PAIR" ] || cp "$work/dream.o" "$DAY_PAIR/after.o"
 }
 settled() {
   case $target in
