@@ -8,6 +8,7 @@ import { edges } from "./edges.mjs";
 import { builtins } from "./builtins.mjs";
 import { counted } from "./counted.mjs";
 import { early } from "./early.mjs";
+import { paths } from "./paths.mjs";
 import { order } from "./order.mjs";
 import { members } from "./members.mjs";
 import { modules } from "./modules.mjs";
@@ -55,6 +56,7 @@ export const PROFILES = {
   order,
   builtins,
   counted,
+  paths,
   long,
 };
 

@@ -13,6 +13,7 @@ export const REFERENCES = {
   ng: { command: [join(CACHE, "quickjs-ng/build/qjs"), "--script", "--stack-size", "4000"], module: ["-m", "--stack-size", "4000"] },
   jsc: { command: [JSC], module: ["-m"], env: { JSC_useJIT: "false" } },
 };
+if (process.env.DAY_REFERENCE) REFERENCES.other = { command: [process.env.DAY_REFERENCE] };
 for (const k in REFERENCES) if (!existsSync(REFERENCES[k].command[0])) delete REFERENCES[k];
 
 export function runNode(source, timeout = 1000) {
