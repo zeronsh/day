@@ -29,13 +29,23 @@ fn are<const W: usize>(at: u64, all: Simd<u8, 32>) -> Simd<u8, 32> {
     v.view_as<u16, 16>().lanes_eq(all.view_as<u16, 16>()).view_as()
 }
 
+@inline
+pub fn all_units(unit: u32, wide: bool) -> Simd<u8, 32> {
+    if wide { Simd<u16, 16>.splat(unit as u16).view_as() } else { Simd.splat(unit as u8) }
+}
+
+@inline
+pub fn same_units(at: u64, all: Simd<u8, 32>, wide: bool) -> u32 {
+    (if wide { are<2>(at, all) } else { are<1>(at, all) }).mask()
+}
+
 macro ends(i: Tokens) -> Code {
     let (text, gap) = (Code.ident("text"), Code.ident("gap"))
     let (first, last) = (Code.ident("first"), Code.ident("last"))
     quote { are<W>($text +% $i, $first) & are<W>($text +% $i +% $gap, $last) }
 }
 
-const FIRSTS: u32 = 0x5555_5555
+pub const FIRSTS: u32 = 0x5555_5555
 
 @inline
 pub fn first_near<const W: usize>(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64

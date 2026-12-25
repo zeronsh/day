@@ -19,7 +19,9 @@ use gc.{alloc_leaf, barrier, claim}
 use near.{drop_at, lanes_at, load_at, put_at}
 use space.{byte_at, word_at}
 use raw.{load, move_bytes, store}
-use search.{ENDS, FIRST, HOLDS, LAST, NOWHERE, STARTS, first_near, near_wide}
+use search.{
+    ENDS, FIRST, FIRSTS, HOLDS, LAST, NOWHERE, STARTS, all_units, first_near, near_wide, same_units,
+}
 use native.{Member, arg, called, method, same, tag}
 use property.get_index
 use quick
@@ -766,7 +768,7 @@ pub fn text_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: boo
     if (word_at(s.bits) | word_at(p.bits) | word_at(t.bits)) & ROPE_BIT != 0 {
         flat_all(mut vm, s, p, t)?
     }
-    let count = spots_of(Regs { at: vm.top }, s, p, 0, all)
+    let count = spots_of(Regs { at: vm.top }, s, p, all)
     if count == 0 { return s }
     put_over(mut vm, s, p, t, all, count, false)?
 }
@@ -819,7 +821,7 @@ pub fn each_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, by: Value, all: bool)
 {
     if (word_at(s.bits) | word_at(p.bits)) & ROPE_BIT != 0 { flat_all(mut vm, s, p, s)? }
     let spots = Regs { at: vm.top }
-    let count = spots_of(spots, s, p, 0, all)
+    let count = spots_of(spots, s, p, all)
     if count == 0 { return s }
     if all { return woven(mut vm, s, p, by, true, count, false)? }
     let at = spots.pick(0).bits
@@ -837,7 +839,33 @@ fn near_place(s: Gc<Text>, wide: bool, mut room: [u16; 16]) -> u64? {
 }
 
 @noinline
-fn spots_of(spots: Regs, s: Gc<Text>, p: Gc<Text>, first: u64, all: bool) -> u64
+fn spots_of(spots: Regs, s: Gc<Text>, p: Gc<Text>, all: bool) -> u64
+    ensures result <= SPOTS + 1
+{
+    let (head, form) = (word_at(s.bits), word_at(p.bits))
+    let (wide, odd) = (head & LATIN == 0, form & LATIN == 0)
+    let (n, w) = (s.len as u64 << wide as u32, p.len)
+    if w > s.len { return 0 }
+    if n > 32 || w == 0 || !wide && odd { return spots_from(spots, s, p, 0, all) }
+    let unit = all_units(unit_near(from_of(p, form), 0, odd), wide)
+    let marks = same_units(from_of(s, head), unit, wide)
+    var bits = (marks & if wide { FIRSTS } else { u32.MAX }) as u64 & ~(u64.MAX << n as u32)
+    if w > 1 && bits != 0 { return spots_from(spots, s, p, 0, all) }
+    var count = 0u64
+    while bits != 0 && count < SPOTS
+        invariant count <= SPOTS
+        decreases bits
+    {
+        spots.put(count, Value { bits: (bits.trailing_zeros() >> wide as u32) as u64 })
+        count += 1
+        if !all { break }
+        bits &= bits -% 1
+    }
+    count
+}
+
+@noinline
+fn spots_from(spots: Regs, s: Gc<Text>, p: Gc<Text>, first: u64, all: bool) -> u64
     ensures result <= SPOTS + 1
 {
     var room: [u16; 16] = [0; 16]
@@ -1006,7 +1034,7 @@ fn pieced(
             }
         }
         if count <= SPOTS { break }
-        count = spots_of(base, s, p, done +% (w == 0) as u64, all)
+        count = spots_from(base, s, p, done +% (w == 0) as u64, all)
     }
     out.part(mut vm, done, n)?
     out.joined(mut vm)?
