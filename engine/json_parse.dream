@@ -66,11 +66,12 @@ fn narrowed(mut vm: Vm, units: [u16]) -> [u8] from units
 }
 
 @inline
-fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
-    requires from <= text.len
-    ensures result is Some(r) implies r.1 <= text.len
+fn short(mut vm: Vm, source: Source, from: usize, wide: bool) -> (Value, usize)?
+    requires from <= source.text.len
+    ensures result is Some(r) implies r.1 <= source.text.len
     fails Thrown
 {
+    let text = source.text
     let units = look<u8, 32>(text, from)
     let n = special(units).mask().trailing_zeros() as usize
     if unlikely(from + n >= text.len) { return None }
@@ -78,7 +79,7 @@ fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
         if wide || text[from + n] != b'\\' { return None }
         return short_escaped(mut vm, text, from)?
     }
-    if unlikely(wide) && has_far(units, n) { return None }
+    if unlikely(wide) && has_far(units, n) { return short_far(mut vm, source.whole, from, n)? }
     if n <= 1 {
         return Some((
             if n == 0 { vm.empty().value() } else { vm.atoms.char(text[from]).value() },
@@ -89,6 +90,28 @@ fn short(mut vm: Vm, text: [u8], from: usize, wide: bool) -> (Value, usize)?
     drop_at(s.bits + 16, look<u8, 16>(text, from))
     if n > 16 { drop_at(s.bits + 32, look<u8, 16>(text, from + 16)) }
     Some((s.value(), from + n + 1))
+}
+
+@noinline
+fn short_far(mut vm: Vm, whole: Chars, from: usize, n: usize) -> (Value, usize)?
+    requires n <= 32
+    ensures result is Some(r) implies r.1 == from +% n +% 1
+    fails Thrown
+{
+    let Wide(units) = whole else { return None }
+    let most: Simd<u16, 16> = Simd.splat(255)
+    let (low, high) = (look<u16, 16>(units, from), look<u16, 16>(units, from +% 16))
+    let far = low.lanes_gt(most).mask() | high.lanes_gt(most).mask() << 16
+    if n == 1 || far as u64 & (1u64 << n as u32) - 1 == 0 { return None }
+    let s = new_wide(mut vm, n)?
+    var k = 0usize
+    while k < n
+        decreases n -| k
+    {
+        drop_at(s.bits +% 16 +% k as u64 *% 2, look<u16, 8>(units, from +% k).view_as<u8, 16>())
+        k += 8
+    }
+    Some((s.value(), from +% n +% 1))
 }
 
 @noinline
@@ -482,7 +505,7 @@ pub fn parsed(mut vm: Vm, source: Source) -> Value
             (i, c) = solid(text, i)
             if c == QUOTE {
                 top_at(mut vm, sp)
-                if short(mut vm, text, i + 1, wide)? is Some((s, next)) {
+                if short(mut vm, source, i + 1, wide)? is Some((s, next)) {
                     v = s
                     i = next
                 } else {
