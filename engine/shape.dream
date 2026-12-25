@@ -84,15 +84,16 @@ impl Shapes {
     @noinline
     pub fn drop_dead_roots(mut self, h: Heap) {
         let all = self.roots.len
-        var hole = all
+        var hole = 0usize
         var dead = 0usize
         for i in 0..all {
             let shape = self.roots.read(i).shape
-            if shape != 0 && !h.is_marked(shape) {
+            if shape != 0 {
+                if h.is_marked(shape) { continue }
                 self.roots.write(i, Root { proto: 0, shape: 0 })
                 dead += 1
             }
-            if hole == all && self.roots.read(i).shape == 0 { hole = i }
+            hole = i
         }
         if dead == 0 { return }
         self.count = 0
