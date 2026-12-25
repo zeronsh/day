@@ -1,4 +1,4 @@
-use add_text.SLICE_HEAD
+use add_text.{SLICE_BIT, SLICE_HEAD}
 use atom.{SMALL, atom_chars}
 use sizes.CLASS_LEAF
 use chars.{
@@ -40,24 +40,23 @@ impl Text {
 pub fn new_narrow(mut vm: Vm, n: usize) -> Gc<Text>
     fails Thrown
 {
-    if unlikely(n > TEXT_MOST) { fail too_long(mut vm) }
-    let s = alloc_leaf(mut vm, 16 + n, STRING)?.to<Text>()
-    var to = s.now()
-    to.cell.flags = STR_LATIN1
-    to.len = n as u32
-    to.idx = NO_INDEX
-    s
+    new_units(mut vm, n, false)?
 }
 
-@noinline
+@inline
 pub fn new_wide(mut vm: Vm, n: usize) -> Gc<Text>
     fails Thrown
 {
+    new_units(mut vm, n, true)?
+}
+
+@noinline
+fn new_units(mut vm: Vm, n: usize, wide: bool) -> Gc<Text>
+    fails Thrown
+{
     if unlikely(n > TEXT_MOST) { fail too_long(mut vm) }
-    let s = alloc_leaf(mut vm, 16 + n * 2, STRING)?.to<Text>()
-    var to = s.now()
-    to.len = n as u32
-    to.idx = NO_INDEX
+    let s = alloc_leaf(mut vm, 16 + (n << wide as u32), STRING)?.to<Text>()
+    leaf_head(s, n as u32, wide)
     s
 }
 
@@ -330,15 +329,14 @@ fn flatten(mut vm: Vm, s: Gc<Text>, room: usize)
     fails Thrown
 {
     let n = s.len as usize
-    let flat = if room > n {
-        buffer(mut vm, room, s.is_latin1())?
-    } else if s.is_latin1() {
-        new_narrow(mut vm, n)?
-    } else {
-        new_wide(mut vm, n)?
+    let wide = !s.is_latin1()
+    let flat = new_units(mut vm, room, wide)?
+    if room > n {
+        flat.now().cell.aux = BUFFER
+        flat.now().idx = room as u32
+        flat.now().len = n as u32
     }
-    flat.now().len = n as u32
-    fill(flat.bits +% 16, unit_place(flat, n), s, !s.is_latin1())
+    fill(flat.bits +% 16, unit_place(flat, n), s, wide)
     var slice = s.to<Slice>().now()
     slice.parent = flat
     slice.start = 0
@@ -595,10 +593,10 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
     for j in 0..count {
         let v = parts.pick(j)
         if v.is_int() {
-            n +|= int_len(v.to_int()) as u64
+            n +%= int_len(v.to_int()) as u64
         } else {
             let s: Gc<Text> = Gc.at(v.bits)
-            n +|= s.len as u64
+            n +%= s.len as u64
             differs |= s.flags ^ STR_LATIN1
         }
     }
@@ -609,26 +607,30 @@ pub fn concat_all(mut vm: Vm, parts: Regs, count: u64, appends: bool) -> Gc<Text
         flatten_parts(mut vm, parts, count)?
         differs &= STR_LATIN1
     }
-    if likely(differs & (STR_LATIN1 | STR_ROPE) == 0 && !apart) {
-        let r = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
-        var end = r.bits +% n
-        for j in 0..count {
-            let v = parts.pick(count - 1 - j)
-            if v.is_int() {
-                end = put_int_before(end +% 16, v.to_int()) -% 16
-            } else {
-                let s: Gc<Text> = Gc.at(v.bits)
-                let (slice, len) = (s.to<Slice>(), s.len)
-                var held = s.bits
-                if unlikely(s.is_slice()) { held = slice.parent.bits +% slice.start }
-                put_all_before(end, held, len)
-                end = end -% len as u64
-            }
+    if unlikely(apart) { return chained(mut vm, parts, count)? }
+    let wide = differs & STR_LATIN1 != 0
+    let size = wide as u32
+    let bytes = 16 + (n << size)
+    let r = alloc_leaf(mut vm, bytes as usize, STRING)?.to<Text>()
+    let other = if wide { SLICE_BIT | LATIN } else { SLICE_BIT }
+    var (end, left) = (r.bits +% bytes, count)
+    while left != 0
+        decreases left
+    {
+        left -= 1
+        let v = parts.pick(left)
+        if v.is_int() {
+            end = if wide { part_before(end, v, true) } else { put_int_before(end, v.to_int()) }
+        } else if word_at(v.bits) & other == 0 {
+            let more = Gc<Text>.at(v.bits).len << size
+            put_all_before(end -% 16, v.bits, more)
+            end = end -% more as u64
+        } else {
+            end = text_before(end, Gc.at(v.bits), wide)
         }
-        narrow_head(r, n as u32)
-        return r
     }
-    if apart { chained(mut vm, parts, count)? } else { weave(mut vm, parts, count, n)? }
+    leaf_head(r, n as u32, wide)
+    r
 }
 
 const WEAVE_MOST: u64 = 1024
@@ -658,19 +660,6 @@ fn flatten_parts(mut vm: Vm, parts: Regs, count: u64)
         let v = parts.pick(j)
         if !v.is_int() { let _ = vm.chars_near(Gc.at(v.bits))? }
     }
-}
-
-@noinline
-fn weave(mut vm: Vm, parts: Regs, count: u64, n: u64) -> Gc<Text>
-    fails Thrown
-{
-    let r = alloc_leaf(mut vm, 16 + n as usize * 2, STRING)?.to<Text>()
-    var end = r.bits +% 16 +% n *% 2
-    for j in 0..count {
-        end = part_before(end, parts.pick(count - 1 - j), true)
-    }
-    leaf_head(r, n as u32, true)
-    r
 }
 
 fn plain(mut vm: Vm, s: Gc<Text>) -> Vec<u16>

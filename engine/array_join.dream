@@ -18,7 +18,7 @@ use layout.{
 use native.arg
 use frame.Regs
 use gc.alloc_leaf
-use add_text.{FORM, NOT_LEAF, TEXT_HEAD}
+use add_text.{FORM, SLICE_BIT}
 use join.{LATIN, int_len, part_before, put_all_before}
 use space.word_at
 use property.get_known
@@ -127,8 +127,8 @@ fn parts_woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, n: u64, wide: bool)
     let size = wide as u32
     let bytes = 16 + (n << size)
     let out = alloc_leaf(mut vm, bytes as usize, STRING)?.to<Text>()
-    let alike = TEXT_HEAD | if wide { 0 } else { LATIN }
-    let same = word_at(between.bits) & (NOT_LEAF | LATIN) == alike
+    let other = if wide { SLICE_BIT | LATIN } else { SLICE_BIT }
+    let same = word_at(between.bits) & other == 0
     let gap = between.len << size
     var end = out.bits +% bytes
     let parts = Regs { at: o.element(0).at }
@@ -139,7 +139,7 @@ fn parts_woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, n: u64, wide: bool)
         left -= 1
         let v = parts.pick(left)
         let whole = v.is_cell()
-        if whole && word_at(v.bits) & (NOT_LEAF | LATIN) == alike {
+        if whole && word_at(v.bits) & other == 0 {
             let more = Gc<Text>.at(v.bits).len << size
             put_all_before(end -% 16, v.bits, more)
             end = end -% more as u64
