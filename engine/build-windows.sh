@@ -11,7 +11,9 @@ for tool in "$dream" clang lld-link llvm-dlltool llvm-nm python3; do
 done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out" "$work/program" "$work/library" "$work/engine"
+mkdir -p "$out" "$work/program" "$work/library" "$work/engine" "$work/outside"
+cp -R "$root"/engine/[!.]* "$work/engine"
+perl -pi -e "s/const IS_SEEN: bool = true/const IS_SEEN: bool = false/" "$work/engine/step.dream"
 flags="/nologo /machine:x64 /nodefaultlib /highentropyva:no /dynamicbase /nxcompat /opt:noref /Brepro"
 
 compiled() { "$dream" build $3 -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
@@ -28,7 +30,7 @@ without_sockets() {
 libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${d%.def}.lib"; done; }
 
 program() {
-  cd "$root/engine"
+  cd "$work/engine"
   compiled main.dream "$work/program/whole.exe"
   if ! python3 "$root/tools/pe-object.py" open "$work/program/whole.exe" "$work/program/day.elf" "$work/program"; then
     echo "day.exe stays as the compiler made it" >&2
@@ -42,8 +44,8 @@ program() {
 }
 
 library() {
-  cp -R "$root"/engine/[!.]* "$work/engine"
-  cd "$work/engine"
+  cp -R "$work"/engine/* "$work/outside"
+  cd "$work/outside"
   {
     printf '\nfn main() {\n    var kept = 0usize\n'
     sed -n 's/^pub foreign fn \(day_[a-z0-9_]*\).*/    kept ^= foreign_entry(\1).address()/p' library.dream
