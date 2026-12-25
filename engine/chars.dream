@@ -437,31 +437,12 @@ const UNFIT: u64 = u64.MAX
 @noinline
 fn near_find(hay: Chars, wanted: Chars, from: usize) -> u64 {
     match (hay, wanted) {
-        (Narrow(a), Narrow(b)) => first_near<1>(
-            place(a),
-            a.len as u64,
-            place(b),
-            b.len as u64,
-            from as u64
-        )
-        (Wide(a), Wide(b)) => near_wide(
-            FIRST,
-            place(a),
-            a.len as u64,
-            place(b),
-            b.len as u64,
-            from as u64,
-            false
-        )
-        (Wide(a), Narrow(b)) if b.len <= WIDENED as usize => near_wide(
-            FIRST,
-            place(a),
-            a.len as u64,
-            place(b),
-            b.len as u64,
-            from as u64,
-            true
-        )
+        (Narrow(a), Narrow(b)) =>
+            first_near<1>(place(a), a.len as u64, place(b), b.len as u64, from as u64)
+        (Wide(a), Wide(b)) =>
+            near_wide(FIRST, place(a), a.len as u64, place(b), b.len as u64, from as u64, false)
+        (Wide(a), Narrow(b)) if b.len <= WIDENED as usize =>
+            near_wide(FIRST, place(a), a.len as u64, place(b), b.len as u64, from as u64, true)
         _ => UNFIT
     }
 }
@@ -835,7 +816,19 @@ pub fn utf8_decode(bytes: [u8], i: usize) -> (u32, usize)
 @inline
 fn begins_run(bytes: [u8], high: u64) -> bool { bytes.len >= 8 && bytes.read<u64>(0) & high == 0 }
 
+@inline
+fn three_bytes(bytes: [u8]) -> u16?
+    ensures result is Some(_) implies bytes.len >= 4
+{
+    if bytes.len < 4 { return None }
+    let word = bytes.read<u32>(0)
+    if word & 0xc0_c0f0 != 0x80_80e0 { return None }
+    let c = word % 16 << 12 | word / 256 % 64 << 6 | word >> 16 & 63
+    if c >= 0x800 { Some(c as u16) } else { None }
+}
+
 const HIGH: u64 = 0x8080_8080_8080_8080
+const RUN: usize = 48
 
 pub fn utf8_measure(bytes: [u8]) -> (usize, bool)
     ensures result.0 <= bytes.len
@@ -855,6 +848,14 @@ pub fn utf8_measure(bytes: [u8]) -> (usize, bool)
         i += size
         units += if size == 4 { 2 } else { 1 }
         if c > 0xff { wide = true }
+        if size != 3 || bytes.len - i < RUN { continue }
+        while three_bytes(bytes[i..]) is Some(_)
+            invariant units <= i && i <= bytes.len
+            decreases bytes.len - i
+        {
+            i += 3
+            units += 1
+        }
     }
     (units, wide)
 }
@@ -905,8 +906,17 @@ pub fn utf8_wide(bytes: [u8], mut to: [u16]) -> usize {
             to[k] = lead
             to[k + 1] = trail
             k += 2
-        } else {
-            to[k] = c as u16
+            continue
+        }
+        to[k] = c as u16
+        k += 1
+        if size != 3 || bytes.len - i < RUN { continue }
+        while three_bytes(bytes[i..]) is Some(c)
+            invariant i <= bytes.len
+            decreases bytes.len - i
+        {
+            to[k] = c
+            i += 3
             k += 1
         }
     }
