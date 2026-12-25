@@ -66,6 +66,18 @@ static _Atomic size_t stop_offset;
 static _Thread_local uint64_t mine[WORDS];
 uint64_t *own_words(void) { return mine; }
 #endif
+#ifdef _WIN32
+void own_registers(void *into) { RtlCaptureContext(into); }
+#elif defined(__aarch64__)
+__attribute__((naked)) void own_registers(__attribute__((unused)) void *into) {
+	__asm__("stp x19, x20, [x0]\nstp x21, x22, [x0, #16]\nstp x23, x24, [x0, #32]\nstp x25, x26, [x0, #48]\nstp x27, x28, [x0, #64]\n"
+		"stp d8, d9, [x0, #80]\nstp d10, d11, [x0, #96]\nstp d12, d13, [x0, #112]\nstp d14, d15, [x0, #128]\nstr x29, [x0, #144]\nret");
+}
+#else
+__attribute__((naked)) void own_registers(__attribute__((unused)) void *into) {
+	__asm__("movq %rbx, (%rdi)\nmovq %rbp, 8(%rdi)\nmovq %r12, 16(%rdi)\nmovq %r13, 24(%rdi)\nmovq %r14, 32(%rdi)\nmovq %r15, 40(%rdi)\nret");
+}
+#endif
 void own_stop_offset(size_t offset) { atomic_store_explicit(&stop_offset, offset, memory_order_relaxed); }
 
 uint64_t own_blank(void) {

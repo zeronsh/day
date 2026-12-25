@@ -18,6 +18,7 @@ WINDOWS(int) SwitchToThread(void);
 WINDOWS(int) QueryPerformanceCounter(uint64_t *);
 WINDOWS(int) QueryPerformanceFrequency(uint64_t *);
 WINDOWS(void) WakeByAddressAll(void *);
+WINDOWS(void) RtlCaptureContext(void *);
 WINDOWS(int) FlsFree(uint32_t);
 WINDOWS(void *) AddVectoredExceptionHandler(uint32_t, int32_t (*)(faults *));
 WINDOWS(uint32_t) RemoveVectoredExceptionHandler(void *);

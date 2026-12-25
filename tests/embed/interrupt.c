@@ -387,12 +387,16 @@ static void forked(void) {
 
 #ifndef NO_THREADS_AFTER_FORK
 static atomic_int ticks;
-static void tick(int number) { atomic_fetch_add(&ticks, number == SIGALRM); }
+static void tick(int number) {
+	volatile char deep[48 << 10];
+	for (size_t i = 0; i < sizeof deep; i += 8) deep[i] = 0x41;
+	atomic_fetch_add(&ticks, number == SIGALRM);
+}
 #endif
 static void ticked(void) {
 #ifndef NO_THREADS_AFTER_FORK
 	struct sigaction before, during = {.sa_handler = tick, .sa_flags = SA_RESTART | SA_ONSTACK};
-	struct itimerval often = {{0, 100}, {0, 100}}, never = {{0, 0}, {0, 0}};
+	struct itimerval often = {{0, 25}, {0, 25}}, never = {{0, 0}, {0, 0}};
 	day_vm *vm = day_new();
 	CHECK(sigaction(SIGALRM, &during, &before) == 0 && setitimer(ITIMER_REAL, &often, NULL) == 0);
 	double wrong = eval_number(vm,

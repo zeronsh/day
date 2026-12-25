@@ -20,7 +20,9 @@ use error_trace.{Errors, Prepared}
 use object
 use onlooker.NOTES
 use layout.{Link, NativeFunction, Object}
-use platform.{addresses, clock_nanos, pages_commit, pages_touched, stack_bounds}
+use platform.{
+    Registers, addresses, clock_nanos, pages_commit, pages_touched, registers_save, stack_bounds
+}
 use promise.Promises
 use regexps.Regexps
 use later.Later
@@ -248,7 +250,11 @@ fn space_found(p: Places, all: usize, left: usize = 0) -> Space? {
 }
 
 @cold
-pub fn vm_home(more: usize, sharing: Sharing = alone()) -> usize {
+pub fn vm_home(
+    more: usize,
+    sharing: Sharing = alone(),
+    saver: static fn(mut Registers) = registers_save
+) -> usize {
     if more > MORE_MOST { return 0 }
     let p = places(more)
     let all = addresses()
@@ -256,7 +262,7 @@ pub fn vm_home(more: usize, sharing: Sharing = alone()) -> usize {
     pages_touched(space.at, NEW_FIELDS)
     pages_touched(space.at + p.end + BLOCK as usize, NEW_CELLS)
     var vm = vm_at(space.at)
-    vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late)
+    vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late, saver)
     vm.scratch = scratch_over(space.at + p.spare, if space.placed { space.at } else { 0 }, all)
     vm.scratch.sharing = sharing
     vm.fields_open(space.at, p)

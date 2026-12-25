@@ -25,6 +25,7 @@ typedef uint64_t (*host_callback)(void *vm, const void *arguments);
 uint64_t own_called(host_callback callback, void *vm, const void *arguments, uint64_t *was);
 void own_uncalm(uint64_t was);
 void own_end(void);
+void own_registers(void *into);
 uint64_t own_blank(void);
 int own_quiet(void);
 int own_quietly(void);

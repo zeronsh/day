@@ -11,9 +11,7 @@ use layout.{
     BOX, BYTES, Cell, FREE, GC_BLACK, GC_CELLS, Gc, OBJECT, Object, SHAPE, STRING, Thrown, WeakRef
 }
 use mark.{cards_drain, cards_forget, drain, mark_range}
-use platform.{
-    Registers, clock_nanos, page_size, pages_clear, registers_at, registers_save, stack_wipe
-}
+use platform.{Registers, clock_nanos, page_size, pages_clear, registers_at, stack_wipe}
 use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack_mark}
 use stale.wipe_ask
 use sizes.{
@@ -227,7 +225,7 @@ fn limit_check(mut vm: Vm, pending: i64) -> bool {
 fn gc_enter(mut vm: Vm, request: u8, pending: i64, until: u64) {
     if vm.heap.cycle.running { return }
     var registers = Registers {}
-    registers_save(mut registers)
+    (vm.heap.saver)(mut registers)
     vm.heap.stack_from = registers_at(registers) as u64
     gc_turn(mut vm, request, pending, until)
     stack_wipe<256>()
