@@ -246,8 +246,8 @@ fn opened(mut vm: Vm) -> bool {
 }
 
 pub fn receiver_id(v: Value) -> u32 {
-    if v.is_number() { return NUMBER as u32 }
     if v.cell() is Some(c) { return if c.kind >= OBJECT { c.shape } else { c.kind as u32 } }
+    if v.is_number() { return NUMBER as u32 }
     if v.is_bool() { BOOLEAN as u32 } else { 0 }
 }
 
@@ -276,7 +276,7 @@ fn allows_named(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
 pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
     fails Thrown
 {
-    var at = vm.proto_of_primitive(v)
+    var at: Link<Object> = Link.none()
     if v.object() is Some(o) {
         if !allows_named(mut vm, o, key)? { return NOWHERE }
         let s = vm.shape_of(o)
@@ -290,6 +290,8 @@ pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
         at = vm.proto_of(o)
     } else if v.is_nullish() || v.is_empty() || (v.is_string() && key == vm.names.length) {
         return NOWHERE
+    } else {
+        at = vm.proto_of_primitive(v)
     }
     while at.get() is Some(p) {
         if !allows_named(mut vm, p, key)? { return NOWHERE }
