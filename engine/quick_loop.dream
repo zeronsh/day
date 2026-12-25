@@ -48,6 +48,7 @@ const FRAME: u16 = 10
 const CALLEE: u16 = FRAME - 4
 const HEAD: u64 = 3
 const LONGEST: i64 = 1 << 25
+const FEW: i64 = 3
 
 @inline
 fn wanted(how: usize) -> u64 { if how == REDUCE { 4 } else { 3 } }
@@ -317,7 +318,8 @@ fn out_of(mut vm: Vm, o: Gc<Object>, how: usize) -> Value?
             } else if !vm.species_untouched(o)? {
                 return None
             }
-            vm.array_new(if how == MAP { len as u32 } else { 0 })?.value()
+            let whole = if how == MAP { len as u32 } else { 0 }
+            vm.array_new(whole, if how == FILTER && len <= FEW { len as u32 } else { 0 })?.value()
         }
         SOME => FALSE
         EVERY => TRUE
