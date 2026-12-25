@@ -6,7 +6,7 @@ use names.{Name, Names}
 use parser.{Goal, Options, parse}
 use resolve.{EnvId, Resolver, World}
 use texts.hash_units
-use unit.{Constant, FRESH, Function, NONE, Unit}
+use unit.{Constant, FRESH, Function, NONE, Told, Unit}
 use verify.flaw_of
 
 const STACK: usize = 0x10_0000
@@ -17,6 +17,11 @@ struct Fresh {}
 impl World for Fresh {
     fn writes_plainly(self, name: [u8]) -> bool { name != b"undefined" }
     fn has_lexical(self, name: [u8]) -> bool { false }
+    fn settled(self, name: [u8]) -> (Constant, Told)?
+        needs Alloc
+    {
+        None
+    }
 }
 
 struct Dice { state: u64 }
@@ -114,7 +119,8 @@ impl Script {
     {
         if deep > DEEPEST || self.left == 0 {
             let leaf = self.dice.one(LEAVES)
-            let plain = (self.module || self.in_class) && (leaf == "arguments.length" || leaf == "new.target")
+            let plain = (self.module || self.in_class) &&
+                (leaf == "arguments.length" || leaf == "new.target")
             self.put(if leaf == "new.target" || plain { "a" } else { leaf })
             return
         }

@@ -10,6 +10,7 @@ use compile_eval
 use compile_expr
 use compile_func
 use compile_lazy
+use resolve.World
 use compile_pattern
 use compile_stmt
 use raw.{here, place}
@@ -207,6 +208,7 @@ pub fn generate(
     fails Refusal
 {
     var c = Compiler { r: move r, given: move given }
+    c.r.walked = true
     c.program(root, name)
     if c.refused is Some(refusal) { fail refusal }
     c
@@ -269,8 +271,9 @@ impl Compiler {
 
     @noinline
     pub fn one_more(mut self, f: FnId)
-        needs Alloc
+        needs Alloc, World
     {
+        self.settle(f)
         self.unit.clear()
         self.give(f)
         self.unit.clear()
@@ -1197,7 +1200,8 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (name, reg, boxed, literal) = (self.r.name_at(b), at.reg, at.boxed, at.literal)
+        let (name, reg, boxed) = (self.r.name_at(b), at.reg, at.boxed)
+        let literal = self.r.literal_at(b)
         let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
         if at.global {
             let k = self.name_k(name)

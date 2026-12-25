@@ -182,8 +182,77 @@ static void refused(void) {
 	free(saved.bytes);
 }
 
+typedef struct { const char *source, *expected; } step;
+static const step sequences[][6] = {
+	{
+		{"function read() { return LIMIT * 2 } function kind() { return typeof LIMIT } boom(); const LIMIT = 4", "threw ReferenceError"},
+		{"try { read() } catch (e) { e.name }", "ReferenceError"},
+		{"try { kind() } catch (e) { e.name }", "ReferenceError"},
+		{"try { LIMIT++ } catch (e) { e.name }", "ReferenceError"},
+		{"globalThis.LIMIT = 5; try { read() } catch (e) { e.name }", "ReferenceError"},
+	},
+	{
+		{"function read() { return LIMIT * 2 } function other() { return LIMIT + 1 } var boom = () => { throw 1 }; const LIMIT = boom()", "threw 1"},
+		{"try { read() } catch (e) { e.name }", "ReferenceError"},
+		{"try { other() } catch (e) { e.name }", "ReferenceError"},
+		{"try { eval('LIMIT') } catch (e) { e.name }", "ReferenceError"},
+	},
+	{
+		{"function read() { return typeof LIMIT } function later() { return LIMIT + 1 } function last() { return LIMIT } read()", "undefined"},
+		{"globalThis.LIMIT = 3; later()", "4"},
+		{"const LIMIT = 8; read() + later() + last()", "number98"},
+		{"LIMIT + globalThis.LIMIT + last()", "19"},
+		{"delete globalThis.LIMIT; later() + last()", "17"},
+	},
+	{
+		{"function read() { return [STEP, SIZE] } function late() { return STEP + SIZE } String(1); let STEP = 2; const SIZE = 3; read().join()", "2,3"},
+		{"STEP = 7; late() + read().join()", "107,3"},
+		{"SIZE = 9", "threw TypeError"},
+		{"read().join() + late()", "7,310"},
+	},
+	{
+		{"globalThis.f = function () { return NAME + NAME.length }; String(1); const NAME = 'wide'; function make(n) { const each = n; return () => each + NAME } make(1)()", "1wide"},
+		{"f() + make(2)()", "wide42wide"},
+		{"f() + make('x')()", "wide4xwide"},
+		{"try { NAME = 1 } catch (e) { e.name + f() }", "TypeErrorwide4"},
+	},
+	{
+		{"class A { static read() { return SOON } get() { return () => SOON } } try { A.read() } catch (e) { e.name }", "ReferenceError"},
+		{"try { new A().get()() } catch (e) { e.name }", "ReferenceError"},
+		{"const get = new A().get(); let SOON = 1; get() + A.read()", "2"},
+		{"SOON = 5; get() + A.read()", "10"},
+	},
+};
+
+static bool told(day_vm *vm, day_value v, const char *expected) {
+	if (day_typeof(vm, v) != DAY_EXCEPTION) return is_text(vm, v, expected);
+	day_value error = day_take_exception(vm);
+	put_global(vm, "thrown", error);
+	return is_text(vm, eval(vm, "`threw ${thrown?.name || thrown}`"), expected);
+}
+
+static void one_after_another(void) {
+	static char source[8192];
+	for (size_t i = 0; i < sizeof sequences / sizeof *sequences; i++) {
+		for (unsigned way = 0; way < 4; way++) {
+			day_vm *vm = day_new();
+			for (const step *s = sequences[i]; s < sequences[i] + 6 && s->source; s++) {
+				snprintf(source, sizeof source, "%s\n//%*s", s->source, way & 1 ? 5000 : 1, "");
+				if (way & 2) {
+					image saved = compile("step.js", source, false, 0);
+					CHECK(told(vm, run(vm, saved, 0), s->expected));
+					free(saved.bytes);
+				} else {
+					CHECK(told(vm, eval(vm, source), s->expected));
+				}
+			}
+			day_free(vm);
+		}
+	}
+}
+
 int main(void) {
-	void (*tests[])(void) = {scripts, again, modules, in_place, refused};
+	void (*tests[])(void) = {scripts, one_after_another, again, modules, in_place, refused};
 	for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) tests[i]();
 	puts("saved ok");
 	return 0;

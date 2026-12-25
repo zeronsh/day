@@ -41,7 +41,7 @@ impl Compiled {
 
     @noinline
     pub fn one_more(mut self, f: u32, stack: usize)
-        needs Alloc
+        needs Alloc, World
         fails Refused
     {
         match mut self.rest {
@@ -116,6 +116,7 @@ pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -
     }
     var r = Resolver.new(move tree, options.stack)
     r.defers = !whole && text.len >= LAZY_FROM
+    r.defers_late = !whole
     let root = r.resolve_program(EnvId {})
     finish(move r, root)?
 }

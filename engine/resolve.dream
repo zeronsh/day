@@ -15,6 +15,7 @@ use names.{
 }
 use parser.MOSTLY_CALLED
 use pool.{Index, Pool, Run}
+use unit.{Constant, Told}
 
 @derive(Eq, Debug)
 pub enum BindKind {
@@ -218,6 +219,7 @@ pub struct Fn {
     pub default_ctor: bool = false
     pub args_counted: bool = false
     pub waits: bool = false
+    late: bool = false
     apart: bool = true
     pub field_count: u8 = 0
     pub waiting: u32 = 0
@@ -267,6 +269,8 @@ struct Veil {
 pub service World {
     fn writes_plainly(name: [u8]) -> bool
     fn has_lexical(name: [u8]) -> bool
+    fn settled(name: [u8]) -> (Constant, Told)?
+        needs Alloc
 }
 
 pub struct Resolver {
@@ -304,8 +308,12 @@ pub struct Resolver {
     pub floor: usize
     pub too_deep: bool = false
     code_ran: bool = false
+    pub walked: bool = false
     pub module: bool = false
     pub defers: bool = false
+    pub defers_late: bool = false
+    only_late: bool = false
+    has_late: bool = false
     mostly_called: bool
     pub again: bool = false
     pub known: [u32] = []
@@ -766,7 +774,15 @@ impl Resolver {
         self.declare_scope(env)
         if kind != Module && !strict { self.drop_shadowed_functions(env) }
         if outer.is_some() && !strict { self.bind_eval_vars(f, env) }
-        if kind == Script { self.mark_guarded(env) }
+        if kind == Script {
+            self.mark_guarded(env)
+            self.has_late = self.defers_late && self.mark_late(env, body)
+            if self.has_late && !self.defers {
+                self.defers = true
+                self.only_late = true
+                self.fns[f.at as usize].apart = false
+            }
+        }
         self.create_all(env, true)
         self.walk_body(env, body, kind == Module || outer.is_some() && !strict)
         if kind == Module { self.fix_module_bindings(env, body) }
@@ -793,6 +809,35 @@ impl Resolver {
             if self.bindings[b.at as usize].kind != Var { continue }
             let plain = World.writes_plainly(self.tree.name_bytes(self.name_at(b)))
             self.bindings[b.at as usize].guarded = !plain
+        }
+    }
+
+    @noinline
+    fn mark_late(mut self, e: EnvId, body: List) -> bool {
+        var (ran, any) = (false, false)
+        for stmt in self.tree.items(body) {
+            ran = ran || self.runs_code(stmt)
+            let Var { kind, decls } = self.tree.what(stmt) else { continue }
+            if kind == Var { continue }
+            for d in self.tree.items(decls) {
+                let Declarator { target, init } = self.tree.what(d) else { continue }
+                let simple = self.tree.what(target) is Ident { .. }
+                ran = ran || !simple || !self.runs_no_code(init)
+                if !ran || !simple || kind != Const || self.is_never_plain(init) { continue }
+                let b = self.find(e, self.name_of(target))
+                self.bindings[b.at as usize].early = true
+                any = true
+            }
+        }
+        any
+    }
+
+    fn is_never_plain(self, x: Id) -> bool {
+        match self.tree.what(self.tree.bare(x)) {
+            Function { .. } | Class { .. } | Object { .. } | Array { .. } | Regex { .. } | New {
+                ..
+            } | Call { .. } | Await { .. } => true
+            _ => false
         }
     }
 
@@ -1072,7 +1117,10 @@ impl Resolver {
                     self.bindings[b.at as usize].self_ref = true
                     self.self_refs.push(b)
                 }
-                if mode != Read { self.bindings[b.at as usize].reassigned = true }
+                if mode != Read {
+                    self.bindings[b.at as usize].reassigned = true
+                    self.bindings[b.at as usize].literal = Id {}
+                }
                 if f != now { self.capture_callee(f) }
                 self.note_free(b, false)
                 return false
@@ -1118,6 +1166,7 @@ impl Resolver {
             if mode != Read {
                 b.boxed = true
                 b.reassigned = true
+                if b.kind != Const { b.literal = Id {} }
             }
             if assigned > create_tick || looped { b.boxed = true }
             if b.env == header { b.header_captured = true }
@@ -1169,6 +1218,7 @@ impl Resolver {
         let tick = self.tick
         self.edit(b) |mut b| {
             b.reassigned = true
+            if b.kind != Const { b.literal = Id {} }
             if undefined {
                 if b.def_region.at == 0 {
                     b.def_region = region
@@ -1212,6 +1262,7 @@ impl Resolver {
         self.now = now
         self.header_env = header
         let outer = self.fns[f.at as usize].parent
+        self.fns[f.at as usize].late = self.has_late && self.asks_early(f)
         let waits = self.may_wait(f)
         self.fns[f.at as usize].waits = waits
         if self.fns[outer.at as usize].apart { return }
@@ -1248,18 +1299,27 @@ impl Resolver {
         }
     }
 
+    fn asks_early(self, f: FnId) -> bool {
+        for (i, at) in self.pool.of(self.fn_at(f).free).iter().enumerate() {
+            if i % 2 != 0 { continue }
+            let b = self.at(BindingId { at })
+            if b.global && b.early { return true }
+        }
+        false
+    }
+
     @noinline
     fn may_wait(self, f: FnId) -> bool {
         let made = self.fn_at(f)
-        if made.apart { return false }
+        if made.apart || self.only_late && !made.late { return false }
         let func = self.func_of(f)
         let size = func.end - func.pos
-        if self.mostly_called {
+        if self.mostly_called && !made.late {
             if size < WORTH_WAITING || made.waiting as u64 * LAZY_NEST > size as u64 {
                 return false
             }
         }
-        if func.called || made.class != 0 || made.in_field_init { return false }
+        if func.called && !made.late || made.class != 0 || made.in_field_init { return false }
         if self.tree.scope(func.param_scope).has_direct_eval { return false }
         if self.tree.count(func.params) > MANY_PARAMETERS { return false }
         match func.kind {
@@ -1445,7 +1505,17 @@ impl Resolver {
     pub fn known_literal(self, x: Id) -> Id {
         let r = self.ref_of(x)
         if r.is_none() || r.tdz() || r.dynamic() { return Id {} }
-        self.at(self.ref_binding(r)).literal
+        self.literal_at(self.ref_binding(r))
+    }
+
+    @inline
+    pub fn literal_at(self, b: BindingId) -> Id {
+        let at = self.at(b)
+        if at.literal.is_none() || at.kind == Const || self.walked && !at.needs_undefined {
+            at.literal
+        } else {
+            Id {}
+        }
     }
 
     fn push_eval_vars(mut self) -> BindingId
@@ -1860,11 +1930,15 @@ impl Resolver {
         needs Alloc
     {
         self.walk_expr(init)
+        let simple = self.tree.what(target) is Ident { .. }
         if kind == Var {
-            if init.is_some() { self.pattern(target, false) }
+            if init.is_none() { return }
+            let was = if simple { self.seen(self.name_of(target)) } else { 0 }
+            let written = self.bindings[was as usize].reassigned
+            self.pattern(target, false)
+            if simple && !written { self.known_once(self.ref_of(target), Var, init) }
             return
         }
-        let simple = self.tree.what(target) is Ident { .. }
         if init.is_none() {
             let b = self.find(self.env, self.name_of(target))
             let global = self.bindings[b.at as usize].global
@@ -1882,11 +1956,41 @@ impl Resolver {
         }
         self.pattern(target, true)
         if at_script && !(simple && self.runs_no_code(init)) { self.code_ran = true }
+        if simple && kind == Let { self.known_once(self.ref_of(target), Let, init) }
         if simple && kind == Const {
             let b = self.ref_binding(self.ref_of(target))
-            if self.bindings[b.at as usize].global && self.code_ran { return }
             let known = self.literal_of(init)
-            self.bindings[b.at as usize].literal = known
+            if !self.bindings[b.at as usize].global || !self.code_ran {
+                self.bindings[b.at as usize].literal = known
+            } else if known.is_some() {
+                self.known_from_here(b, known)
+            }
+        }
+    }
+
+    fn known_once(mut self, ref: Ref, kind: BindKind, init: Id)
+        needs Alloc
+    {
+        if ref.is_none() || ref.dynamic() { return }
+        let b = self.ref_binding(ref)
+        let at = self.at(b)
+        if at.kind != kind || at.global || kind == Let && at.reassigned { return }
+        let known = self.literal_of(init)
+        self.bindings[b.at as usize].literal = known
+    }
+
+    fn known_from_here(mut self, b: BindingId, literal: Id)
+        needs Alloc
+    {
+        let name = self.name_at(b)
+        let (hides, env) = (self.open[name.at as usize], self.bindings[b.at as usize].env)
+        let after = self.next_binding(Bound { name, hides })
+        self.open[name.at as usize] = after.at
+        self.edit(after) |mut made| {
+            made.kind = Const
+            made.env = env
+            made.global = true
+            made.literal = literal
         }
     }
 
@@ -2365,7 +2469,9 @@ impl Resolver {
         let func = self.bindings[call.to.at as usize].func
         self.tree.funcs[func.at as usize].called = true
         let made = self.fn_of[func.at as usize]
-        if made.is_some() { self.fns[made.at as usize].waits = false }
+        if made.is_some() && !self.fns[made.at as usize].late {
+            self.fns[made.at as usize].waits = false
+        }
         true
     }
 
@@ -2579,6 +2685,7 @@ impl Resolver {
             b.captured = true
             b.boxed = true
             b.reassigned = true
+            if b.kind != Const { b.literal = Id {} }
             if b.kind.is_lexical() && b.init_tick == 0 { b.early = true }
             if b.kind == Var || b.uninit_let { b.needs_undefined = b.needs_undefined || !seen }
         }

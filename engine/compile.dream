@@ -17,7 +17,9 @@ use first_load.{load_begins, load_ends}
 use layout.{Code, Function, Gc, Link, Source, Text, Thrown}
 use load.{Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new}
 use parser.{Form, Goal, Options}
-use resolve.World
+use resolve.{BindKind, World}
+use property.global_lexical
+use key.Key
 use seen_code.WHOLE
 use shape.{ACCESSOR, WRITABLE}
 use roots.ran_out
@@ -34,8 +36,8 @@ use native.arg
 use layout.{NATIVE_FUNCTION, NativeFunction, Object}
 use throw.raise
 use unit.{
-    ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_MODULE, Free, GENERATOR, LAZY,
-    METHOD, STRICT, Told
+    ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
+    FREE_MODULE, Free, GENERATOR, LAZY, METHOD, STRICT, Told
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -73,6 +75,13 @@ impl Realm {
         let s = self.vm.shape_of(o)
         self.vm.shape_lookup(s, key)?.get() is Some(_)
     }
+
+    fn known(mut self, name: [u8]) -> Value?
+        fails Thrown
+    {
+        let key = self.vm.key_of_bytes(name)?
+        settled(mut self.vm, key)?
+    }
 }
 
 impl World for Realm {
@@ -91,6 +100,41 @@ impl World for Realm {
             false
         }
     }
+    @noinline
+    fn settled(mut self, name: [u8]) -> (Constant, Told)?
+        needs Alloc
+    {
+        let found = try self.known(name) else {
+            self.vm.exception = EMPTY
+            return None
+        }
+        let v = found?
+        var told = Told {}
+        if v.string() is Some(text) {
+            let chars = try self.vm.chars(text) else {
+                self.vm.exception = EMPTY
+                return None
+            }
+            let Narrow(plain) = chars else { return None }
+            if ascii_prefix(plain) != plain.len { return None }
+            told.bytes.extend(plain)
+            let k = told.end()
+            return Some((k, move told))
+        }
+        Some((Constant { bits: v.bits }, move told))
+    }
+}
+
+const TEXT_COPIED: u32 = 64
+
+fn settled(mut vm: Vm, key: Key) -> Value?
+    fails Thrown
+{
+    let (box, mutable) = global_lexical(mut vm, key)??
+    let v = box.value
+    if mutable || v == EMPTY { return None }
+    if v.string() is Some(text) { return if text.len <= TEXT_COPIED { Some(v) } else { None } }
+    if v.is_cell() { None } else { Some(v) }
 }
 
 @noinline
@@ -229,6 +273,7 @@ fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
     let (memo, covered) = (vm.later.memo, vm.later.covered)
     let stack = room(vm)
     var made = held_at<Compiled>(vm.later.begin() as u64)
+    provide World = Realm { vm: mut vm }
     let refusal = if try made.one_more(f, stack) is Err(e) {
         Some(refused(mut vm, Gc.at(c.source.bits), e, false))
     } else if try body_noted(mut vm, made, c, memo, covered) is Err(e) {
@@ -294,12 +339,19 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
     var told = Told {}
     var free: Vec<Free> = []
     for x in wait.known() {
-        let value = if x.flags & FREE_MODULE != 0 {
-            Constant.of(Module, x.value.to_int() as u32)
-        } else {
-            told_put(mut told, mut vm, x.value)?
+        var (found, flags) = (x.value, x.flags)
+        if flags & (FREE_GLOBAL | FREE_LITERAL) == FREE_GLOBAL && x.kind == BindKind.Const as u8 {
+            if settled(mut vm, Key { bits: x.name.bits })? is Some(v) {
+                found = v
+                flags += FREE_LITERAL
+            }
         }
-        let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
+        let value = if flags & FREE_MODULE != 0 {
+            Constant.of(Module, found.to_int() as u32)
+        } else {
+            told_put(mut told, mut vm, found)?
+        }
+        let (kind, upvalue) = (x.kind, x.upvalue)
         free.push(Free { name: told_put(mut told, mut vm, x.name)?, value, kind, flags, upvalue })
     }
     work_claim(mut vm, source, c.from as u64, c.to as u64, own as u64)?

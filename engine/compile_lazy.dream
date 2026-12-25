@@ -8,7 +8,7 @@ use compiler.Compiler
 use nested.{HEAD, KNOWN_FAR, KNOWN_WORD, KNOWN_WRITTEN, KnownFunction, known_at}
 use names.{ARGUMENTS, CALLEE, FIRST_OWN, NEW_TARGET, Name, THIS, WITH_OBJECT}
 use compile_eval.BIND_KINDS
-use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver}
+use resolve.{Env, EnvKind, Binding, BindingId, EnvId, FnId, NO_REG, RegionId, Resolver, World}
 use unit.{
     Constant, FALSE, FREE_BOXED, FREE_GLOBAL, FREE_LITERAL, FREE_MODULE, FREE_REASSIGNED, FREE_SELF,
     FREE_TDZ, Free, Function, HOLE, LAZY, NO_UPVALUE, NULL, Span, TRUE, Told, UPVALUE_LAST, Upvalue,
@@ -58,7 +58,8 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (kind, name, literal, global) = (at.kind, self.r.name_at(b), at.literal, at.global)
+        let (kind, name, global) = (at.kind, self.r.name_at(b), at.global)
+        let literal = self.r.literal_at(b)
         var up = b
         var free = Free { name: HOLE, kind: at.kind as u8, flags: 0 }
         if tdz { free.flags = FREE_TDZ }
@@ -94,13 +95,29 @@ impl Compiler {
         needs Alloc
     {
         let at = self.r.at(b)
-        let (literal, global) = (at.literal, at.global)
-        if global { return BindingId {} }
+        let literal = self.r.literal_at(b)
+        if at.global { return BindingId {} }
         let itself = self.called_itself(f, b)
         if itself == f { return BindingId {} }
         if itself.is_some() { return self.r.fns[itself.at as usize].callee_b }
         let known = literal.is_some() && !tdz && self.const_value(literal).is_some()
         if known { BindingId {} } else { b }
+    }
+
+    pub fn settle(mut self, f: FnId)
+        needs Alloc, World
+    {
+        let list = self.r.fns[f.at as usize].free
+        for i in 0..list.len as usize / 2 {
+            let b = BindingId { at: self.r.pool.of(list)[i * 2] }
+            let at = self.r.at(b)
+            if !at.global || at.kind != Const || at.literal.is_some() { continue }
+            let name = self.r.tree.name_bytes(self.r.name_at(b))
+            if World.settled(name) is Some((v, told)) {
+                let literal = self.r.literal_node(v, told)
+                self.r.bindings[b.at as usize].literal = literal
+            }
+        }
     }
 
     pub fn give(mut self, f: FnId)
@@ -224,6 +241,7 @@ impl Compiler {
         for i in 0..list.len / 2 {
             let b = BindingId { at: list[i * 2] }
             let name = self.r.name_at(b)
+            let once = self.r.literal_at(b).is_some()
             let b = self.r.at(b)
             if b.kind == Callee { continue }
             if name.at < FIRST_OWN && name.at >= WITH_OBJECT.at { return false }
@@ -234,7 +252,7 @@ impl Compiler {
                 if at as usize >= KNOWN_FAR { return false }
                 at << 2
             }
-            let written = b.reassigned && b.boxed ||
+            let written = b.reassigned && b.boxed && !once ||
                 b.kind == Arguments &&
                     self.r.fn_at(self.r.envs[b.env.at as usize].fn_id).args_escape
             self.unit.known.push(word | if written { KNOWN_WRITTEN } else { 0 })
@@ -292,7 +310,7 @@ impl Resolver {
         id
     }
 
-    fn literal_node(mut self, c: Constant, told: Told) -> Id
+    pub fn literal_node(mut self, c: Constant, told: Told) -> Id
         needs Alloc
     {
         let what = if c.as_number() is Some(f) {
