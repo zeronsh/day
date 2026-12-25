@@ -1,10 +1,13 @@
 @trusted
 
+use frame.Table
 use halt.Halt
 use platform.sleep_on_for
-use raw.{atom_load, atom_put_nth, atom_store, load_nth}
+use raw.{atom_load, atom_store}
 use std.intrinsics.{addr_of, addr_of_mut, atomic_load, atomic_store}
 use std.sync.fence
+use step.Handler
+use table.spread_to
 use value.{EMPTY, Value}
 
 const PASSED: i64 = 1
@@ -16,7 +19,7 @@ pub struct Stop {
     previous: usize = 0
     stack_limit: u64 = 0
     native_limit: u64 = 0
-    handlers: u64 = 0
+    handlers: Table<Handler> = Table { at: 0 }
     pub caught: u64 = 0
     deadline: i64 = 0
     wake: u32 = 0
@@ -30,12 +33,6 @@ pub struct Stop {
     pub limit: i64 = 0
     pub floor: usize = 0
     top: u64 = 0
-    usual: Usual = Usual {}
-}
-
-pub struct Usual {
-    pub at: u64 = 0
-    pub count: u64 = 0
 }
 
 pub struct Limits {
@@ -63,12 +60,11 @@ pub fn offset_told(offset: usize) { own_stop_offset(offset) }
 fn seen(flag: ptr<u32>) -> u32 { atom_load<u32>(flag.address() as u64) }
 
 impl Stop {
-    pub fn open(mut self, limits: Limits, handlers: u64, usual: Usual, caught: u64) {
+    pub fn open(mut self, limits: Limits, handlers: Table<Handler>, caught: u64) {
         self.stack_limit = limits.stack
         self.native_limit = limits.native
         self.top = limits.top
         self.handlers = handlers
-        self.usual = usual
         self.caught = caught
     }
     pub fn shared(self) -> (u64, u64) {
@@ -105,9 +101,7 @@ impl Stop {
         atomic_store(addr_of_mut(mut self.cut[0]), 0)
         atomic_store(addr_of_mut(mut self.armed), 0)
         self.loosen()
-        for i in 0..self.usual.count {
-            atom_put_nth<u64>(self.handlers, i, load_nth<u64>(self.usual.at, i))
-        }
+        spread_to(self.handlers)
         fence()
         if self.wanted() { own_arm(addr_of_mut(mut self)) }
     }

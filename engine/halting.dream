@@ -1,6 +1,6 @@
 @trusted
 
-use stop.{Limits, Usual, offset_told}
+use stop.{Limits, offset_told}
 use calls.{FAIL, NEXT_JOB, GONE, NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS, op_unwind}
 use bytecode.Op
 use error_trace.error_new
@@ -11,7 +11,7 @@ use platform.Bounds
 use stale.wiped
 use raw.place_of
 use std.intrinsics.addr_of
-use step.{HANDLERS, Handler, go, jump, op, sync}
+use step.{Handler, go, jump, op, sync}
 use string.text_of_bytes
 use table.TABLE
 use value.Value
@@ -32,8 +32,7 @@ pub fn stop_open(mut vm: Vm) {
         native: addr_of(vm.native_limit).address() as u64
         top: vm.stack + (STACK_SLOTS - STACK_SLACK) * 8
     }
-    let usual = Usual { at: table_of(TABLE).at, count: HANDLERS as u64 }
-    vm.stop.open(limits, vm.handlers.at, usual, table_of([Handler { run: op_interrupt }]).word(0))
+    vm.stop.open(limits, vm.handlers, table_of([Handler { run: op_interrupt }]).word(0))
     offset_told(addr_of(vm.stop).address() - place_of(vm) as usize)
 }
 

@@ -43,8 +43,9 @@ use quick_loop.op_loop_step
 use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
 use fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add}
-use frame.table_of
+use frame.{Table, table_of}
 use peephole.{takes_turns, trusts_either, trusts_first}
+use raw.{atom_put_nth, place}
 use step.{HANDLERS, Handler, op, sync, jump}
 use throw.{op_throw_error, type_error}
 
@@ -324,62 +325,76 @@ comptime fn handlers() -> [Handler; 256] {
     t
 }
 
-comptime fn given<const HELD: usize>(mut t: [Handler; HANDLERS]) {
+const MARKED: usize = 56
+
+struct Marked {
+    n: usize = 0
+    places: [u16; MARKED] = [0; MARKED]
+    run: [Handler; MARKED] = [Handler { run: op_missing }; MARKED]
+}
+
+impl Marked {
+    comptime fn put(mut self, at: usize, handler: Handler) {
+        self.places[self.n] = at as u16
+        self.run[self.n] = handler
+        self.n += 1
+    }
+}
+
+comptime fn given<const HELD: usize>(mut t: Marked) {
     let at = HELD * 256
-    t[at + Op.Add as usize] = Handler { run: arith<ADD, RR, HELD> }
-    t[at + Op.Sub as usize] = Handler { run: arith<SUB, RR, HELD> }
-    t[at + Op.Mul as usize] = Handler { run: arith<MUL, RR, HELD> }
-    t[at + Op.AddL as usize] = Handler { run: held<ADD, RR, false, HELD> }
-    t[at + Op.AddR as usize] = Handler { run: held<ADD, RR, true, HELD> }
-    t[at + Op.SubL as usize] = Handler { run: held<SUB, RR, false, HELD> }
-    t[at + Op.SubR as usize] = Handler { run: held<SUB, RR, true, HELD> }
-    t[at + Op.MulL as usize] = Handler { run: held<MUL, RR, false, HELD> }
-    t[at + Op.MulR as usize] = Handler { run: held<MUL, RR, true, HELD> }
-    t[at + Op.GetElem as usize] = Handler { run: get_elem<HELD> }
+    t.put(at + Op.Add as usize, Handler { run: arith<ADD, RR, HELD> })
+    t.put(at + Op.Sub as usize, Handler { run: arith<SUB, RR, HELD> })
+    t.put(at + Op.Mul as usize, Handler { run: arith<MUL, RR, HELD> })
+    t.put(at + Op.AddL as usize, Handler { run: held<ADD, RR, false, HELD> })
+    t.put(at + Op.AddR as usize, Handler { run: held<ADD, RR, true, HELD> })
+    t.put(at + Op.SubL as usize, Handler { run: held<SUB, RR, false, HELD> })
+    t.put(at + Op.SubR as usize, Handler { run: held<SUB, RR, true, HELD> })
+    t.put(at + Op.MulL as usize, Handler { run: held<MUL, RR, false, HELD> })
+    t.put(at + Op.MulR as usize, Handler { run: held<MUL, RR, true, HELD> })
+    t.put(at + Op.GetElem as usize, Handler { run: get_elem<HELD> })
 }
 
-comptime fn given_first(mut t: [Handler; HANDLERS]) {
-    t[256 + Op.AddI as usize] = Handler { run: arith<ADD, RI, 1> }
-    t[256 + Op.SubI as usize] = Handler { run: arith<SUB, RI, 1> }
-    t[256 + Op.BitAndI as usize] = Handler { run: arith<AND, RI, 1> }
-    t[256 + Op.ShrI as usize] = Handler { run: arith<SHR, RI, 1> }
-    t[256 + Op.ShlI as usize] = Handler { run: arith<SHL, RI, 1> }
-    t[256 + Op.GetPropInline as usize] = Handler { run: get_prop_inline<1> }
-    t[256 + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<1> }
-    t[256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<1> }
+comptime fn given_first(mut t: Marked) {
+    t.put(256 + Op.AddI as usize, Handler { run: arith<ADD, RI, 1> })
+    t.put(256 + Op.SubI as usize, Handler { run: arith<SUB, RI, 1> })
+    t.put(256 + Op.BitAndI as usize, Handler { run: arith<AND, RI, 1> })
+    t.put(256 + Op.ShrI as usize, Handler { run: arith<SHR, RI, 1> })
+    t.put(256 + Op.ShlI as usize, Handler { run: arith<SHL, RI, 1> })
+    t.put(256 + Op.GetPropInline as usize, Handler { run: get_prop_inline<1> })
+    t.put(256 + Op.GetPropOOL as usize, Handler { run: get_prop_ool<1> })
+    t.put(256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<1> })
 }
 
-comptime fn second_copies(mut t: [Handler; HANDLERS]) {
-    t[512 + Op.AddI as usize] = Handler { run: arith<ADD, RI, 2> }
-    t[512 + Op.SubI as usize] = Handler { run: arith<SUB, RI, 2> }
-    t[768 + Op.AddI as usize] = Handler { run: arith<ADD, RI, 1> }
-    t[768 + Op.SubI as usize] = Handler { run: arith<SUB, RI, 1> }
-    t[768 + Op.GetElem as usize] = Handler { run: get_elem<3> }
+comptime fn second_copies(mut t: Marked) {
+    t.put(512 + Op.AddI as usize, Handler { run: arith<ADD, RI, 2> })
+    t.put(512 + Op.SubI as usize, Handler { run: arith<SUB, RI, 2> })
+    t.put(768 + Op.AddI as usize, Handler { run: arith<ADD, RI, 1> })
+    t.put(768 + Op.SubI as usize, Handler { run: arith<SUB, RI, 1> })
+    t.put(768 + Op.GetElem as usize, Handler { run: get_elem<3> })
 }
 
-comptime fn paired(mut t: [Handler; HANDLERS]) {
-    t[3 * 256 + Op.Add as usize] = Handler { run: op_add_whole }
-    t[3 * 256 + Op.BitAndI as usize] = Handler { run: op_masked_element }
+comptime fn paired(mut t: Marked) {
+    t.put(768 + Op.Add as usize, Handler { run: op_add_whole })
+    t.put(768 + Op.BitAndI as usize, Handler { run: op_masked_element })
 }
 
-comptime fn copies<const C: usize>(mut t: [Handler; HANDLERS]) {
-    t[C * 256 + Op.Mov as usize] = Handler { run: mov<C> }
-    t[C * 256 + Op.GetUp as usize] = Handler { run: get_up<C> }
-    t[C * 256 + Op.GetUpVal as usize] = Handler { run: get_up_value<C> }
-    t[C * 256 + Op.GetBox as usize] = Handler { run: get_box<C> }
-    t[C * 256 + Op.GetGlobalBox as usize] = Handler { run: get_global_box<C> }
+comptime fn copies<const C: usize>(mut t: Marked) {
+    t.put(C * 256 + Op.Mov as usize, Handler { run: mov<C> })
+    t.put(C * 256 + Op.GetUp as usize, Handler { run: get_up<C> })
+    t.put(C * 256 + Op.GetUpVal as usize, Handler { run: get_up_value<C> })
+    t.put(C * 256 + Op.GetBox as usize, Handler { run: get_box<C> })
+    t.put(C * 256 + Op.GetGlobalBox as usize, Handler { run: get_global_box<C> })
 }
 
-comptime fn property_copies<const C: usize>(mut t: [Handler; HANDLERS]) {
-    t[C * 256 + Op.GetPropInline as usize] = Handler { run: get_prop_inline<C> }
-    t[C * 256 + Op.GetPropOOL as usize] = Handler { run: get_prop_ool<C> }
-    t[C * 256 + Op.GetPropProto as usize] = Handler { run: get_prop_proto<C> }
+comptime fn property_copies<const C: usize>(mut t: Marked) {
+    t.put(C * 256 + Op.GetPropInline as usize, Handler { run: get_prop_inline<C> })
+    t.put(C * 256 + Op.GetPropOOL as usize, Handler { run: get_prop_ool<C> })
+    t.put(C * 256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<C> })
 }
 
-comptime fn spread() -> [Handler; HANDLERS] {
-    let first = handlers()
-    var t = [Handler { run: op_missing }; HANDLERS]
-    for i in 0..HANDLERS { t[i] = first[i % 256] }
+comptime fn marked() -> Marked {
+    var t = Marked {}
     given<1>(mut t)
     given<2>(mut t)
     given_first(mut t)
@@ -393,7 +408,32 @@ comptime fn spread() -> [Handler; HANDLERS] {
     t
 }
 
-pub const TABLE: [Handler; HANDLERS] = spread()
+comptime fn spread() -> [Handler; HANDLERS] {
+    let (first, few) = (handlers(), marked())
+    var t = [Handler { run: op_missing }; HANDLERS]
+    for i in 0..HANDLERS { t[i] = first[i % 256] }
+    for i in 0..MARKED { t[few.places[i] as usize] = few.run[i] }
+    t
+}
+
+comptime fn packed() -> [Handler; 256 + MARKED] {
+    let (first, few) = (handlers(), marked())
+    var t = [Handler { run: op_missing }; 256 + MARKED]
+    for i in 0..256usize { t[i] = first[i] }
+    for i in 0..MARKED { t[256 + i] = few.run[i] }
+    t
+}
+
+pub const WHOLE: [Handler; HANDLERS] = spread()
+pub const TABLE: [Handler; 256 + MARKED] = packed()
+const PLACES: [u16; MARKED] = marked().places
+
+@noinline
+pub fn spread_to(to: Table<Handler>) {
+    let from = table_of(TABLE)
+    for i in 0..HANDLERS as u64 { atom_put_nth<u64>(to.at, i, from.word(i % 256)) }
+    for i in 0..MARKED { atom_put_nth<u64>(to.at, PLACES[i] as u64, from.word(256 + i as u64)) }
+}
 
 fn copies_only(op: Op) -> bool {
     match op {
@@ -420,7 +460,7 @@ fn reads_last(op: Op, mark: usize) -> bool {
 }
 
 test "a marked row differs from the plain one only where the mark is proven" {
-    let table = table_of(TABLE)
+    let table = table_of(WHOLE)
     let missing = table_of([Handler { run: op_missing }]).word(0)
     for byte in 0..256usize {
         let plain = table.word(byte as u64)
@@ -435,4 +475,11 @@ test "a marked row differs from the plain one only where the mark is proven" {
         }
         if OPS.at(byte) is Some(op) && plain == missing && op != Tier { panic("{op:?} is missing") }
     }
+}
+
+test "the packed table spreads to the whole one" {
+    var room = [0u64; HANDLERS]
+    let to = Table<Handler> { at: place(room) }
+    spread_to(to)
+    for i in 0..HANDLERS as u64 { expect to.word(i) == table_of(WHOLE).word(i) }
 }

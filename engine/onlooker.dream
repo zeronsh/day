@@ -11,7 +11,7 @@ use property.{
 }
 use shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
 use step.{HANDLERS, Handler, callee_of, op}
-use table.TABLE
+use table.WHOLE
 use value.{EMPTY, NOT_CELL, TAG_INT, Value}
 use vm.Vm
 
@@ -72,7 +72,7 @@ fn apart(op: Op) -> Op {
 }
 
 pub fn steps_apart(vm: Vm) {
-    let (seen, whole) = (vm.handlers, table_of(TABLE))
+    let (seen, whole) = (vm.handlers, table_of(WHOLE))
     for i in 0..HANDLERS as u64 {
         let byte = i % 256
         let op = OPS.at(byte as usize)
@@ -85,7 +85,7 @@ fn looked<const MARK: usize>() {
     look(vm, i, pc, r, k, d, MARK, last, acc.to_bits())
     if t != TAG_INT || m != NOT_CELL { panic("a constant register was lost") }
     let at = i.bits % 256 + MARK as u64 * 256
-    become table_of(TABLE).entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    become table_of(WHOLE).entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 fn count(d: Table<Handler>, what: u64) { d.put_word(what, d.word(what) + 1) }
