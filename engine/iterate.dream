@@ -1,4 +1,4 @@
-use layout.{TYPED_ARRAY, TypedArray}
+use layout.{Cell, TYPED_ARRAY, TypedArray}
 use raw.Spot
 use typed_kernels.to_values
 use buffer.OUTSIDE
@@ -574,12 +574,17 @@ pub fn array_spread(mut vm: Vm, list: Gc<Object>, v: Value)
 pub fn pair_quick(mut vm: Vm, a: Value, b: Value) -> Gc<Object>? {
     let head = vm.array_header
     if unlikely(head == 0) { return None }
-    let o: Gc<Object> = vm.heap.bump_run(3, 3, head)?.to()
+    Some(pair_in(vm.heap.bump_run(3, 3, head)?, a, b))
+}
+
+@inline
+pub fn pair_in(cell: Gc<Cell>, a: Value, b: Value) -> Gc<Object> {
+    let o: Gc<Object> = cell.to()
     let to = Regs { at: o.bits + 24 }
     o.now().bf = to.at as usize
     to.set_link(1, Value { bits: 2 | 3 << 32 })
     to.put(0, a)
     to.put(1, b)
     to.put(2, EMPTY)
-    Some(o)
+    o
 }

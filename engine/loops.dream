@@ -13,7 +13,7 @@ use generator.op_gen_iterate
 use iterate.{
     Iterate, array_at, array_spread, iterate_append, iterate_close, iterate_end, iterate_open,
     iterate_open_async, iterate_open_sync, iterate_skip, iteration_is_plain, is_plain_array,
-    pair_quick, step_by
+    pair_in, pair_quick, step_by
 }
 use layout.{
     ARRAY, Collection, Cursor, FUNCTION, Function, Gc, OBJECT, Object, SLOW_ELEMENTS, STRING,
@@ -109,13 +109,6 @@ fn array_item(mut vm: Vm, it: Gc<Cursor>, at: u64, t: u64) -> Value {
     if pair_quick(mut vm, Value { bits: t | at }, v) is Some(o) { o.value() } else { DONE }
 }
 
-@inline
-fn entry_item(mut vm: Vm, it: Gc<Cursor>, entry: Regs) -> Value {
-    if it.sub == MAP_VALUES { return entry.get(1) }
-    if it.sub != MAP_ENTRIES { return entry.get(0) }
-    if pair_quick(mut vm, entry.get(0), entry.get(1)) is Some(o) { o.value() } else { DONE }
-}
-
 @op
 @cold
 fn op_iterate_other() {
@@ -168,7 +161,15 @@ fn op_iterate_entries() {
     let entries = Regs { at: c.entries }
     while at < end && entries.pick(at *% wide) == EMPTY { at += 1 }
     if at >= end { jump! { op_iter_next_slow } }
-    iterated! { it, at, entry_item(mut vm, it, entries.above(at *% wide)) }
+    let entry = entries.above(at *% wide)
+    var v = entry.get((it.sub == MAP_VALUES) as u16)
+    if it.sub == MAP_ENTRIES {
+        let head = vm.array_header
+        if unlikely(head == 0) { jump! { op_iter_next_slow } }
+        let Some(cell) = vm.heap.bump_run(3, 3, head) else { jump! { op_iter_next_slow } }
+        v = pair_in(cell, v, entry.get(1)).value()
+    }
+    iterated! { it, at, v }
 }
 
 @op
