@@ -13,6 +13,7 @@ use layout.{
     Gc, Rope, STRING, STR_HASHED, STR_LATIN1, STR_ROPE, STR_SLICE, STR_UNIQUE, Slice, Text, Thrown
 }
 use near.{drop_at, lanes_at, look, place, put_at}
+use raw.move_bytes
 use space.{put_word, word_at}
 use std.cpu.{likely, unlikely}
 use throw.range_error
@@ -289,6 +290,11 @@ impl Vm {
         if unlikely(s.is_rope()) { return self.chars_joined(s)? }
         leaf_chars(s)
     }
+    pub fn flat(mut self, s: Gc<Text>)
+        fails Thrown
+    {
+        flatten(mut self, s, s.len as usize)?
+    }
     @noinline
     fn chars_joined(mut self, s: Gc<Text>) -> Chars from s
         fails Thrown
@@ -347,17 +353,31 @@ fn fill(start: u64, end: u64, s: Gc<Text>, wide: bool) {
     while s.is_rope() {
         let (left, right) = (s.to<Rope>().left, s.to<Rope>().right)
         let middle = from +% (left.len as u64 << wide as u32)
-        if left.len > right.len {
-            fill(middle, to, right, wide)
+        let from_right = !right.is_rope() || left.is_rope() && left.len > right.len
+        let (part, start, end) = if from_right { (right, middle, to) } else { (left, from, middle) }
+        if unlikely(part.is_rope()) {
+            fill(start, end, part, wide)
+        } else {
+            leaf_laid(end, part, wide)
+        }
+        if from_right {
             to = middle
             s = left
         } else {
-            fill(from, middle, left, wide)
             from = middle
             s = right
         }
     }
-    part_alone(to, s.value(), s.len as u64 << wide as u32, wide)
+    leaf_laid(to, s, wide)
+}
+
+@noinline
+fn leaf_laid(end: u64, s: Gc<Text>, wide: bool) {
+    let (head, size) = (word_at(s.bits), s.len as u64 << wide as u32)
+    if size >= 64 && (head & LATIN == 0) == wide {
+        return move_bytes(end -% size, from_of(s, head), size as usize)
+    }
+    part_alone(end, s.value(), size, wide)
 }
 
 @inline

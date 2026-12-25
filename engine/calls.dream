@@ -1,3 +1,4 @@
+use add_text.ROPE_BIT
 use bytecode.{Ins, Op}
 use heap.units_like
 use create.copy_values
@@ -12,11 +13,12 @@ use instance.{instance_alloc, instance_find, instance_is_current, instance_near,
 use loops.iterate_give_up
 use layout.{
     BOUND_FUNCTION, Bound, CLASS_CTOR, CONSTRUCTOR, Cell, Code, FUNCTION, Function, Gc, Instance,
-    Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, Thrown
+    Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, STRING, Thrown
 }
 use platform.on_arm
 use quick.QUICK
 use quick_function.op_call_bound
+use space.word_at
 use std.cpu.{likely, unlikely}
 use roots.scrub
 use halting.stop_throw
@@ -220,7 +222,30 @@ pub fn op_call_quick() {
 
 @op
 @cold
-pub fn op_call_instead() { jump! { op_call_native } }
+pub fn op_call_instead() {
+    let this = r.pick(pc.second(i) as u64 + 4)
+    if this.bits & m == 0 && word_at(this.bits) & ROPE_HEAD == TEXT_KIND {
+        jump! { op_call_flat }
+    }
+    jump! { op_call_native }
+}
+
+const TEXT_KIND: u64 = (STRING as u64) << 32 | ROPE_BIT
+const ROPE_HEAD: u64 = 0xff << 32 | ROPE_BIT
+
+@op
+@noinline
+fn op_call_flat() {
+    let c = r.above(pc.second(i) as u64)
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = c.above(5 + pc.third(i) as u64).at
+    let flat = try vm.flat(Gc.at(c.get(4).bits))
+    let (d, k) = (vm.handlers, Regs { at: r.link(1).bits })
+    let (t, m, acc) = (TAG_INT, NOT_CELL, 0.0)
+    if flat is Err(_) { jump! { op_unwind } }
+    jump! { op_call_quick }
+}
 
 @op
 @noinline
