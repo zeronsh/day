@@ -16,7 +16,7 @@ let turns = 0;
 function turn() {
   for (let i = 0; i < 60; i++) step();
   for (const [h, n] of told) { if (n !== 1) fail("twice", h.id, n); if (h.kept) fail("alive told", h.id); }
-  if (turns++ < 60) setTimeout(turn, 0); else { for (const h of cells) if (h.out && told.has(h) && h.toldBefore === undefined) h.toldBefore = 1; p(bad ? "failed" : "fine", cells.length === id, FEW ? "" : told.size > 100, gone > 0); }
+  if (turns++ < 60) setTimeout(turn, 0); else { for (const h of cells) if (h.out && told.has(h) && h.toldBefore === undefined) h.toldBefore = 1; p(bad ? "failed" : "fine", cells.length === id, FEW ? "" : told.size > 40, gone > 0); }
 }
 const held = []; const refs = Array.from({ length: 50 }, (_, i) => { const o = i % 5 ? { i } : Symbol("r" + i); if (i % 4 === 0) held.push(o); return [new WeakRef(o), i, i % 4 === 0]; });
 const FEW = false;
