@@ -116,10 +116,11 @@ base64_decode :: proc "contextless" (s: []u8, dst: []u8, limit: int, url: bool, 
 	}
 	for {
 		if have == 0 {
-			for i + 16 <= n && o + 16 <= len(dst) && o + 12 <= limit {
+			for i + 16 <= n && o + 12 <= min(len(dst), limit) {
 				v, good := decode_vector(load(Bytes16, &s[i]), url)
 				if !good { break }
-				store(&dst[o], v)
+				intrinsics.unaligned_store((^u64)(&dst[o]), simd.extract(transmute(#simd[2]u64)v, 0))
+				intrinsics.unaligned_store((^u32)(&dst[o + 8]), simd.extract(transmute(Words4)v, 2))
 				i, o = i + 16, o + 12
 				read = i
 				if o == limit { return read, o, true }
