@@ -1,10 +1,11 @@
 use bounds.Bounds
+use ast.NO_FUNC
 use ast.{
     ClassId, DIRECT_EVAL, Decl, DeclId, DeclKind, Func, FuncId, FuncKind, Id, List, Node, OWN_NAME,
     Pair, PropKind, Scope, ScopeId, ScopeKind, Tree, What, put, widen
 }
 use platform.pages_give_back
-use raw.{here, place}
+use raw.{here, place, taken_out}
 use lexer.{Bad, Tok, Token, at, skip_line, tok_of}
 use nested.{known_at, own_length}
 use names.{ARGUMENTS, EVAL, LET, Name, Text}
@@ -87,6 +88,8 @@ pub struct FnState {
     pub allow_super_prop: bool = false
     pub allow_super_call: bool = false
 }
+
+pub const NO_STATE: FnState = FnState {}
 
 pub struct Label {
     pub name: Name
@@ -197,7 +200,7 @@ impl Parser {
             cover: NO_POS,
             scope: ScopeId {},
             floor: here() -| stack,
-            now: FnState {},
+            now: NO_STATE,
             tree: Tree.new(text, span),
             buf: [],
             stack: [],
@@ -951,24 +954,24 @@ impl Parser {
         fails Bad
     {
         let open = self.tok.pos
-        let func = self.new_func(Func {
-            pos,
-            params_pos: open,
-            name: name.name,
-            kind,
-            is_async,
-            is_generator
-        })
+        var made: Func = taken_out(place(NO_FUNC))
+        made.pos = pos
+        made.params_pos = open
+        made.name = name.name
+        made.kind = kind
+        made.is_async = is_async
+        made.is_generator = is_generator
+        let func = self.new_func(move made)
         let method = kind != Normal
         let (scope, strict) = (self.scope, self.strict)
-        let outer = self.enter(func, FnState {
-            is_async,
-            is_gen: is_generator,
-            can_return: true,
-            allow_new_target: true,
-            allow_super_prop: method,
-            allow_super_call: kind == DerivedCtor
-        })
+        var state = NO_STATE
+        state.is_async = is_async
+        state.is_gen = is_generator
+        state.can_return = true
+        state.allow_new_target = true
+        state.allow_super_prop = method
+        state.allow_super_call = kind == DerivedCtor
+        let outer = self.enter(func, state)
         if self.pass_known(func)? {
             self.leave(outer)
             return func
@@ -1137,15 +1140,18 @@ impl Parser {
             Module => (Module, Module)
             Eval => (Eval, Eval)
         }
-        let func = self.new_func(Func { kind, simple_params: true })
+        var made: Func = taken_out(place(NO_FUNC))
+        made.kind = kind
+        made.simple_params = true
+        let func = self.new_func(move made)
         self.tree.root = func
-        let outer = self.enter(func, FnState {
-            is_async: self.module || options.allow_await,
-            no_arguments: options.in_class_field,
-            allow_new_target: options.allow_new_target,
-            allow_super_prop: options.allow_super_prop,
-            allow_super_call: options.allow_super_call
-        })
+        var state = NO_STATE
+        state.is_async = self.module || options.allow_await
+        state.no_arguments = options.in_class_field
+        state.allow_new_target = options.allow_new_target
+        state.allow_super_prop = options.allow_super_prop
+        state.allow_super_call = options.allow_super_call
+        let outer = self.enter(func, state)
         self.root_scope(func, scope_kind)
         if options.goal != FunctionBody && self.text.starts_with(b"#!") {
             self.pos = skip_line(self.text, 2)
@@ -1184,12 +1190,14 @@ impl Parser {
         needs Alloc
         fails Bad
     {
-        let outer = self.new_func(Func { pos: form.pos })
-        self.enter(outer, FnState {
-            allow_new_target: true,
-            allow_super_prop: true,
-            allow_super_call: true
-        })
+        var made: Func = taken_out(place(NO_FUNC))
+        made.pos = form.pos
+        let outer = self.new_func(move made)
+        var state = NO_STATE
+        state.allow_new_target = true
+        state.allow_super_prop = true
+        state.allow_super_call = true
+        self.enter(outer, state)
         self.root_scope(outer, Script)
         self.pos = min(form.params_pos as usize, self.text.len)
         self.lex_next()?

@@ -1,10 +1,12 @@
+use ast.NO_FUNC
 use ast.{
     BinaryOp, Class, ClassId, DIRECT_EVAL, FuncId, FuncKind, Func, Id, List, LogicalOp, PropKind,
     ScopeId, USES_ARGS, USES_NEW_TARGET, USES_SUPER, USES_THIS, UnaryOp, What, put
 }
 use lexer.{Bad, Tok, Token}
 use names.{ARGUMENTS, CONSTRUCTOR, EVAL, Name, PROTO, PROTOTYPE, STATIC, Text}
-use parser.{MOSTLY_CALLED, Block, FnState, Mention, NO_POS, Parser, PrivateDecl, set}
+use raw.{place, taken_out}
+use parser.{MOSTLY_CALLED, Block, FnState, Mention, NO_POS, NO_STATE, Parser, PrivateDecl, set}
 
 const IN: u32 = 8
 
@@ -1147,21 +1149,26 @@ impl Parser {
                 "Illegal await-expression in formal parameters of async function"
             )
         }
-        let func = self.new_func(Func { pos, params_pos: pos, kind: Arrow, is_async })
+        var made: Func = taken_out(place(NO_FUNC))
+        made.pos = pos
+        made.params_pos = pos
+        made.kind = Arrow
+        made.is_async = is_async
+        let func = self.new_func(move made)
         let (outer_scope, outer_strict) = (self.scope, self.strict)
         let scope = self.new_scope(FunctionParams, func, outer_scope)
         self.tree.funcs[func.at as usize].param_scope = scope
         self.tree.scopes[scope.at as usize].has_direct_eval = uses & DIRECT_EVAL != 0
         self.adopt_scopes(scopes, before.func, func, scope)
-        let outer = self.enter(func, FnState {
-            is_async,
-            can_return: true,
-            uses,
-            no_arguments: before.no_arguments,
-            allow_new_target: before.allow_new_target,
-            allow_super_prop: before.allow_super_prop,
-            allow_super_call: before.allow_super_call
-        })
+        var state = NO_STATE
+        state.is_async = is_async
+        state.can_return = true
+        state.uses = uses
+        state.no_arguments = before.no_arguments
+        state.allow_new_target = before.allow_new_target
+        state.allow_super_prop = before.allow_super_prop
+        state.allow_super_call = before.allow_super_call
+        let outer = self.enter(func, state)
         self.scope = scope
         self.arrow_params(func, mark)?
         if self.pass_known(func)? {
@@ -1590,12 +1597,12 @@ impl Parser {
     {
         var func = known
         if known.is_none() {
-            func = self.new_func(Func {
-                pos: self.tok.pos,
-                kind,
-                is_strict: true,
-                simple_params: true
-            })
+            var made: Func = taken_out(place(NO_FUNC))
+            made.pos = self.tok.pos
+            made.kind = kind
+            made.is_strict = true
+            made.simple_params = true
+            func = self.new_func(move made)
             let scope = self.new_scope(FunctionBody, func, self.scope)
             self.tree.funcs[func.at as usize].param_scope = scope
             self.tree.funcs[func.at as usize].body_scope = scope
