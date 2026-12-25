@@ -138,13 +138,27 @@ pub fn plain_end(text: [u8], from: usize) -> usize
     seek<Special>(text, from)
 }
 
-@noinline
+@inline
 pub fn string_scan(text: [u8], from: usize) -> Body
     requires from <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
 {
-    var (i, dropped, wide) = (from, 0usize, false)
+    var end = from
+    if text.len - from > LANES && Special.stops(look(text, from)) == 0 {
+        end = plain_end(text, from + LANES)
+        if likely(at(text, end) == QUOTE) { return Body { end, units: end - from, wide: false } }
+    }
+    string_rest(text, from, end)?
+}
+
+@noinline
+fn string_rest(text: [u8], from: usize, first: usize) -> Body
+    requires from <= first && first <= text.len
+    ensures from <= result.end && result.end < text.len && result.units <= result.end - from
+    fails JsonError
+{
+    var (i, dropped, wide) = (first, 0usize, false)
     while i < text.len
         invariant from <= i && i <= text.len
         decreases text.len - i

@@ -717,7 +717,10 @@ fn ascii_units(units: [u16]) -> usize
 }
 
 @noinline
-pub fn is_latin1(units: [u16]) -> bool { wide_reach(units, 0xff) == units.len }
+pub fn is_latin1(units: [u16]) -> bool {
+    if units.len >= 8 && Simd<u16, 8>.load(units).lanes_gt(Simd.splat(0xff)).any() { return false }
+    wide_reach(units, 0xff) == units.len
+}
 
 @inline
 fn widen_two<const N: usize>(from: [u8], mut to: [u16])
