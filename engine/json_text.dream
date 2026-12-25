@@ -138,38 +138,24 @@ pub fn plain_end(text: [u8], from: usize) -> usize
     seek<Special>(text, from)
 }
 
-@inline
+@noinline
 pub fn string_scan(text: [u8], from: usize) -> Body
     requires from <= text.len
     ensures from <= result.end && result.end < text.len && result.units <= result.end - from
     fails JsonError
 {
-    let end = plain_end(text, from)
-    if likely(at(text, end) == QUOTE) { return Body { end, units: end - from, wide: false } }
-    string_rest(text, from, end)?
-}
-
-@noinline
-fn string_rest(text: [u8], from: usize, first: usize) -> Body
-    requires from <= first && first <= text.len
-    ensures from <= result.end && result.end < text.len && result.units <= result.end - from
-    fails JsonError
-{
-    var (i, dropped, wide) = (first, 0usize, false)
+    var (i, dropped, wide) = (from, 0usize, false)
     while i < text.len
         invariant from <= i && i <= text.len
         decreases text.len - i
     {
-        let (step, count) = plain_escapes(text, i)
-        if step != 0 && step < text.len - i {
-            i += step
-            dropped = dropped +% count
-            if text[i] == b'"' { return Body { end: i, units: i - from -| dropped, wide } }
-            continue
-        }
         let base = i
         var found = Special.stops(look(text, base))
         i += min(LANES, text.len - i)
+        if found == 0 {
+            i = plain_end(text, i)
+            continue
+        }
         while found != 0
             invariant from <= base && base < i && i <= text.len
         {
@@ -189,30 +175,6 @@ fn string_rest(text: [u8], from: usize, first: usize) -> Body
         }
     }
     fail End
-}
-
-@noinline
-fn plain_escapes(text: [u8], from: usize) -> (usize, usize)
-    requires from <= text.len
-    ensures result.0 <= 32
-{
-    let v = look<u8, 32>(text, from)
-    let slashes = v.lanes_eq(lanes(92)).mask()
-    let after = slashes << 1
-    let odd = slashes & 0xaaaa_aaaa & ~after
-    let taken = (0x5555_5555 ^ (odd +% slashes) << 1) & after
-    let ends = special(v).mask() & ~slashes & ~taken
-    let open = (slashes & ~taken) >> 31
-    let step = min(ends.trailing_zeros(), 32 - open)
-    var left = taken & ((1u64 << step) - 1) as u32
-    let count = left.count_ones() as usize
-    while left != 0
-        decreases left
-    {
-        if meaning(peek(text, from +% left.trailing_zeros() as usize) as u32) == 0 { return (0, 0) }
-        left = left & left - 1
-    }
-    (step as usize, count)
 }
 
 @inline
@@ -486,6 +448,21 @@ pub fn unescape<S: Letter, D: Letter>(text: [u8], whole: [S], mut to: [D])
         }
         i = i +% left
         k += left
+    }
+    while to.len - k > 8
+        invariant k <= to.len
+    {
+        look<S, 8>(whole, i).to<D>().store(mut to[k..])
+        let step = look<u8, 8>(text, i).lanes_eq(lanes(92)).mask().trailing_zeros() as usize
+        if step >= 8 {
+            i = i +% 8
+            k += 8
+            continue
+        }
+        let (unit, read) = unescaped(text, i +% step)
+        to[k + step] = D.of(unit)
+        i = i +% (step + read)
+        k += step + 1
     }
     while k < to.len
         decreases to.len - k
