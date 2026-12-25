@@ -4,7 +4,7 @@ use layout.{
     PROP_TABLE, MAP, NATIVE_FUNCTION, OBJECT, OWN_ELEMENTS, SET, SHAPE, SHAPE_MANY_CHILDREN,
     SPARSE_CAP, STRING, STR_ROPE, STR_SLICE
 }
-use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, cell_start}
+use sizes.{BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, GRANULE, WORD_BYTES, Words, cell_start}
 use space.{Row, any_inside, fetch_soon, half_at, ids_inside, put_word, word_at}
 use std.cpu.{likely, unlikely}
 use unit.Kind
@@ -577,7 +577,8 @@ impl Heap {
         put_word(cell, word_at(cell) | (GC_PENDING as u64) << 48)
         self.cycle.overflowed = true
     }
-    pub fn mark_words(mut self, from: u64, count: u64) {
+    pub fn mark_words(mut self, from: u64, words: Words) {
+        let count = words.n
         if count > LONG && mark_later(mut self, from, from + count * 8, TAG_VALUES) { return }
         let m = marker_of(self)
         let n = self.stack.len
@@ -588,10 +589,10 @@ impl Heap {
                 m.row(n, from, count as usize)
             })
         }
-        self.mark_each(from, count)
+        self.mark_each(from, words)
     }
-    pub fn mark_each(mut self, from: u64, count: u64) {
-        for i in 0..count { self.mark(word_at(from + i * 8)) }
+    pub fn mark_each(mut self, from: u64, words: Words) {
+        for i in 0..words.n { self.mark(word_at(from + i * 8)) }
     }
     pub fn storage_at(self, at: u64) -> u64 {
         let off = self.offset(at)

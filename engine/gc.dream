@@ -18,7 +18,7 @@ use roots.{ran_out, roots_drop_dead, roots_forget, roots_mark, roots_trim, stack
 use stale.wipe_ask
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASS_LEAF, CLASS_SHAPE, CLASSES, DIRECT_UNITS, GRANULE, MARK_WORDS,
-    SIZED_UNITS, SMALL_MOST, class_for, class_units, units_for
+    SIZED_UNITS, SMALL_MOST, Words, class_for, class_units, units_for
 }
 use space.{ones_in, ones_new, put_word, word_at}
 use std.cpu.{likely, unlikely}
@@ -377,9 +377,9 @@ fn roots_scan(mut vm: Vm) {
     vm.heap.passing.asking = false
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
     let (kept, ready) = (vm.heap.kept.row.at as u64, vm.heap.ready.row.at as u64)
-    vm.heap.mark_each(kept + old as u64 * 8, (vm.heap.kept.len -| old) as u64)
+    vm.heap.mark_each(kept + old as u64 * 8, Words { n: (vm.heap.kept.len -| old) as u64 })
     vm.heap.kept_old = vm.heap.kept.len
-    vm.heap.mark_each(ready, vm.heap.ready.len as u64)
+    vm.heap.mark_each(ready, Words { n: vm.heap.ready.len as u64 })
     roots_mark(mut vm, first)
 }
 

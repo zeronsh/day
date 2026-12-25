@@ -13,6 +13,7 @@ use layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
 use mark.{mark_ids, mark_range}
 use platform.{memory_clear, page_size, pages_clear, pages_give_back, stack_wipe}
 use seen_code.SeenCode
+use sizes.Words
 use space.{bytes_of, place_of, put_word, word_at}
 use halting.stop_throw
 use throw.range_error
@@ -61,7 +62,7 @@ pub fn fields_mark(mut vm: Vm) {
     for part in parts {
         if part.from < from { panic("the heap is damaged") }
         span_mark(mut vm.heap, from, part.from)
-        if part.exact { vm.heap.mark_words(part.from, part.bytes / 8) }
+        if part.exact { vm.heap.mark_words(part.from, Words { n: part.bytes / 8 }) }
         from = part.from + part.bytes
     }
     if vm.atoms.counted {
