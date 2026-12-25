@@ -1,5 +1,8 @@
 use bytecode.Ins
-use calls.{ENTRY_SLOTS, GONE, call, frame_entered, frame_linked, native_low, stack_low, too_deep}
+use calls.{
+    ENTRY_SLOTS, GONE, call, frame_entered, frame_left, frame_linked, native_low, stack_low,
+    too_deep
+}
 use frame.{Pc, Regs}
 use layout.{CLASS_CTOR, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction, Object, Thrown}
 use throw.type_error
@@ -14,6 +17,7 @@ const OTHER: u8 = 2
 
 pub struct Callback {
     pub how: u8
+    is_short: bool = false
     pub argc: u64
     pub wanted: u64
     pub frame: Regs
@@ -49,6 +53,7 @@ pub fn callback_open(mut vm: Vm, f: Value, this: Value, argc: u64) -> Callback
         let code = o.to<Function>().code
         cb.how = SCRIPT
         cb.wanted = max(argc, code.nparams as u64)
+        cb.is_short = cb.wanted == 2
         cb.start = code.start
         cb.frame = frame_linked(mut vm, o.to(), 1 + cb.wanted)?
     } else {
@@ -174,12 +179,16 @@ impl Callback {
         r.put(0, UNDEFINED)
         r.put(1, a)
         r.put(2, b)
-        for j in 3..=self.wanted { r.put(j, UNDEFINED) }
-        if self.how != SCRIPT { return self.run_other(mut vm)? }
+        if !self.is_short {
+            for j in 3..=self.wanted { r.put(j, UNDEFINED) }
+            if self.how != SCRIPT { return self.run_other(mut vm)? }
+        }
         vm.argc = 2
         r.set_link(4, self.f)
-        frame_entered<true>(mut vm, r, self.start, vm.top)?
+        frame_entered<true>(mut vm, r, self.start)?
     }
+    @inline
+    pub fn back(self, mut vm: Vm) { if self.how == SCRIPT { frame_left(mut vm, self.frame) } }
     @inline
     pub fn three(self, mut vm: Vm, a: Value, b: Value, c: Value) -> Value
         fails Thrown

@@ -732,19 +732,24 @@ pub fn frame_open(mut vm: Vm, f: Gc<Function>, this: Value, args: [Value]) -> Re
 pub fn frame_run(mut vm: Vm, r: Regs, pc: Pc) -> Value
     fails Thrown
 {
-    frame_entered<false>(mut vm, r, pc, 0)?
+    frame_entered<false>(mut vm, r, pc)?
 }
 
 @inline
-pub fn frame_entered<const KNOWS_TOP: bool>(mut vm: Vm, r: Regs, pc: Pc, known: u64) -> Value
+pub fn frame_left(mut vm: Vm, r: Regs) {
+    vm.base = r.link(7).bits
+    vm.pc = Pc { at: r.link(6).bits }
+}
+
+@inline
+pub fn frame_entered<const COMES_AGAIN: bool>(mut vm: Vm, r: Regs, pc: Pc) -> Value
     fails Thrown
 {
-    let top = if KNOWS_TOP { known } else { vm.top }
+    let top = vm.top
     let k = Regs { at: r.link(1).bits }
     let none = Ins { bits: 0 }
     let v = next(none, pc, r, vm.handlers, mut vm, k, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
-    vm.base = r.link(7).bits
-    vm.pc = Pc { at: r.link(6).bits }
+    if !COMES_AGAIN { frame_left(mut vm, r) }
     vm.top = top
     if v == GONE { fail Thrown {} }
     v

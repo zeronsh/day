@@ -4,6 +4,7 @@ use layout.{BYTES, Gc, Link, Object, Thrown}
 use raw.room
 use sort.merge_sort
 use space.Row
+use std.cpu.likely
 use string.compare
 use value.Value
 use vm.Vm
@@ -34,7 +35,9 @@ impl Judge {
             barrier_moved(mut vm, Gc.at(self.list.bits))
             barrier_moved(mut vm, Gc.at(self.spare.bits))
             let r = self.by.compared(mut vm, Value { bits: x }, Value { bits: y })?
-            return if r.is_int() { r.to_int() > 0 } else { vm.to_number(r)? > 0.0 }
+            if likely(r.is_int()) { return r.to_int() > 0 }
+            self.by.back(mut vm)
+            return vm.to_number(r)? > 0.0
         }
         let (a, b) = (self.entries.read(x as usize), self.entries.read(y as usize))
         if a.head != b.head { return a.head > b.head }
