@@ -124,9 +124,28 @@ static void images(day_vm *vm) {
 	}
 }
 
+static void narrow(UNUSED day_vm *vm) {
+#ifdef NARROW
+	uint64_t one = 1;
+	union { day_value (*told)(bool); day_value (*wide)(uint64_t); } boolean = {day_boolean};
+	union { day_value (*told)(day_vm *, bool, const uint64_t *, size_t); day_value (*wide)(day_vm *, uint64_t, const uint64_t *, size_t); } big = {day_bigint_words};
+	union { void (*told)(day_vm *, bool); void (*wide)(day_vm *, uint64_t); } allow = {day_set_eval};
+	for (uint64_t b = 0; b < 2; b++) {
+		uint64_t dirty = 0xabcdef0123456700 | b;
+		CHECK(day_equal(vm, boolean.wide(dirty), day_boolean(b)));
+		CHECK(is_text(vm, big.wide(vm, dirty, &one, 1), b ? "-1" : "1"));
+		allow.wide(vm, dirty);
+		day_value made = eval(vm, "eval('1')");
+		if (b) CHECK(day_equal(vm, made, day_number(1)));
+		else CHECK(throws(vm, made, "EvalError: Code generation from strings is not allowed here"));
+	}
+#endif
+}
+
 int main(void) {
 	rooms();
 	day_vm *vm = day_new();
+	narrow(vm);
 	texts(vm);
 	memories(vm);
 	images(vm);

@@ -194,9 +194,9 @@ pub foreign fn day_leave(home: usize, outer: usize) {
     visit_end(mut vm, outer)
 }
 
-pub foreign fn day_set_eval(home: usize, allowed: bool) {
+pub foreign fn day_set_eval(home: usize, allowed: u32) {
     var vm = vm_at(home)
-    vm.eval_denied = !allowed
+    vm.eval_denied = !is_true(allowed)
 }
 
 pub foreign fn day_freeze(home: usize) -> bool {
@@ -506,7 +506,9 @@ pub foreign fn day_undefined() -> u64 { UNDEFINED.bits }
 
 pub foreign fn day_null() -> u64 { NULL.bits }
 
-pub foreign fn day_boolean(value: bool) -> u64 { Value.bool(value).bits }
+fn is_true(given: u32) -> bool { given as u8 != 0 }
+
+pub foreign fn day_boolean(value: u32) -> u64 { Value.bool(is_true(value)).bits }
 
 pub foreign fn day_number(value: f64) -> u64 { Value.number(value).bits }
 
@@ -518,12 +520,12 @@ pub foreign fn day_bigint(home: usize, value: i64) -> u64 {
     finished(mut vm, made)
 }
 
-pub foreign fn day_bigint_words(home: usize, negative: bool, words: usize, count: usize) -> u64 {
+pub foreign fn day_bigint_words(home: usize, negative: u32, words: usize, count: usize) -> u64 {
     var vm = vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let from = spot(words)
-    let made = try bigint_of_limbs(mut vm, from.items<u64>(count), negative)
+    let made = try bigint_of_limbs(mut vm, from.items<u64>(count), is_true(negative))
     finished(mut vm, made)
 }
 
