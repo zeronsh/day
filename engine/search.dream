@@ -1,5 +1,4 @@
-use near.lanes_at
-use space.byte_at
+use near.{lanes_at, load_at, place}
 
 pub const NOWHERE: u64 = u32.MAX as u64
 
@@ -17,27 +16,48 @@ pub fn same_near(a: u64, b: u64, n: u64) -> bool {
     }
 }
 
-macro ends(i: Tokens) -> Code {
-    let (text, w) = (Code.ident("text"), Code.ident("w"))
-    let (first, last) = (Code.ident("first"), Code.ident("last"))
-    quote {
-        lanes_at<u8, 32>($text +% $i).lanes_eq($first) &
-            lanes_at<u8, 32>($text +% $i +% $w -% 1).lanes_eq($last)
-    }
+@inline
+fn lanes_of<const W: usize>(at: u64) -> Simd<u8, 32> {
+    if W == 1 { return Simd.splat(load_at<u8>(at)) }
+    Simd<u16, 16>.splat(load_at<u16>(at)).view_as()
 }
 
 @inline
-pub fn first_near(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
-    ensures result == NOWHERE || result >= from && result <= n -| w
+fn are<const W: usize>(at: u64, all: Simd<u8, 32>) -> Simd<u8, 32> {
+    let v = lanes_at<u8, 32>(at)
+    if W == 1 { return v.lanes_eq(all) }
+    v.view_as<u16, 16>().lanes_eq(all.view_as<u16, 16>()).view_as()
+}
+
+macro ends(i: Tokens) -> Code {
+    let (text, gap) = (Code.ident("text"), Code.ident("gap"))
+    let (first, last) = (Code.ident("first"), Code.ident("last"))
+    quote { are<W>($text +% $i, $first) & are<W>($text +% $i +% $gap, $last) }
+}
+
+const FIRSTS: u32 = 0x5555_5555
+
+@inline
+pub fn first_near<const W: usize>(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
+    ensures result == NOWHERE || result >= from
 {
-    let first: Simd<u8, 32> = Simd.splat(byte_at(wanted))
-    let last: Simd<u8, 32> = Simd.splat(byte_at(wanted +% w -% 1))
+    let gap = w -% W as u64
+    let (first, last) = (lanes_of<W>(wanted), lanes_of<W>(wanted +% gap))
     let end = n -| w +| 1
     var i = from
     while i < end
         invariant i >= from
         decreases end -| i
     {
+        var bits = (ends! { i }).mask()
+        if W == 2 { bits &= FIRSTS }
+        while bits != 0 {
+            let at = i +| bits.trailing_zeros() as u64
+            if at >= end { return NOWHERE }
+            if same_near(text +% at, wanted, w) { return at }
+            bits &= bits -% 1
+        }
+        i +|= 32
         while end -| i >= 128
             invariant i >= from
             decreases end -| i
@@ -46,28 +66,21 @@ pub fn first_near(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
             if (near | ends! { i +% 64 } | ends! { i +% 96 }).any() { break }
             i +|= 128
         }
-        var bits = (ends! { i }).mask()
-        while bits != 0 {
-            let at = i +| bits.trailing_zeros() as u64
-            if at >= end { return NOWHERE }
-            if same_near(text +% at, wanted, w) { return at }
-            bits &= bits -% 1
-        }
-        i +|= 32
     }
     NOWHERE
 }
 
 @inline
-pub fn last_near(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
-    let first: Simd<u8, 32> = Simd.splat(byte_at(wanted))
-    let last: Simd<u8, 32> = Simd.splat(byte_at(wanted +% w -% 1))
-    var end = n -| w +| 1
+pub fn last_near<const W: usize>(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
+    let gap = w -% W as u64
+    let (first, last) = (lanes_of<W>(wanted), lanes_of<W>(wanted +% gap))
+    var end = n -| w +| W as u64
     while end > 0
         decreases end
     {
         let from = end -| 32
         var bits = (ends! { from }).mask() & u32.MAX >> (32 -% (end - from) as u32) % 32
+        if W == 2 { bits &= FIRSTS }
         while bits != 0 {
             let high = 31 -% bits.leading_zeros()
             if same_near(text +% from +% high as u64, wanted, w) { return from +% high as u64 }
@@ -76,4 +89,46 @@ pub fn last_near(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
         end = from
     }
     NOWHERE
+}
+
+pub const STARTS: u8 = 0
+pub const ENDS: u8 = 1
+pub const HOLDS: u8 = 2
+pub const FIRST: u8 = 3
+pub const LAST: u8 = 4
+pub const WIDENED: u64 = 16
+
+@inline
+fn clear_of(text: u64, n: u64, wanted: u64, from: u64) -> u64 {
+    let all = lanes_of<2>(wanted)
+    var i = from
+    while n -| i >= 128
+        decreases n -| i
+    {
+        let near = are<2>(text +% i, all) | are<2>(text +% i +% 32, all)
+        if (near | are<2>(text +% i +% 64, all) | are<2>(text +% i +% 96, all)).any() { break }
+        i +|= 128
+    }
+    i
+}
+
+@noinline
+pub fn near_wide(how: u8, text: u64, n: u64, wanted: u64, w: u64, from: u64, widens: bool) -> u64 {
+    var room: [u16; 16] = [0; 16]
+    var wanted = wanted
+    if widens {
+        lanes_at<u8, 16>(wanted).to<u16>().store(mut room)
+        wanted = place(room)
+    }
+    let (n, w, from) = (n *% 2, w *% 2, from *% 2)
+    let at = if how <= ENDS {
+        let at = if how == ENDS { n -% w } else { from }
+        if same_near(text +% at, wanted, w) { at } else { NOWHERE }
+    } else if how == LAST {
+        last_near<2>(text, n, wanted, w)
+    } else {
+        let from = if w == 2 { clear_of(text, n, wanted, from) } else { from }
+        first_near<2>(text, n, wanted, w, from)
+    }
+    if at == NOWHERE { NOWHERE } else { at / 2 }
 }

@@ -1,14 +1,16 @@
 use add_text.SLICE_HEAD
 use calls.{op_call_instead, op_unwind}
+use frame.Regs
 use layout.{Cell, Gc, NativeFunction, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Slice, Text}
-use near.{drop_at, lanes_at, load_at}
+use near.{drop_at, lanes_at, load_at, place}
 use quick.{STRING_STARTS, STRING_SUBSTR, STRING_SUBSTRING}
-use search.{NOWHERE, first_near, last_near, same_near}
+use search.{ENDS, FIRST, LAST, NOWHERE, WIDENED, first_near, last_near, near_wide, same_near}
 use space.{byte_at, put_word, word_at}
 use std.cpu.{likely, unlikely}
+use std.macros.{Code, Tokens}
 use step.{go, jump, op}
-use string.{NO_INDEX, cut_wide, narrow_head, slice}
-use value.{EMPTY, TRUE, UNDEFINED, Value}
+use string.{NO_INDEX, SLICE_LEAST, cut_wide, narrow_head, slice}
+use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
 
 pub const CODE: usize = 0
@@ -60,6 +62,15 @@ fn wide_unit(head: u64, v: Value, n: u32) -> u32 {
 pub fn narrow_at(s: Gc<Text>) -> u64? {
     let head = word_at(s.bits)
     if leaf_form(head) != NARROW { None } else { Some(bytes_from(head, s.value())) }
+}
+
+pub fn units_in(s: Gc<Text>, mut room: [u16; 16]) -> u64? {
+    let head = word_at(s.bits)
+    let form = leaf_form(head)
+    if form == STRING as u64 { return Some(units_from(head, s.value())) }
+    if form != NARROW || s.len > 16 { return None }
+    lanes_at<u8, 16>(bytes_from(head, s.value())).to<u16>().store(mut room)
+    Some(place(room))
 }
 
 @noinline
@@ -239,14 +250,7 @@ fn cut_ends(n: i64, a: i64, b: Value, how: u8) -> (i64, i64) {
     (from, (if to < 0 { to + n } else { to }).clamp(0, n))
 }
 
-pub const STARTS: u8 = 0
-pub const ENDS: u8 = 1
-pub const HOLDS: u8 = 2
-pub const FIRST: u8 = 3
-pub const LAST: u8 = 4
-
 const SEARCHED: u64 = 1024
-const PROBED: u64 = 256
 
 @inline
 pub fn bytes_from(head: u64, v: Value) -> u64 {
@@ -257,21 +261,60 @@ pub fn bytes_from(head: u64, v: Value) -> u64 {
     }
 }
 
+macro found(at: Tokens) -> Code {
+    let (r, i, pc, how, t) =
+        (Code.ident("r"), Code.ident("i"), Code.ident("pc"), Code.ident("how"), Code.ident("t"))
+    quote {
+        let at = $at
+        $r.set($i.target(), if $how >= FIRST {
+            Value { bits: $t | at }
+        } else {
+            Value.bool(at != NOWHERE)
+        })
+        let $pc = $pc.on(1)
+        go! {}
+    }
+}
+
+const UNFIT: u64 = u64.MAX
+
+@noinline
+fn found_wide(c: Regs, how: u8, count: u64) -> u64 {
+    let (v, p) = (c.get(4), c.get(5))
+    let (head, other) = (word_at(v.bits), word_at(p.bits))
+    let (kind, form) = (leaf_form(head), leaf_form(other))
+    if form | WIDE_FORM != NARROW || kind | WIDE_FORM != NARROW { return UNFIT }
+    let w = Gc<Text>.at(p.bits).len as u64
+    var (n, start) = (Gc<Text>.at(v.bits).len as u64, 0u64)
+    if w == 0 || how == LAST && n > SEARCHED { return UNFIT }
+    if count == 2 {
+        let place = c.get(6)
+        if !place.is_int() || place.bits as i32 < 0 { return UNFIT }
+        let at = min(place.bits as u32 as u64, n)
+        if how == ENDS {
+            n = at
+        } else if how == LAST {
+            n = min(n, at +% w)
+        } else {
+            start = at
+        }
+    }
+    let widens = form == NARROW
+    if kind == NARROW { return if widens || w >= SLICE_LEAST as u64 { UNFIT } else { NOWHERE } }
+    if widens && w > WIDENED { return UNFIT }
+    if w > n -% start { return NOWHERE }
+    let wanted = if widens { bytes_from(other, p) } else { units_from(other, p) }
+    near_wide(how, units_from(head, v), n, wanted, w, start, widens)
+}
+
 @op
 @noinline
-fn op_search_long() {
+fn op_search_wide() {
     let c = r.above(pc.second(i) as u64)
-    let (v, p) = (c.get(4), c.get(5))
     let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
-    let w = Gc<Text>.at(p.bits).len as u64
-    if how == LAST || w > PROBED { jump! { op_call_instead } }
-    let start = if pc.third(i) == 2 { c.get(6).bits as u32 as u64 } else { 0 }
-    let (text, wanted) = (bytes_from(word_at(v.bits), v), bytes_from(word_at(p.bits), p))
-    let at = first_near(text, start +% PROBED, wanted, w, start)
-    if at == NOWHERE { jump! { op_call_instead } }
-    r.set(i.target(), if how == FIRST { Value { bits: t | at } } else { TRUE })
-    let pc = pc.on(1)
-    go! {}
+    let at = found_wide(c, how, pc.third(i) as u64)
+    if at == UNFIT { jump! { op_call_instead } }
+    found! { at }
 }
 
 @op
@@ -281,36 +324,36 @@ pub fn op_search() {
     let count = pc.third(i)
     if (v.bits | p.bits) & m != 0 || count -% 1 > 1 { jump! { op_call_instead } }
     let (head, other) = (word_at(v.bits), word_at(p.bits))
-    let (n, w) = (Gc<Text>.at(v.bits).len as u64, Gc<Text>.at(p.bits).len as u64)
+    let w = Gc<Text>.at(p.bits).len as u64
     if leaf_form(head) != NARROW || leaf_form(other) != NARROW || w == 0 {
-        jump! { op_call_instead }
+        jump! { op_search_wide }
     }
     let how = (Gc<NativeFunction>.at(c.get(0).bits).quick as u8) -% STRING_STARTS
-    var start = 0u64
+    var (n, start) = (Gc<Text>.at(v.bits).len as u64, 0u64)
     if count == 2 {
         let place = c.get(6)
-        if place.bits < t || place.bits as i32 < 0 || how == ENDS || how == LAST {
-            jump! { op_call_instead }
+        if place.bits < t || place.bits as i32 < 0 { jump! { op_call_instead } }
+        let at = min(place.bits as u32 as u64, n)
+        if how == ENDS {
+            n = at
+        } else if how == LAST {
+            n = min(n, at +% w)
+        } else {
+            start = at
         }
-        start = min(place.bits as u32 as u64, n)
     }
-    if how > ENDS && n -% start > SEARCHED { jump! { op_search_long } }
+    if how == LAST && n > SEARCHED { jump! { op_call_instead } }
     let (text, wanted) = (bytes_from(head, v), bytes_from(other, p))
-    let at = if w > n -% start {
-        NOWHERE
-    } else if how <= ENDS {
-        let from = if how == ENDS { n -% w } else { start }
-        if same_near(text +% from, wanted, w) { from } else { NOWHERE }
-    } else if how == LAST {
-        last_near(text, n, wanted, w)
-    } else {
-        first_near(text, n, wanted, w, start)
+    found! {
+        if w > n -% start {
+            NOWHERE
+        } else if how <= ENDS {
+            let from = if how == ENDS { n -% w } else { start }
+            if same_near(text +% from, wanted, w) { from } else { NOWHERE }
+        } else if how == LAST {
+            last_near<1>(text, n, wanted, w)
+        } else {
+            first_near<1>(text, n, wanted, w, start)
+        }
     }
-    r.set(i.target(), if how >= FIRST {
-        Value { bits: t | at }
-    } else {
-        Value.bool(at != NOWHERE)
-    })
-    let pc = pc.on(1)
-    go! {}
 }

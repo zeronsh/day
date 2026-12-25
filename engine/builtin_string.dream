@@ -7,6 +7,7 @@ use chars.{Chars, Spots}
 use chars.Chars.{Narrow, Wide}
 use function.proto_from
 use cursor.{DONE, STRING_POINTS, cursor_new, cursor_next}
+use join.{LATIN, from_of, part_alone, put_all_before, put_back}
 use key.Key
 use builtin_regexp.{search_ours, regexp_answers, regexp_of_text, regexp_through}
 use layout.{
@@ -14,21 +15,22 @@ use layout.{
 }
 use frame.Regs
 use gc.{alloc_leaf, barrier, claim}
-use near.{drop_at, lanes_at, put_at}
-use space.byte_at
+use near.{drop_at, lanes_at, load_at, put_at}
+use space.{byte_at, word_at}
 use raw.{load, move_bytes, store}
-use search.{NOWHERE, first_near}
+use search.{ENDS, FIRST, HOLDS, LAST, NOWHERE, STARTS, first_near, near_wide}
 use native.{Member, arg, called, method, same, tag}
 use property.get_index
 use quick
-use quick_string.{ENDS, FIRST, HOLDS, LAST, STARTS, narrow_at}
+use quick_string.{narrow_at, units_in}
 use shape.HIDDEN
 use roots.ran_out
 use std.alloc.Arena
 use std.cpu.likely
 use string.{
-    TEXT_MOST, char_text, code_point_text, concat, leaf_put, narrow_head, new_narrow, new_wide,
-    piece, put_chars, slice, text_of, too_long, wrapped_text
+    TEXT_MOST, char_text, code_point_text, concat, cut_wide, is_latin1_near, leaf_head, leaf_put,
+    new_narrow, new_wide, piece, put_chars, slice, text_of, too_long, units_place, wide_char_text,
+    wrapped_text
 }
 use throw.{range_error, type_error}
 use unicode.{
@@ -478,18 +480,39 @@ fn filled(mut vm: Vm, all: usize, s: Gc<Text>, filler: Gc<Text>, at_start: bool)
 {
     let n = s.len as usize
     if all > text_most(vm) || n > all { fail too_long(mut vm) }
-    let text = vm.chars(s)?
-    let fill = vm.chars(filler)?
-    let narrow = text is Narrow(_) && fill is Narrow(_)
-    let out = if narrow { new_narrow(mut vm, all)? } else { new_wide(mut vm, all)? }
-    leaf_put(out, if at_start { all - n } else { 0 }, text)
+    let text = vm.chars_near(s)?
+    let fill = vm.chars_near(filler)?
+    let wide = text is Wide(_) || fill is Wide(_)
+    let size = wide as u32
+    let bytes = 16 + (all << size)
+    let out = alloc_leaf(mut vm, bytes, STRING_KIND)?.to<Text>()
+    leaf_head(out, all as u32, wide)
     let from = if at_start { 0 } else { n }
-    let first = min(fill.len(), all - n)
-    leaf_put(out, from, fill.sub(0, first))
-    let size = if narrow { 1usize } else { 2 }
-    spread(mut out.narrow_room(from *% size, (all - n) *% size), first *% size)
+    let more = (all - n) << size
+    let start = out.bits +% 16 +% (from << size) as u64
+    if fill.len() == 1 && more <= FILL_MOST {
+        let kept = lanes_at<u8, 16>(start -% 16)
+        let unit = fill.at(0)
+        let units = if wide { Simd<u16, 8>.splat(unit).view_as() } else { Simd<u8, 16>.splat(unit as u8) }
+        var k = more
+        while k > 0
+            decreases k
+        {
+            drop_at(start +% k as u64 -% 16, units)
+            k = k -| 16
+        }
+        drop_at(start -% 16, kept)
+    } else {
+        let first = min(fill.len(), all - n)
+        leaf_put(out, from, fill.sub(0, first))
+        spread(mut out.narrow_room(from << size, more), first << size)
+    }
+    let end = if at_start { bytes } else { 16 + (n << size) }
+    part_alone(out.bits +% end as u64, s, wide)
     out
 }
+
+const FILL_MOST: usize = 512
 
 fn repeat_into(mut to: [u8], text: [u8]) {
     let n = min(to.len, text.len)
@@ -753,11 +776,15 @@ fn replaced_far(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
     }
     let s = text_in(mut vm, this)?
     let p = text_in(mut vm, pattern)?
-    let runs = replacement.is_callable()
-    if !runs {
-        let t = vm.to_text(replacement)?
-        return text_replaced(mut vm, s, p, t, all)?.value()
-    }
+    if replacement.is_callable() { return each_replaced(mut vm, s, p, replacement, all)? }
+    let t = vm.to_text(replacement)?
+    text_replaced(mut vm, s, p, t, all)?.value()
+}
+
+@noinline
+pub fn each_replaced(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, replacement: Value, all: bool) -> Value
+    fails Thrown
+{
     let text = vm.chars_near(s)?
     let wanted = vm.chars_near(p)?
     let Some(first) = text.find(wanted, 0) else { return s.value() }
@@ -776,67 +803,83 @@ fn replaced_far(mut vm: Vm, this: Value, args: [Value], all: bool) -> Value
 
 const SPOTS: u64 = 64
 
-@noinline
-fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>?
-    fails Thrown
+fn near_place(s: Gc<Text>, wide: bool, mut room: [u16; 16]) -> u64? {
+    if wide { units_in(s, mut room) } else { narrow_at(s) }
+}
+
+@inline
+fn spots_of(spots: Regs, text: u64, n: u64, wanted: u64, w: u64, wide: bool, all: bool) -> u64
+    ensures result <= SPOTS + 1
 {
-    let (n, w, k) = (s.len as u64, p.len as u64, t.len as u64)
-    let Some(text) = narrow_at(s) else { return None }
-    let Some(wanted) = narrow_at(p) else { return None }
-    let Some(put) = narrow_at(t) else { return None }
-    if w == 0 || k >= 32 { return None }
-    let marks = lanes_at<u8, 32>(put).lanes_eq(Simd.splat(b'$')).mask()
-    if marks % (1u32 << k as u32 % 32) != 0 { return None }
-    let spots = Regs { at: vm.top }
     var (count, from) = (0u64, 0u64)
-    loop
-        invariant count <= SPOTS
-        decreases SPOTS - count
+    while count <= SPOTS && from +| w <= n
+        invariant count <= SPOTS + 1
+        decreases SPOTS + 1 - count
     {
-        let at = if from +| w > n { NOWHERE } else { first_near(text, n, wanted, w, from) }
+        let at = if wide {
+            near_wide(FIRST, text, n, wanted, w, from, false)
+        } else {
+            first_near<1>(text, n, wanted, w, from)
+        }
         if at == NOWHERE { break }
-        if count == SPOTS { return None }
-        spots.put(count, Value { bits: at })
+        if count < SPOTS { spots.put(count, Value { bits: at }) }
         count += 1
         if !all { break }
         from = at +| w
     }
-    if count == 0 { return Some(s) }
-    let made = n +% count *% k -% count *% w
-    if made < 2 || made > TEXT_MOST as u64 { return None }
-    vm.top = spots.above(count).at
-    let got = try alloc_leaf(mut vm, 16 + made as usize, STRING_KIND)
-    vm.top = spots.at
-    let out = got?
-    var (to, end) = (out.bits +% made, n)
-    while count > 0
-        decreases count
-    {
-        count -= 1
-        let at = spots.pick(count).bits
-        to = put_back(to, text +% end, end -| at -| w)
-        to = put_back(to, put +% k, k)
-        end = at
-    }
-    let _ = put_back(to, text +% end, end)
-    narrow_head(out.to(), made as u32)
-    Some(out.to())
+    count
 }
 
-@inline
-fn put_back(to: u64, from: u64, n: u64) -> u64 {
-    if n >= 128 {
-        move_bytes(to -% n +% 16, from -% n, n as usize)
-        return to -% n
+fn has_dollar(put: u64, size: u64, wide: bool) -> bool {
+    let ends = lanes_at<u8, 32>(put)
+    let marks = if wide {
+        ends.view_as<u16, 16>().lanes_eq(Simd.splat(b'$' as u16)).view_as<u8, 32>().mask()
+    } else {
+        ends.lanes_eq(Simd.splat(b'$')).mask()
     }
-    var k = 0u64
-    while k < n
-        decreases n -| k
+    marks % (1u32 << size as u32 % 32) != 0
+}
+
+@noinline
+fn swapped(mut vm: Vm, s: Gc<Text>, p: Gc<Text>, t: Gc<Text>, all: bool) -> Gc<Text>?
+    fails Thrown
+{
+    if s.is_rope() || p.len == 0 { return None }
+    var room: [u16; 16] = [0; 16]
+    let head = word_at(s.bits)
+    let (text, wide) = (from_of(s, head), head & LATIN == 0)
+    let Some(wanted) = near_place(p, wide, mut room) else { return None }
+    let spots = Regs { at: vm.top }
+    let count = spots_of(spots, text, s.len as u64, wanted, p.len as u64, wide, all)
+    if count == 0 { return Some(s) }
+    if count > SPOTS { return None }
+    let Some(put) = near_place(t, wide, mut room) else { return None }
+    let size = wide as u32
+    let more = t.len as u64 << size
+    if more >= 32 || has_dollar(put, more, wide) { return None }
+    let made = s.len as u64 +% count *% t.len as u64 -% count *% p.len as u64
+    if made < 2 || made > TEXT_MOST as u64 { return None }
+    vm.top = spots.above(count).at
+    let got = try alloc_leaf(mut vm, 16 + (made << size) as usize, STRING_KIND)
+    vm.top = spots.at
+    let out: Gc<Text> = got?.to()
+    var to = out.bits +% 16 +% (made << size)
+    var (left, end) = (count, text +% (s.len as u64 << size))
+    let gap = p.len as u64 << size
+    while left > 0
+        decreases left
     {
-        drop_at(to -% k, lanes_at<u8, 16>(from -% k -% 16))
-        k +|= 16
+        left -= 1
+        let at = text +% (spots.pick(left).bits << size)
+        to = put_back(to, at +% gap, end -% at -% gap)
+        put_all_before(to -% 16, put -% 16, more as u32)
+        to = to -% more
+        end = at
     }
-    to -% n
+    put_back(to, text, end -% text)
+    leaf_head(out, made as u32, wide)
+    if !wide || !is_latin1_near(out.bits +% 16, out.len as usize) { return Some(out) }
+    Some(cut_wide(mut vm, out.bits +% 16, out.len as usize)?)
 }
 
 pub fn spliced(mut vm: Vm, text: Chars, at: usize, end: usize, put: Chars) -> Gc<Text>
@@ -916,10 +959,12 @@ fn split_units(mut vm: Vm, text: Chars, n: usize) -> Gc<Object>
     }
     if n <= SPLIT_AT_ONCE {
         let a = vm.array_new(n as u32)?
+        let (to, from) = (Regs { at: a.element(0).at }, units_place(text))
         for i in 0..n {
-            let unit = char_text(mut vm, text.at_or(i))?.value()
-            a.element_put(i as u32, unit)
-            barrier(mut vm, a.cell(), unit)
+            let unit = load_at<u16>(from +% i as u64 *% 2)
+            let v = (vm.atoms.char_near(unit) else { wide_char_text(mut vm, unit)? }).value()
+            to.put(i as u64, v)
+            barrier(mut vm, a.cell(), v)
         }
         return a
     }

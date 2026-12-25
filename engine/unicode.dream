@@ -352,7 +352,14 @@ pub fn wide_case(text: [u16], up: bool, mut to: [u16]) -> Units {
             decreases text.len - i
         {
             let x: Simd<u16, 16> = Simd.load(text[i..])
-            let turned = within(x, latin, 26) | within(x, cyrillic, 32)
+            let letters = (x - Simd.splat(latin)).lanes_lt(Simd.splat(26))
+            if x.lanes_lt(Simd.splat(0x80)).all() {
+                (x + (letters & turn)).store(mut to[out.len..])
+                i += 16
+                out.len += 16
+                continue
+            }
+            let turned = letters | within(x, cyrillic, 32)
             let y = x + (turned & turn)
             y.store(mut to[out.len..])
             let sure = within(x, 0, 0x80) | within(x, 0x410, 0x40) | is_ideographic(x)
