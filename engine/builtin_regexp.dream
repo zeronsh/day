@@ -24,7 +24,7 @@ use regexps.{
     regexp_object, regexp_quick, search_open, short_hits
 }
 use std.cpu.likely
-use string.{concat, slice, text_of, text_of_bytes}
+use string.{concat, new_narrow, slice, text_of, text_of_bytes}
 use throw.{syntax_error, type_error}
 use unicode.is_space
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
@@ -62,7 +62,7 @@ pub const REGEXP: [Member; 19] = [
     method("test", 1, regexp_test, quick.REGEXP_TEST),
     method("toString", 0, regexp_to_string),
     method("compile", 2, regexp_compile),
-    getter("source", regexp_source)
+    getter("source", regexp_source, quick.REGEXP_SOURCE)
 ]
 
 pub const REGEXP_CTOR: [Member; 21] = [
@@ -271,10 +271,31 @@ fn regexp_test(mut vm: Vm, this: Value, args: [Value]) -> Value
     exec_any(mut vm, o, s, true)?
 }
 
+fn show(mut to: [u8], source: [u8], flags: [u8])
+    requires to.len == source.len + 2 + flags.len
+{
+    let end = source.len + 1
+    to[0] = 0x2f
+    to[1..end].copy_from(source)
+    to[end] = 0x2f
+    to[end + 1..].copy_from(flags)
+}
+
 fn regexp_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    let _ = this_object(mut vm, this, "RegExp.prototype.toString called on incompatible receiver")?
+    let o = this_object(mut vm, this, "RegExp.prototype.toString called on incompatible receiver")?
+    if is_pristine(mut vm, o)? {
+        let p = o.to<RegExp>().pattern
+        let source = shown_source(mut vm, p)?
+        if vm.chars(source)? is Narrow(text) {
+            let flags = Letters.of(p.flags)
+            let end = text.len + 1
+            let made = new_narrow(mut vm, end + 1 + flags.count())?
+            show(mut made.narrow_room(0, end + 1 + flags.count()), text, flags.text())
+            return made.value()
+        }
+    }
     let (source, flags) = (vm.names.source, vm.names.flags)
     let v = vm.get(this, source)?
     let from = vm.to_text(v)?
@@ -320,28 +341,56 @@ fn escape_source(mut vm: Vm, source: Gc<Text>) -> Gc<Text>
     out.finish(mut vm)?
 }
 
+fn shown_source(mut vm: Vm, p: Gc<Pattern>) -> Gc<Text>
+    fails Thrown
+{
+    if p.escaped.get() is Some(s) { return s }
+    let s = escape_source(mut vm, p.source)?
+    p.now().escaped = s.link()
+    barrier_cell(mut vm, p.cell())
+    s
+}
+
 fn regexp_source(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
     if this.bits == vm.protos.regexp.bits { return text_of_bytes(mut vm, b"(?:)")?.value() }
     let r = this_regexp(mut vm, this, "RegExp.prototype.source called on incompatible receiver")?
-    let p = r.pattern
-    if p.escaped.get() is Some(s) { return s.value() }
-    let s = escape_source(mut vm, p.source)?
-    p.now().escaped = s.link()
-    barrier_cell(mut vm, p.cell())
-    s.value()
+    shown_source(mut vm, r.pattern)?.value()
+}
+
+struct Letters {
+    all: [u8; 8]
+    n: u32
+}
+
+impl Letters {
+    fn of(flags: u8) -> Letters
+        ensures result.n <= 8
+    {
+        var (all, n, left) = ([0u8; 8], 0u32, flags as u32)
+        while left != 0 && n < 8
+            invariant n <= 8
+            decreases 8 - n
+        {
+            all[n as usize] = b"dgimsuvy"[left.trailing_zeros() as usize % 8]
+            left &= left -% 1
+            n += 1
+        }
+        Letters { all, n }
+    }
+    fn count(self) -> usize
+        ensures result <= 8
+    {
+        min(self.n, 8) as usize
+    }
+    fn text(self) -> [u8] from self { self.all[..self.count()] }
 }
 
 fn flags_text(mut vm: Vm, flags: u8) -> Value
     fails Thrown
 {
-    var (letters, n) = ([0u8; 8], 0usize)
-    for i in 0..8usize {
-        letters[n % 8] = b"dgimsuvy"[i]
-        n += (flags >> i as u32 & 1) as usize
-    }
-    text_of(mut vm, Narrow(letters[..min(n, 8)]))?.value()
+    text_of(mut vm, Narrow(Letters.of(flags).text()))?.value()
 }
 
 fn regexp_flags(mut vm: Vm, this: Value, args: [Value]) -> Value

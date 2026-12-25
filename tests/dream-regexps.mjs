@@ -51,7 +51,7 @@ function answers(cases) {
       if (!found || !re.global && !re.sticky) break
       if (found[0] === '') re.lastIndex++
     }
-    lines.push(JSON.stringify([all, text.replace(re, '<$1>'), text.search(re), re.test(text)]))
+    lines.push(JSON.stringify([all, text.replace(re, '<$1>'), text.search(re), re.test(text), String(re), re.flags, text.slice(0, 2).replace(re, ''), text.slice(0, 2).replace(re, 'b')]))
   }
   return lines
 }
