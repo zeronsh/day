@@ -42,6 +42,8 @@ const SLICE_NANOS: u64 = 1_000_000
 const ONE_STEP_WORK: i64 = 24000
 const ONE_STEP_BYTES: i64 = 0x4_0000
 const SLICE_BLOCKS: u32 = 64
+const REST_GAP: u64 = 100_000_000
+const REST_GAP_PER_BYTE: u64 = 100
 const SWEEP_STEP: u32 = 64
 const SPARE_MOST: i64 = 64
 pub const WORK_SHARE: usize = 4
@@ -109,6 +111,7 @@ pub struct Pace {
     pub large: i64 = 0
     pub rested: i64 = 0
     pub trimmed: bool = false
+    pub rested_at: u64 = 0
     pub tidied: bool = false
     pub wiping: bool = false
     pub wiped_at: i64 = 0
@@ -850,7 +853,7 @@ fn idle_work(mut vm: Vm, nanos: u64) -> bool {
     let end = clock_nanos() + nanos
     loop {
         let settled = vm.heap.pace.settled
-        let full = vm.heap.total() + vm.heap.young - settled > settled / 4 + vm.heap.major_least()
+        let full = vm.heap.total() + vm.heap.young - settled > settled / 4 + MAJOR_MIN
         if vm.heap.cycle.phase == IDLE && !full && vm.heap.young < NURSERY_CALM / 2 {
             return nanos > 0 && rest(mut vm, end)
         }
@@ -870,10 +873,11 @@ fn calm_begin(mut vm: Vm) {
 
 fn rest(mut vm: Vm, end: u64) -> bool {
     let used = vm.heap.total() + vm.heap.young_used()
-    if used != vm.heap.pace.rested {
+    if used != vm.heap.pace.rested || vm.scratch.soiled {
         vm.heap.pace.rested = used
         vm.heap.pace.trimmed = false
-        return false
+        let gap = REST_GAP + used.clamp(0, 0x100_0000_0000) as u64 * REST_GAP_PER_BYTE
+        if !vm.scratch.soiled && clock_nanos() < vm.heap.pace.rested_at +| gap { return false }
     }
     if vm.heap.pace.trimmed { return false }
     if !vm.heap.cycle.calm || vm.heap.young > 0 {
@@ -884,6 +888,8 @@ fn rest(mut vm: Vm, end: u64) -> bool {
         }
     }
     trim(mut vm)
+    vm.scratch.soiled = false
+    vm.heap.pace.rested_at = clock_nanos()
     false
 }
 
