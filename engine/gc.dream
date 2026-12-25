@@ -606,6 +606,13 @@ pub fn alloc(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
     alloc_slow(mut vm, size, kind)?
 }
 
+@noinline
+pub fn alloc_apart(mut vm: Vm, size: usize, kind: u8) -> Gc<Cell>
+    fails Thrown
+{
+    alloc(mut vm, size, kind)?
+}
+
 @inline
 pub fn alloc_headed(mut vm: Vm, size: usize, head: u64) -> Gc<Cell>
     fails Thrown
@@ -622,6 +629,13 @@ pub fn alloc_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool = false) -> Gc
 {
     if vm.heap.alloc_fast_leaf(size, kind) is Some(cell) { return cell }
     alloc_slow_leaf(mut vm, size, kind, zeroed)?
+}
+
+@noinline
+pub fn alloc_leaf_apart(mut vm: Vm, size: usize, kind: u8, zeroed: bool = false) -> Gc<Cell>
+    fails Thrown
+{
+    alloc_leaf(mut vm, size, kind, zeroed)?
 }
 
 fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
@@ -800,6 +814,9 @@ pub fn barrier(mut vm: Vm, owner: Gc<Cell>, value: Value) {
 pub fn barrier_cell(mut vm: Vm, owner: Gc<Cell>) {
     if unlikely(owner.gc & GC_BLACK != 0) { gc_remember(mut vm, owner) }
 }
+
+@noinline
+pub fn barrier_apart(mut vm: Vm, owner: Gc<Cell>) { barrier_cell(mut vm, owner) }
 
 @inline
 pub fn barrier_at(mut vm: Vm, owner: Gc<Cell>, slot: u64, value: Value) {

@@ -1,5 +1,6 @@
 use unicode.{canonicalize, category as category_of}
 use unicode_data.CATEGORY_RUNS
+use sort.sort_doubles
 use std.cpu.likely
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, joined}
 
@@ -413,6 +414,9 @@ fn case_runs(unicode: bool) -> Iter<CaseRun> {
     }
 }
 
+@inline
+fn paired(low: u32, high: u32) -> i64 { ((low as u64) << 32 | high as u64) as i64 }
+
 @cold
 fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
     needs Alloc
@@ -420,7 +424,7 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
 {
     if set.len == 0 { return }
     let end = set[set.len - 1]
-    var found: Vec<(u32, u32)> = []
+    var found: Vec<i64> = []
     for run in case_runs(unicode) {
         if !back && run.start >= end { break }
         let from = if back { run.start +% run.delta } else { run.start }
@@ -435,18 +439,19 @@ fn add_images(mut out: Set, set: [u32], unicode: bool, back: bool)
             n += 2
             if low > high { continue }
             if run.step == 1 {
-                found.push((low +% delta, high +% delta))
+                found.push(paired(low +% delta, high +% delta))
                 continue
             }
             var c = low +% ((low -% from) & 1)
             while c <= high {
-                found.push((c +% delta, c +% delta))
+                found.push(paired(c +% delta, c +% delta))
                 c = c +% 2
             }
         }
     }
-    found.sort_unstable()
-    for (low, high) in found { out.add(low, high) }
+    var scratch: Vec<i64> = [0; found.len]
+    sort_doubles(mut found, Signed, mut scratch)
+    for pair in found { out.add((pair as u64 >> 32) as u32, pair as u32) }
 }
 
 @cold
