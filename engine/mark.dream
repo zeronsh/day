@@ -330,6 +330,7 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
     ensures d.work <= old(d.work) && d.n <= m.stack.len
 {
     var (n, i, held, work) = (d.n, d.i, d.held, d.work)
+    var last = 1u64
     let found = loop
         invariant n <= m.stack.len && work <= d.work && held < RING
         decreases (if work > 0 { work } else { 0 }) * 33 + held as i64
@@ -343,14 +344,17 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
             fetch_soon(cell +% 48)
             work -= 1
             d.ring[(i +% held) % RING] = cell
-            held += 1
-            if held < RING { continue }
+            if unlikely(held < RING - 1) {
+                held += 1
+                continue
+            }
         } else if held == 0 {
             break EMPTIED
+        } else {
+            held -= 1
         }
         let next = d.ring[i % RING]
         i +%= 1
-        held -= 1
         let head = word_at(next)
         if head & BLACK_HEAD == 0 { put_word(next, head | BLACK_HEAD) }
         if unlikely(n >= m.room) { break next }
@@ -359,8 +363,11 @@ fn drain_plain(m: Marker, mut d: Drain) -> u64
         let kind = head / 0x1_0000_0000 % 256
         let shape = head % 0x1_0000_0000 * GRANULE
         if likely(kind >= OBJECT as u64 && kind <= FUNCTION as u64) {
-            if shape == 0 || shape >= m.limit { break next }
-            if unlikely(m.is_new(m.base +% shape)) { n = m.push(n, shape) }
+            if unlikely(shape != last) {
+                if shape == 0 || shape >= m.limit { break next }
+                if m.is_new(m.base +% shape) { n = m.push(n, shape) }
+                last = shape
+            }
             let bf = word_at(next +% 8)
             if kind == OBJECT as u64 {
                 count = (head / 0x100_0000_0000_0000) as usize
