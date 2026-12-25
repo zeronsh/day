@@ -1,9 +1,10 @@
 use scratch.scratch_open
 use compile.bytes_of
+use gc.barrier_apart as barrier_cell
 use image.is_image
 use layout.{Gc, Link, Object, Promise, Source, Text, Thrown}
 use load.load_image
-use module.{Host, Loaded, module_main, module_of}
+use module.{Host, Loaded, Module, module_import, module_main, module_of}
 use platform.on_windows
 use promise.{FULFILLED, REJECTED}
 use string.text_of_bytes
@@ -252,6 +253,19 @@ pub fn module_file_run(mut vm: Vm, path: [u8], reports: bool)
     let done = module_main(mut vm, path)?
     if done.get() is Some(p) { p.now().handled = true }
     module_finish(mut vm, done, reports)?
+}
+
+pub fn module_saved_run(mut vm: Vm, m: Gc<Module>, reports: bool)
+    fails Thrown
+{
+    let name = vm.to_text(m.name)?
+    let none = vm.empty()
+    if find(mut vm, name, none)?.get() is Some(whole) {
+        m.now().name = whole.value()
+        barrier_cell(mut vm, m.cell())
+    }
+    let done = module_import(mut vm, m)?
+    module_finish(mut vm, done.link(), reports)?
 }
 
 test "a path that was encoded comes back"(path: [u8]) {

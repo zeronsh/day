@@ -10,8 +10,8 @@ use trace_lines.{source_filled, source_new, source_room}
 use raw.here
 use inspect.inspect
 use layout.{Code, Gc, Source, Thrown}
-use module.{module_import, module_of}
-use module_files.{FILES, module_file_run, module_finish, to_hold}
+use module.module_of
+use module_files.{FILES, module_file_run, module_saved_run, to_hold}
 use load.load_image
 use parser.Options
 use realm.realm_open
@@ -99,8 +99,7 @@ fn file_run(mut vm: Vm, w: Wishes, path: [u8]) -> bool
         Missing => return false
         Compiled(code) => {
             if module_of(Gc<Source>.at(code.source.bits).module) is Some(m) {
-                let done = module_import(mut vm, m)?
-                module_finish(mut vm, done.link(), w.reports)?
+                module_saved_run(mut vm, m, w.reports)?
                 return true
             }
             let f = closure_new(mut vm, code)?

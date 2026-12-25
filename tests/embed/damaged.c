@@ -5,6 +5,7 @@ enum { AHEAD = 16, FIELD_SUM = 12, BATCH = 100 };
 typedef struct image { unsigned char *bytes; size_t length; const char *name; } image;
 static uint64_t state;
 static long loaded, refused, threw;
+static bool single;
 
 static size_t below(size_t n) {
 	state ^= state << 13;
@@ -55,8 +56,11 @@ static void once(image given, uint64_t seed) {
 	for (int i = 0; i < 4; i++) below(2);
 	unsigned char *bytes = malloc(given.length);
 	memcpy(bytes, given.bytes, given.length);
-	size_t length = damage(bytes, given.length);
-	if (below(20)) {
+	size_t length = given.length;
+	if (single) bytes[AHEAD + below(length - AHEAD)] ^= below(2) ? 1 << below(8) : 1 + below(255);
+	else length = damage(bytes, length);
+	bool hidden = below(20);
+	if (hidden) {
 		if (length != given.length) put(bytes + 8, length, 4);
 		put(bytes + FIELD_SUM, sum_of(bytes + AHEAD, length - AHEAD), 4);
 	}
@@ -68,6 +72,7 @@ static void once(image given, uint64_t seed) {
 	day_scope scope = day_open_scope(vm);
 	day_value f = day_load(vm, bytes, length, 0);
 	free(bytes);
+	CHECK(hidden || !single || day_typeof(vm, f) == DAY_EXCEPTION);
 	if (day_typeof(vm, f) == DAY_EXCEPTION) {
 		refused++;
 		day_inspect(vm, day_take_exception(vm), NULL);
@@ -109,7 +114,8 @@ static image compiled(const char *path) {
 
 int main(int count, char **arguments) {
 	CHECK(count > 3);
-	uint64_t first = strtoull(arguments[1], NULL, 10), seed = first;
+	single = arguments[1][0] == '+';
+	uint64_t first = strtoull(arguments[1] + single, NULL, 10), seed = first;
 	uint64_t until = now_ms() + strtoull(arguments[2], NULL, 10);
 	int images = 0, failed = 0;
 	image *all = calloc((size_t)count, sizeof *all);
@@ -144,7 +150,7 @@ int main(int count, char **arguments) {
 		CHECK(waitpid(child, &status, 0) == child);
 		if (status == 0) continue;
 		failed++;
-		printf("FAILED ONCE=1 %s %llu 0 %s, status %x\n", arguments[0], (unsigned long long)last, all[last % (uint64_t)images].name, status);
+		printf("FAILED ONCE=1 %s %s%llu 0 %s, status %x\n", arguments[0], single ? "+" : "", (unsigned long long)last, all[last % (uint64_t)images].name, status);
 	}
 	printf("damaged %s, %llu images, %ld loaded, %ld refused, %ld threw\n", failed ? "FAILED" : "ok", (unsigned long long)(seed - first), loaded, refused, threw);
 	return failed > 0;

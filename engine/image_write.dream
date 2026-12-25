@@ -7,6 +7,8 @@ use image.{HAS_SOURCE, HAS_TURNS, HEADER, IS_MODULE, MAGIC, TAIL, VERSION}
 use names.Names
 use pool.Index
 use texts.units_of
+use trace_lines.{folded, packed_at, unfolded}
+use chars.is_ascii
 use unit.{Constant, EvalScope, FRESH, Function, Globals, Module, NONE, Unit}
 
 @derive(Eq, Debug)
@@ -25,6 +27,7 @@ struct Writer {
     fresh: Vec<u32>
     keys: Index = Index {}
     heads: Vec<u32>
+    characters: Vec<u32> = []
 }
 
 @noinline
@@ -235,12 +238,36 @@ impl Writer {
             pc += 1 + SHAPES[bits as u8 as usize].words as usize
         }
     }
+    fn character(self, pos: u32) -> u32 { self.characters.at(pos as usize) else { pos } }
+    @cold
+    @noinline
+    fn write_lines(mut self, lines: [u8], start: u32)
+        needs Alloc
+    {
+        var told: Vec<u8> = []
+        var (pos, shown, i) = (start, self.character(start), 0usize)
+        while i < lines.len
+            decreases lines.len - i
+        {
+            let (step, middle) = packed_at(lines, i)
+            if middle == i { break }
+            let (by, end) = packed_at(lines, middle)
+            pos = pos +% unfolded(by)
+            let next = self.character(pos)
+            put_long(mut told, step as u64)
+            put_long(mut told, folded(next -% shown) as u64)
+            shown = next
+            i = end
+        }
+        put_bytes(mut self.image, told)
+    }
     fn write_code(mut self, from: Compiled, f: u32, outer: u32)
         needs Alloc
     {
         let function = from.unit.functions[f as usize]
         let inner = from.unit.inner_of(function)
-        for i in inner { self.write_code(from, i, function.start) }
+        let start = self.character(function.start)
+        for i in inner { self.write_code(from, i, start) }
         self.body.clear()
         for h in from.unit.handlers_of(function) {
             for x in [h.start, h.end, h.target, h.live] { self.put(x) }
@@ -267,15 +294,18 @@ impl Writer {
             function.inline_hint as u32,
             name,
             upvalues.len as u32,
-            function.start -% outer,
+            start -% outer,
             function.end -% function.start
         ] {
             put_long(mut self.image, x as u64)
         }
-        put_bytes(
-            mut self.image,
-            if from.keep == Nothing { [] } else { from.unit.lines_of(function) }
-        )
+        if from.keep == Nothing {
+            self.image.push(0)
+        } else if self.characters.len == 0 {
+            put_bytes(mut self.image, from.unit.lines_of(function))
+        } else {
+            self.write_lines(from.unit.lines_of(function), function.start)
+        }
         let body = self.image.len
         for x in [
             inner.len as u32,
@@ -303,7 +333,7 @@ impl Writer {
                 put_bytes(mut self.body, from.names.text(key))
                 put_bytes(mut self.body, from.names.text(value))
             }
-            self.put(q.position)
+            self.put(self.character(q.position))
         }
         self.put(m.slots.len as u32)
         for s in m.slots { self.put_key(from, s.name) }
@@ -320,7 +350,7 @@ impl Writer {
             self.put(i.request)
             self.put_key(from, i.name)
             self.put(i.slot)
-            self.put(i.position)
+            self.put(self.character(i.position))
         }
         self.put(m.exports.len as u32)
         for e in m.exports {
@@ -329,9 +359,24 @@ impl Writer {
             self.put_key(from, e.import_name)
             self.put(e.request)
             self.put(e.slot)
-            self.put(e.position)
+            self.put(self.character(e.position))
         }
     }
+}
+
+@cold
+@noinline
+fn characters_of(source: [u8]) -> Vec<u32>
+    needs Alloc
+{
+    var all: Vec<u32> = Vec.with_capacity(source.len + 1)
+    var n = 0u32
+    for b in source {
+        all.push(n)
+        n = n +% (b & 0xc0 != 0x80) as u32
+    }
+    all.push(n)
+    all
 }
 
 @noinline
@@ -347,6 +392,7 @@ pub fn write(unit: Unit, names: Names, name: [u8], keep: Keep = Source) -> Vec<u
         heads: [0; unit.functions.len]
     }
     w.image.resize(HEADER, 0)
+    if keep == Lines && !is_ascii(names.source) { w.characters = characters_of(names.source) }
     var flags = if TURNS { HAS_TURNS } else { 0u32 }
     var module = 0u32
     if unit.module is Some(m) {
@@ -372,8 +418,9 @@ pub fn write(unit: Unit, names: Names, name: [u8], keep: Keep = Source) -> Vec<u
             invariant from <= source.len
             decreases source.len - from
         {
-            put_long(mut w.image, at as u64 + 1)
-            from += at + 1
+            let next = from + at + 1
+            put_long(mut w.image, (w.character(next as u32) -% w.character(from as u32)) as u64)
+            from = next
             count += 1
         }
     }

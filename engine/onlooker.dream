@@ -10,6 +10,7 @@ use property.{
     FAR, MEGAS, OWN, at_offset, kept, offset_of, receiver_id, shape_in, tag_of, undefined_slot
 }
 use shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
+use stale.wiped
 use step.{HANDLERS, Handler, NOTES, REALS_AT, callee_of, op}
 use table.{REALS, WHOLE}
 use value.{EMPTY, NOT_CELL, TAG_INT, Value}
@@ -24,6 +25,7 @@ const INSIDE: u64 = AFTER + 5
 const TURNS: u64 = AFTER + 6
 const KEPT: u64 = AFTER + 7
 const BETWEEN: u64 = 1 << 16
+const UNSAVED: u64 = 16
 
 const FROM_LEFT: usize = 1
 const FROM_RIGHT: usize = 2
@@ -59,13 +61,35 @@ comptime fn seen_reals() -> [Handler; HANDLERS] {
 
 const SEEN_REALS: [Handler; HANDLERS] = seen_reals()
 
-pub fn onlooker_open(vm: Vm) -> Onlooker {
+pub fn onlooker_open(mut vm: Vm) -> Onlooker {
     let seen = vm.handlers
+    for i in AFTER..AFTER + NOTES as u64 { seen.put_word(i, 0) }
+    look_on(seen)
+    vm.stop.caught = table_of([Handler { run: op_look_on }]).word(0)
+    Onlooker { seen }
+}
+
+fn look_on(seen: Table<Handler>) {
     let looks = table_of(LOOKS)
     for i in 0..HANDLERS as u64 { seen.put_word(i, looks.word(i / 256)) }
-    for i in AFTER..AFTER + NOTES as u64 { seen.put_word(i, 0) }
     seen.put_word(REALS_AT, table_of(SEEN_REALS).at)
-    Onlooker { seen }
+}
+
+fn unsave(mut vm: Vm) {
+    vm.pc = Pc { at: UNSAVED }
+    vm.base = UNSAVED
+    vm.top = vm.stack
+}
+
+@op
+@cold
+@noinline
+fn op_look_on() {
+    look_on(d)
+    wiped(mut vm)
+    look(vm, i, pc, r, k, d, 0, last, acc.to_bits())
+    unsave(mut vm)
+    become table_of(REALS).entry(i.bits % 256).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 fn apart(op: Op) -> Op {
@@ -101,6 +125,7 @@ fn looked<const MARK: usize>() {
     look(vm, i, pc, r, k, d, MARK % 4, last, acc.to_bits())
     if MARK >= 4 && last.bits +% t != acc.to_bits() { panic("the last result is not the double") }
     if t != TAG_INT || m != NOT_CELL { panic("a constant register was lost") }
+    unsave(mut vm)
     let at = i.bits % 256 + (MARK % 4) as u64 * 256
     let table = if MARK >= 4 { table_of(REALS) } else { table_of(WHOLE) }
     become table.entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)

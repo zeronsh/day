@@ -165,8 +165,12 @@ pub fn lines_at(code: Gc<Code>) -> u64 {
     code.upvalues_from() +% code.n_upvals as u64 *% 4 +% code.n_handlers as u64 *% 16
 }
 
+pub fn unfolded(z: u32) -> u32 { z >> 1 ^ (0 -% (z & 1)) }
+
+pub fn folded(by: u32) -> u32 { by << 1 ^ (0 -% (by >> 31)) }
+
 @noinline
-fn packed_at(lines: [u8], from: usize) -> (u32, usize)
+pub fn packed_at(lines: [u8], from: usize) -> (u32, usize)
     ensures result.1 >= from
 {
     var (x, scale, i) = (0u32, 0u32, from)
@@ -192,7 +196,7 @@ fn position_in(lines: [u8], start: u32, pc: u32) -> u32 {
         at = at +% step
         if at > pc || middle == i { break }
         let (z, end) = packed_at(lines, middle)
-        pos = pos +% (z >> 1 ^ (0 -% (z & 1)))
+        pos = pos +% unfolded(z)
         i = end
     }
     pos
