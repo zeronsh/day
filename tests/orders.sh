@@ -15,6 +15,7 @@ if [ -n "$file" ]; then
   ! cmp -s "$file" was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }
 fi
 cp tests/orders/*.dream engine
+perl -pi -e 's/^use table\.spread_to$/use usual.spread_to/' engine/stop.dream
 clang -g -O1 -fPIC -fsanitize=thread -c tests/orders/model.c -o model.o
 clang -g -O1 -fPIC -c tests/orders/bridge.c -o bridge.o
 clang -shared model.o bridge.o -o libday_own.so
@@ -52,7 +53,8 @@ R
 
 cat > "$work/hard.sh" <<'R'
 file=$1 name=$2 change=$4
-at=$(mktemp -d "$work/XXXXXX"); mkdir "$at/tests"; cp -R "$from/engine" "$at"; cp "$from/tests/orders/hard.dream" "$at/engine"; cd "$at"
+at=$(mktemp -d "$work/XXXXXX"); mkdir "$at/tests"; cp -R "$from/engine" "$at"; cp "$from/tests/orders/hard.dream" "$from/tests/orders/usual.dream" "$at/engine"; cd "$at"
+perl -pi -e 's/^use table\.spread_to$/use usual.spread_to/' engine/stop.dream
 [ -z "$file" ] || perl -0777 -pi -e "$change" "$file"
 cd engine
 case $(uname) in Darwin) own="-dynamiclib -o $at/libday_own.dylib" ;; *) own="-shared -o $at/libday_own.so" ;; esac

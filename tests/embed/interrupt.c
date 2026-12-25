@@ -352,24 +352,35 @@ static void crowd(void) {
 #define NO_THREADS_AFTER_FORK
 #endif
 #endif
+static void ends(day_vm *vm) {
+	CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
+}
 static void forked(void) {
 #ifndef NO_THREADS_AFTER_FORK
-	day_vm *parent = day_new();
+	day_vm *parent = day_new(), *limited = day_new();
+	CHECK(day_set_time_limit(limited, BUDGET));
+	ends(limited);
 	CHECK(day_set_time_limit(parent, 3600000) && eval_number(parent, "1 + 1") == 2);
-	pid_t child = fork();
-	if (child == 0) {
-		alarm(20);
-		day_vm *own = day_new();
-		CHECK(day_set_time_limit(own, BUDGET) && day_set_time_limit(parent, BUDGET));
-		for (int i = 0; i < 2; i++) {
-			day_vm *vm = i ? parent : own;
-			CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
-			day_free(vm);
+	for (int round = 0; round < 8; round++) {
+		pid_t child = fork();
+		if (child == 0) {
+			alarm(20);
+			if (round % 2 == 0) ends(limited);
+			day_vm *own = day_new();
+			CHECK(day_set_time_limit(own, BUDGET) && day_set_time_limit(parent, BUDGET));
+			ends(own);
+			ends(parent);
+			ends(limited);
+			day_free(limited);
+			day_free(own);
+			day_free(parent);
+			_exit(0);
 		}
-		_exit(0);
+		int status;
+		CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+		ends(limited);
 	}
-	int status;
-	CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+	day_free(limited);
 	day_free(parent);
 #endif
 }

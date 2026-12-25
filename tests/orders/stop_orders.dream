@@ -1,13 +1,14 @@
 @trusted
 
 use bridge.bridge_ready
+use frame.Table
 use platform.{pages_reserve, sleep_on, pages_unmap}
 use raw.{atom_load, held_at, room, store}
 use std.intrinsics.addr_of_mut
 use std.orders.every_order
 use std.thread.threads
 use shared.{shared_data, shared_new}
-use stop.{Limits, Stop, Usual}
+use stop.{Limits, Stop}
 use waiting.{Waiter, turn_on, wait_here}
 
 const CAUGHT: u64 = 99
@@ -30,7 +31,6 @@ foreign "day_own" {
 struct Words {
     limits: [u64; 2] = [0; 2]
     handlers: [u64; 2] = [1, 2]
-    usual: [u64; 2] = [1, 2]
 }
 
 fn opened(mut stop: Stop, mut words: Words) {
@@ -38,11 +38,9 @@ fn opened(mut stop: Stop, mut words: Words) {
     model_reset()
     stop.floor = FLOOR
     let limits = room(mut words.limits)
-    let usual = Usual { at: room(mut words.usual), count: 2 }
     stop.open(
         Limits { stack: limits, native: limits + 8, top: TOP },
-        room(mut words.handlers),
-        usual,
+        Table { at: room(mut words.handlers) },
         CAUGHT
     )
     stop.restore()

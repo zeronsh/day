@@ -102,10 +102,11 @@ bool model_ended(uint32_t i) { return atomic_load_explicit(&boxes[i].ended, memo
 #define pthread_create(t, a, entry, data) started(t, entry, data)
 #define pthread_join(t, r) joined_with(t)
 #define sched_yield() bridge.aside()
-#define getpid() 7
+#define pthread_atfork(before, parent, child) ((void)(before), (void)(parent), (void)(child), 0)
 #define clock_gettime(c, t) clock_told(t)
 #define syscall(n, at, ...) bridge.wake((uint64_t)(at), INT_MAX)
 
+#define destructor unused
 #include "../../engine/outside.c"
 
 UNSEEN void model_reset(void) {
@@ -113,5 +114,4 @@ UNSEEN void model_reset(void) {
 	memset((void *)boxes, 0, sizeof boxes);
 	*(uint32_t *)&taken = 0;
 	*(size_t *)&stop_offset = 0;
-	*(pid_t *)&process = 0;
 }
