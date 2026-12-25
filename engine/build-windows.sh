@@ -43,7 +43,7 @@ program() {
   lld-link $flags /highentropyva:no /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
 }
 
-outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding "$@" -c outside.c; }
+outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
 library() {
   cp -R "$work"/engine/* "$work/outside"
   cd "$work/outside"
