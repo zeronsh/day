@@ -33,7 +33,7 @@ fn half_word(set: Words, n: u32) -> u32 {
 }
 
 @inline
-fn whole_word(set: Words, n: u32) -> u32 { load_nth<u32>(set.at, n as u64) }
+fn whole_word(set: Words, n: u64) -> u32 { load_nth<u32>(set.at, n) }
 
 @inline
 pub fn is_vague(set: Words) -> bool { set.word(4) >> 16 & 0xffff != 0 }
@@ -85,14 +85,16 @@ pub fn in_points(set: Words, c: u32) -> bool {
     if c < 0x1_0000 { return in_set(set, c) }
     let head = set.word(4)
     let table = set.on(SET_WORDS + edge_words(head))
-    var (low, left) = (0u32, (head >> 32) as u32)
-    while left > 0
+    var (low, left) = (0u64, head >> 32)
+    if left == 0 { return false }
+    while left > 1
         decreases left
     {
-        let half = (left + 1) / 2
+        let half = left / 2
         low +%= if whole_word(table, low +% half -% 1) <= c { half } else { 0 }
-        left -= half
+        left -%= half
     }
+    low +%= (whole_word(table, low) <= c) as u64
     low % 2 == 1
 }
 
