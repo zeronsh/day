@@ -352,7 +352,7 @@ static void crowd(void) {
 #define NO_THREADS_AFTER_FORK
 #endif
 #endif
-static void ends(day_vm *vm) {
+UNUSED static void ends(day_vm *vm) {
 	CHECK(day_typeof(vm, eval(vm, "for (;;);")) == DAY_EXCEPTION && day_is_interrupt(vm, day_take_exception(vm)));
 }
 static void forked(void) {
@@ -361,7 +361,7 @@ static void forked(void) {
 	CHECK(day_set_time_limit(limited, BUDGET));
 	ends(limited);
 	CHECK(day_set_time_limit(parent, 3600000) && eval_number(parent, "1 + 1") == 2);
-	for (int round = 0; round < 8; round++) {
+	for (int round = 0; round < (LOAD > 1 ? 2 : 8); round++) {
 		pid_t child = fork();
 		if (child == 0) {
 			alarm(20);

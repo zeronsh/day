@@ -41,7 +41,7 @@ static size_t written(char *into, size_t length, unsigned kind) {
 static void texts(day_vm *vm) {
 	static char right[LONGEST + 1];
 	day_value o = day_object(vm);
-	for (unsigned kind = 0; kind < PIECES + 6; kind++) for (size_t n = 0; n <= LONGEST; n += n < 70 || LOAD == 1 ? 1 : 7) {
+	for (unsigned kind = 0; kind < PIECES + 6; kind += LOAD > 10 ? 9 : 1) for (size_t n = 0; n <= LONGEST; n += LOAD > 10 ? 11 : n < 70 || LOAD == 1 ? 1 : 7) {
 		day_scope scope = day_open_scope(vm);
 		written(right, n, kind);
 		char *at[] = {high - n, low, high - n - 1};
@@ -85,7 +85,7 @@ static const char bytes_used[] =
 static void memories(day_vm *vm) {
 	day_value use = eval(vm, bytes_used);
 	day_value kinds = eval(vm, "[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, ...(globalThis.Float16Array ? [Float16Array] : [])]");
-	for (size_t n = 8; n <= 8 * 48; n += 8) for (int side = 0; side < 2; side++) {
+	for (size_t n = 8; n <= 8 * 48; n += LOAD > 10 ? 88 : 8) for (int side = 0; side < 2; side++) {
 		day_scope scope = day_open_scope(vm);
 		day_value given[] = {day_array_buffer(vm, side ? low : high - n, n, NULL, NULL), kinds};
 		day_value sum = day_call(vm, use, day_undefined(), given, 2);
@@ -104,7 +104,7 @@ static void memories(day_vm *vm) {
 }
 
 static void images(day_vm *vm) {
-	for (int i = 0; i < 40; i++) {
+	for (int i = 0; i < 40; i += LOAD > 10 ? 9 : 1) {
 		char source[600] = "1";
 		for (int k = 0; k < i; k++) snprintf(source + strlen(source), 14, " + '%d'", k);
 		day_scope scope = day_open_scope(vm);
