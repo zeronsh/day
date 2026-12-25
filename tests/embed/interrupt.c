@@ -405,7 +405,9 @@ static void ticked(void) {
 		"const right = o => !o || o.b[0] === o.n && o.b[1] === String(o.n) && o.b[2].n === o.n && right(o.a);"
 		"for (let i = 0; Date.now() < end; i++) { kept[i % 200] = grown(20); if (!right(kept[i * 7 % kept.length])) wrong++ }"
 		"wrong");
-	CHECK(setitimer(ITIMER_REAL, &never, NULL) == 0 && sigaction(SIGALRM, &before, NULL) == 0);
+	CHECK(setitimer(ITIMER_REAL, &never, NULL) == 0);
+	usleep(20000);
+	CHECK(signal(SIGALRM, SIG_IGN) != SIG_ERR && sigaction(SIGALRM, &before, NULL) == 0);
 	CHECK(wrong == 0 && ticks > 100);
 	day_free(vm);
 #endif
