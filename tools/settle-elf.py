@@ -6,7 +6,10 @@ Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equa
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
 short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
 first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
-anew each time, and they lie in few cache lines. Behind them jumps of short loops are kept off these places too. A path that succeeds never gets an instruction more.
+anew each time, and they lie in few cache lines. Behind them
+follow the functions a small text runs through once from parsing to its first call, those in
+tools/dream-compile-functions.txt, then all others; jumps of short loops are kept off these places too.
+A path that succeeds never gets an instruction more.
 With --fixed the object is for a program with a fixed address.
 The result is read again and walked beside the object it came from: every path has to run the same
 instructions. Whatever is not understood ends the script and leaves the object as it is.
@@ -20,6 +23,7 @@ CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
 LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
+TOGETHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-compile-functions.txt")
 
 
 class Odd(Exception): pass
@@ -652,11 +656,15 @@ def settle(obj, fixed):
     heat = [name for name in heat if not NUMBERED.search(name)]
     hot = [known[name] for name in heat if name in known]
     chosen = {f.start for f in hot}
+    with open(TOGETHER) as f: names_together = f.read().splitlines()
+    near = [known[name] for name in names_together if name in known and known[name].start not in chosen]
+    chosen |= {f.start for f in near}
     rest = [shared] + [f for f in functions if f.start not in chosen]
-    for f in hot + rest: f.settle()
+    for f in hot + near + rest: f.settle()
     hot, at, padding, torn = placed(hot, head)
-    rest, size, between = fitted(rest, at)
-    order = hot + rest
+    near, at, between = fitted(near, at)
+    rest, size, more = fitted(rest, at)
+    order = hot + near + rest
     if size > len(code): raise Odd("nothing to win")
     if size >= 1 << 30: raise Odd("too large")
     places = {f.start: f.place for f in functions}
@@ -707,7 +715,8 @@ def settle(obj, fixed):
     stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
     stats["padding"] = padding
-    stats["padding of loops"] = between
+    stats["functions together"] = f"{len(near)}/{len(names_together)}"
+    stats["padding of loops"] = between + more
     stats["torn jumps"] = torn
     stats["shared ends"] = f"{shared.size} bytes"
     stats["trap table"] = f"{names - first} -> {len(table)}"
