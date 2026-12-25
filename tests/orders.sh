@@ -24,6 +24,7 @@ LD_LIBRARY_PATH=$at "$dream" test --accept-assume "--library-path=$at" "--rpath=
 if [ -z "$file" ]; then
   grep "orders.*right\|^FAILED\|passed, " "$at/log" | sed 's/ that read an outdated value.*right/ are right/'
   [ $status -eq 0 ] || { tail -40 "$at/log"; exit 1; }
+  perl -ne 'if (/^(.*): .*there are more \((\d+) ms/ && $2 < 1000 * $ENV{seconds}) { print "FAILED $1: orders were cut off before the time was over\n"; $cut = 1 } END { exit($cut // 0) }' "$at/log"
 elif grep -q "^FAILED $test" "$at/log"; then echo "ok $name"
 else echo "FAILED $name: not found"; grep "error" "$at/log" | head -3; exit 1; fi
 rm -rf "$at"

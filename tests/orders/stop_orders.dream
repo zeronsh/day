@@ -181,6 +181,26 @@ test "a VM may go as soon as it has seen the interrupt" {
     })
 }
 
+test "a VM may go after an interrupt while the watcher of others still arms it" {
+    every_order(|| {
+        let page = pages_reserve(0x1000)
+        let at = page as u64
+        store<Stop>(at, Stop {})
+        var (words, other) = (Words {}, Stop {})
+        opened(mut held_at<Stop>(at), mut words)
+        expect other.time_limit(1 << 40, false)
+        let stop = mut held_at<Stop>(at)
+        expect stop.time_limit(1000, true)
+        threads(|t| {
+            t.start(|| model_serve(0))
+            threads(|both| both.start(|| day_interrupt(at)))
+            stop.close()
+            pages_unmap(page, 0x1000)
+            other.close()
+        })
+    })
+}
+
 test "a run in time leaves nothing behind" {
     every_order(|| {
         let page = pages_reserve(0x1000)

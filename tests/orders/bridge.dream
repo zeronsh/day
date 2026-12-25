@@ -1,6 +1,6 @@
 @trusted
 
-use raw.{load, room, store}
+use raw.{load, store}
 use std.cpu.pause
 use std.intrinsics.{
     atomic_change, atomic_load, atomic_observe, atomic_peek, atomic_publish, atomic_put,
@@ -19,18 +19,12 @@ const RELEASE: u32 = 3
 const BOTH: u32 = 4
 const STRICT: u32 = 5
 
-fn wide<T: Int + Copy>(x: T) -> u64 {
-    var word = [0u64]
-    store<T>(room(mut word), x)
-    word[0]
-}
-
 fn loaded<T: Int + Copy>(at: u64, order: u32) -> u64 {
     let p = int_to_ptr<T>(at as usize)
     match order {
-        0 => wide(atomic_peek(p))
-        1 | ACQUIRE => wide(atomic_observe(p))
-        _ => wide(atomic_load(p))
+        0 => atomic_peek(p).widen()
+        1 | ACQUIRE => atomic_observe(p).widen()
+        _ => atomic_load(p).widen()
     }
 }
 
@@ -46,11 +40,11 @@ fn stored<T: Int + Copy>(at: u64, order: u32, value: u64) {
 fn changed_by<T: Int + Copy, const WHAT: usize>(at: u64, order: u32, value: u64) -> u64 {
     let (p, x) = (int_to_ptr<T>(at as usize), T.wrap_from(value))
     match order {
-        0 => wide(atomic_change<T, WHAT, 0>(p, x))
-        1 | ACQUIRE => wide(atomic_change<T, WHAT, 1>(p, x))
-        RELEASE => wide(atomic_change<T, WHAT, 2>(p, x))
-        BOTH => wide(atomic_change<T, WHAT, 3>(p, x))
-        _ => wide(atomic_change<T, WHAT, 4>(p, x))
+        0 => atomic_change<T, WHAT, 0>(p, x).widen()
+        1 | ACQUIRE => atomic_change<T, WHAT, 1>(p, x).widen()
+        RELEASE => atomic_change<T, WHAT, 2>(p, x).widen()
+        BOTH => atomic_change<T, WHAT, 3>(p, x).widen()
+        _ => atomic_change<T, WHAT, 4>(p, x).widen()
     }
 }
 
@@ -68,11 +62,11 @@ fn changed<T: Int + Copy>(at: u64, order: u32, what: u32, value: u64) -> u64 {
 fn replaced<T: Int + Copy>(at: u64, order: u32, expected: u64, value: u64) -> u64 {
     let (p, was, x) = (int_to_ptr<T>(at as usize), T.wrap_from(expected), T.wrap_from(value))
     match order {
-        0 => wide(atomic_replace<T, 0>(p, was, x).0)
-        1 | ACQUIRE => wide(atomic_replace<T, 1>(p, was, x).0)
-        RELEASE => wide(atomic_replace<T, 2>(p, was, x).0)
-        BOTH => wide(atomic_replace<T, 3>(p, was, x).0)
-        _ => wide(atomic_replace<T, 4>(p, was, x).0)
+        0 => atomic_replace<T, 0>(p, was, x).0.widen()
+        1 | ACQUIRE => atomic_replace<T, 1>(p, was, x).0.widen()
+        RELEASE => atomic_replace<T, 2>(p, was, x).0.widen()
+        BOTH => atomic_replace<T, 3>(p, was, x).0.widen()
+        _ => atomic_replace<T, 4>(p, was, x).0.widen()
     }
 }
 

@@ -11,6 +11,7 @@ engine/outside.c|C: bell without the lock|a time limit wakes a watcher that has 
 engine/outside.c|C: watcher not joined|a shorter time limit wakes a watcher that has just looked|s/\t\tif \(last\) joined\(last_thread\);\n//
 engine/outside.c|C: no wait for who arms|a VM may go as soon as it has seen the interrupt|s/\twhile \(atomic_load\(&s->arming\)\) step_aside\(\);\n//
 engine/outside.c|C: watcher does not say that it arms|a time limit is heard by who waits|s/\t\tatomic_fetch_add\(&s->arming, 1\);\n\t\tif/\t\tif/;s/own_arm\(s\);\n\t\tatomic_fetch_sub\(&s->arming, 1\);/own_arm(s);/
+engine/outside.c|C: who arms last clears the count of all|a VM may go after an interrupt while the watcher of others still arms it|s/(void day_interrupt.*?)atomic_fetch_sub\(&s->arming, 1\)/$1atomic_store(&s->arming, 0)/s
 engine/outside.c|C: a new one believes the old one runs|a watcher that ends and one that begins do not meet|s/\t\t\twatch.running = false;\n//
 engine/outside.c|C: joins whoever is there|a watcher that ends and one that begins do not meet|s/\t\tthread last_thread = watch.thread;\n//;s/joined\(last_thread\)/joined(watch.thread)/
 engine/outside.c|C: registers without the lock|a run in time leaves nothing behind|s/\tturn_to\(&watch.lock\);\n(\tbool ready = watch.running \|\| begun\(\);\n\tif)/$1/
