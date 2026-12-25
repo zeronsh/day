@@ -30,7 +30,7 @@ clang -shared "$out/shadow.o" "$out/own.o" -o "$out/libday_own.so" || exit 1
 speed=-O
 [ "$DEBUG" ] && speed=
 (cd "$out/engine" && "$dream" build $speed --accept-assume --library-path="$out" program.dream -o "$out/libday.a") >"$out/log" 2>&1 || { cat "$out/log"; exit 1; }
-printf '#include <stddef.h>\nvoid day_program(int, size_t);\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' >"$out/main.c"
+printf '#include <stddef.h>\nvoid day_program(int, size_t);\nvoid *own_new(void) { return NULL; }\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' >"$out/main.c"
 clang "$out/main.c" "$out/libday.a" "$out/shadow.o" "$out/own.o" -lm -ldl -lpthread -rdynamic -o "$out/day" || exit 1
 ulimit -c 0
 printf 'let a = []; for (let i = 0; i < 9000; i++) a.push({ i }); a.map(x => x.i)' >"$out/planted.js"
@@ -43,7 +43,7 @@ failed=0
 for STRESS in ${EVERY:-0 50}; do
 	export STRESS SECONDS_EACH=${SECONDS_EACH:-20}
 	said=$(printf '%s\n' "$@" | xargs -P "${JOBS:-4}" -n 1 sh tests/heap/shadow.sh --one)
-	printf '%s\n' "$said" | grep -v "^ok\|^slow"
+	printf '%s\n' "$said" | grep -v "^ok"
 	echo "every $STRESS: $(printf '%s\n' "$said" | grep -c ^ok) right, $(printf '%s\n' "$said" | grep -c ^slow) not finished"
 	printf '%s\n' "$said" | grep -q "^WRONG" && failed=1
 done
