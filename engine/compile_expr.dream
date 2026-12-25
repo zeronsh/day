@@ -1951,6 +1951,7 @@ impl Compiler {
     @noinline
     fn is_plain_literal(self, x: Id) -> bool {
         x.is_none() ||
+            self.what(x) is Str { .. } ||
             !(self.what(x) is Paren { .. }) && self.is_const_expr(x) ||
             self.is_undefined(x) ||
             self.r.const_number(x) is Some(_)
@@ -1968,7 +1969,12 @@ impl Compiler {
             if i == n {
                 let k = self.g.k.len as u32
                 for i in 0..n {
-                    let v = self.const_value(self.r.tree.item(items, i)) else { HOLE }
+                    let item = self.r.tree.item(items, i)
+                    let v = if self.what(item) is Str { text } {
+                        self.listed_text(text)
+                    } else {
+                        self.const_value(item) else { HOLE }
+                    }
                     self.push_k(v)
                 }
                 self.emit(NewArrayK, dst, k, n as u32)

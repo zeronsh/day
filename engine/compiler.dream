@@ -384,6 +384,16 @@ impl Compiler {
         let name = self.r.tree.names.intern_text(text)
         if self.is_index_name(name) { self.digits(name) } else { Constant.of(Atom, name.at) }
     }
+    pub fn listed_text(mut self, text: Text) -> Constant
+        needs Alloc
+    {
+        let bytes = self.r.tree.text(text)
+        if bytes.len < 2 || bytes.len > MOST_INTERNED || bytes[0] -% 48 <= 9 {
+            return self.text_value(text)
+        }
+        self.unit.texts.push(text)
+        Constant.of(Atom, FRESH + self.unit.texts.len as u32 - 1)
+    }
     pub fn spelled(mut self, name: Name) -> Name
         needs Alloc
     {
