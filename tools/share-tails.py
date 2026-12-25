@@ -12,7 +12,7 @@ only: a panic still says what went wrong, but no longer where, since many places
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
-WORTH, FAR_WORTH, PAIR_AHEAD, NEAR_BY = 5, 6, 9, 850_000
+WORTH, FAR_WORTH, PAIR_AHEAD, STEP_AHEAD, NEAR_BY = 5, 6, 9, 6, 850_000
 STOPS = 0xD43FE000
 OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
@@ -479,6 +479,22 @@ class Function:
         self.items = [item for i, item in enumerate(items) if i not in gone]
         return len(gone)
 
+    def stepped(self):
+        items, used, gone = self.items, self.used(), set()
+        for i, item in enumerate(items):
+            base = item.word >> 5 & 31
+            if item.word & 0xFFFFFC00 != 0xF9400000 or item.ties or base in (31, item.word & 31): continue
+            for j in range(i + 1, min(i + STEP_AHEAD, len(items))):
+                v = items[j].word
+                if items[j].old in used or items[j].aim is not None or is_last(v) or leaves(v): break
+                if v & 0xFFC003FF == 0x91000000 | base << 5 | base and v >> 10 & 0xFFF < 256 and not items[j].ties:
+                    item.word = 0xF8400400 | (v >> 10 & 0xFFF) << 12 | item.word & 0x3FF
+                    gone.add(j)
+                    break
+                if base in fields(v): break
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        return len(gone)
+
     def unread_frame(self):
         gone = {i for i, item in enumerate(self.items) if sets_frame(item.word)}
         if not gone or not all(item.aim is not None or is_call(item.word) or is_frame_free(item.word) for i, item in enumerate(self.items) if i not in gone): return 0
@@ -761,7 +777,7 @@ def squeeze(words, size, names, ties, reasons):
     reason_of, traps = {words[a // 4]: reason for a, reason in reasons.items()}, {}
     if any(reason_of[words[a // 4]] != reason or not is_trap(words[a // 4]) for a, reason in reasons.items()): sys.exit("the traps have unexpected reasons")
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, carried, extended, alone, bare_calls, folds, unread, hands, clear, pairs = [], collections.Counter(), 0, 0, 0, 0, 0, 0, 0, 0, 0
+    functions, odd, carried, extended, alone, bare_calls, folds, unread, hands, clear, pairs, steps = [], collections.Counter(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
@@ -775,6 +791,7 @@ def squeeze(words, size, names, ties, reasons):
             if not KEEPS_FRAMES: unread += f.unread_frame()
             if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
             folds += f.folded()
+            steps += f.stepped()
             f.merge(is_rare(names[start]))
             f.straight(near)
             functions.append(f)
@@ -867,7 +884,7 @@ def squeeze(words, size, names, ties, reasons):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
+    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear, "loads paired": pairs, "steps folded": steps, "parts": len(parts), "taken from": sites}
 
 
 def arranged(body, moved, stays, traps, names, seats, ties):
