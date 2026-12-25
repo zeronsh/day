@@ -855,13 +855,17 @@ impl Resolver {
         any
     }
 
+    @noinline
     fn is_never_plain(self, x: Id) -> bool {
-        match self.tree.what(self.tree.bare(x)) {
-            Function { .. } | Class { .. } | Object { .. } | Array { .. } | Regex { .. } | New {
-                ..
-            } | Call { .. } | Await { .. } => true
-            _ => false
-        }
+        let what = self.tree.what(self.tree.bare(x))
+        what is Function { .. } ||
+            what is Class { .. } ||
+            what is Object { .. } ||
+            what is Array { .. } ||
+            what is Regex { .. } ||
+            what is New { .. } ||
+            what is Call { .. } ||
+            what is Await { .. }
     }
 
     @noinline
