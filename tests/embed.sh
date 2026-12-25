@@ -33,7 +33,7 @@ programs() {
     stress)      flags="-g -DSLACK=5000 -DLOAD=100 -DBUDGET=1000" ;;
     asan-stress) flags="-g -fsanitize=address -DSLACK=8000 -DLOAD=100 -DBUDGET=2000" ;;
   esac
-  for t in api interrupt threads together misuse host nested storm chaos sequence saved damaged rest; do
+  for t in api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest; do
     $cc $sdk $flags -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
 }
