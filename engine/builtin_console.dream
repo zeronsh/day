@@ -22,7 +22,7 @@ pub const PERFORMANCE: [Member; 1] = [method("now", 0, performance_now)]
 fn performance_now(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
-    Value.number((clock_nanos() -| vm.born) as f64 / 1000000.0)
+    Value.number((clock_nanos() as f64 - vm.born) / 1000000.0)
 }
 
 pub fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -83,7 +83,8 @@ fn say_formatted(mut vm: Vm, args: [Value]) -> usize
     {
         let what = format.at_or(i + 1)
         if format.at_or(i) != b'%' as u16 ||
-            what != b'%' as u16 && (used == args.len || what > 127 || !b"sdifjoOc".contains(what as u8))
+            what != b'%' as u16 &&
+                (used == args.len || what > 127 || !b"sdifjoOc".contains(what as u8))
         {
             i += 1
             continue
