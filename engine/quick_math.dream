@@ -1,9 +1,10 @@
 use calls.op_call_instead
 use frame.Regs
-use interp.{as_double, as_number, from_double, narrowed, narrowed_whole}
+use interp.{EXP, FAR, RR, as_double, as_number, from_double, narrowed, narrowed_whole}
 use layout.{Gc, NativeFunction}
 use math.round
 use quick.{NUMBER_IS_FINITE, NUMBER_IS_NAN, NUMBER_IS_SAFE}
+use slow.op_arith_slow
 use step.{go, jump, op}
 use value.Value
 use vm.Vm
@@ -90,9 +91,33 @@ pub fn op_abs() {
 pub fn op_imul() {
     let f = r.above(pc.second(i) as u64 + 5)
     let (a, b) = (f.get(0), f.get(1))
-    if pc.third(i) < 2 || a.bits & b.bits < t { jump! { op_call_instead } }
-    r.set(i.target(), Value { bits: t | (a.bits as u32 *% b.bits as u32) as u64 })
+    if pc.third(i) < 2 { jump! { op_call_instead } }
+    if a.bits & b.bits >= t {
+        r.set(i.target(), Value { bits: t | (a.bits as u32 *% b.bits as u32) as u64 })
+        let pc = pc.on(1)
+        go! {}
+    }
+    let (whole, other) = if a.bits >= t { (a, b) } else { (b, a) }
+    let x = as_double(other, t)
+    if whole.bits < t || other.bits & t == 0 || !(x.abs() < FAR) { jump! { op_call_instead } }
+    r.set(i.target(), Value { bits: t | (whole.bits as u32 *% x as i64 as u32) as u64 })
     let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_square<const CALL: bool>() {
+    let from = if CALL { r.above(pc.second(i) as u64 + 5) } else { r }
+    let a = if CALL { from.get(0) } else { r.get(pc.second(i)) }
+    let b = if CALL { from.get(1) } else { r.get(pc.third(i)) }
+    if CALL && pc.third(i) != 2 || b != Value.int(2) || a.bits & t == 0 {
+        if CALL { jump! { op_call_instead } }
+        jump! { op_arith_slow<EXP, RR> }
+    }
+    let x = as_number(a, t)
+    let last = narrowed_whole(x * x, t)
+    r.set(i.target(), last)
+    let pc = if CALL { pc.on(1) } else { pc }
     go! {}
 }
 

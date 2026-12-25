@@ -9,9 +9,9 @@ use calls.{
 use create.{op_array_push, op_new_array, op_new_array_k, op_new_object, op_new_object_lit}
 use generator.{op_await, op_fail, op_gen_return, op_gen_start, op_next_job, op_yield}
 use interp.{
-    ADD, AND, DEC, DIV, EQ, EXP, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH,
-    IF_TRUE, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB,
-    USHR, XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up,
+    ADD, AND, DEC, DIV, EQ, GE, GT, IF_FALSE, IF_IS, IF_IS_NOT, IF_NOT_NULLISH, IF_NULLISH, IF_TRUE,
+    INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK, RR, SEQ, SHL, SHR, SNE, SUB, USHR,
+    XOR, arith, compare, compare_jump, held, op_catch, op_check_tdz, op_exit, get_box, get_up,
     get_up_value, op_jmp, op_load_callee, load_int, load_k, op_load_prim, mov, op_new_box, op_nop,
     op_not, op_post_step, op_return, op_return_undefined, op_scale, op_this_sloppy, op_to_text,
     store_box, test_jump, typeof_jump, unary
@@ -38,6 +38,7 @@ use loops.{
     op_array_spread, op_get_iter, op_iter_close, op_iter_next, op_iter_rest, op_iter_result,
     op_jump_if_plain
 }
+use quick_math.op_square
 use quick_loop.op_loop_step
 use quick_regexp.op_new_regexp
 use semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
@@ -190,7 +191,7 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.Mul as usize] = Handler { run: arith<MUL, RR, 0> }
     t[Op.Div as usize] = Handler { run: arith<DIV, RR, 0> }
     t[Op.Mod as usize] = Handler { run: arith<MOD, RR, 0> }
-    t[Op.Exp as usize] = Handler { run: arith<EXP, RR, 0> }
+    t[Op.Exp as usize] = Handler { run: op_square<false> }
     t[Op.BitAnd as usize] = Handler { run: arith<AND, RR, 0> }
     t[Op.BitOr as usize] = Handler { run: arith<OR, RR, 0> }
     t[Op.BitXor as usize] = Handler { run: arith<XOR, RR, 0> }
