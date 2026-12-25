@@ -391,6 +391,20 @@ fn lone_gap(edges: [u32]) -> u32 {
     NONE
 }
 
+fn edges_to(edges: [u32], last: u32) -> usize
+    ensures result <= edges.len
+{
+    var (low, high) = (0usize, edges.len)
+    while low < high
+        invariant low <= high && high <= edges.len
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2
+        if edges[middle] <= last { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
 fn lead_of(c: u32) -> u32 { 0xd800 + (c -| 0x1_0000) / 1024 }
 
 fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
@@ -784,18 +798,18 @@ impl Builder {
     {
         let bits = Bits.of(edges)
         if !self.wide { return self.set(bits) }
-        let below = edges.chunks(2).filter(|pair| pair[0] < 0x1_0000).count()
-        let tells = below <= 2 && (edges.len < 2 || edges[0] > 0 || edges[1] < 0x1_0000)
+        let top = edges_to(edges, 0xffff)
+        let tells = top <= 4 && (edges.len < 2 || edges[0] > 0 || edges[1] < 0x1_0000)
         let least = if tells { 0u32 } else { 256 }
+        let below = min(edges_to(edges, least), top)
         var (near, far): (Vec<u32>, Vec<u32>) = ([], [])
-        for pair in edges.chunks(2) {
-            if pair is [low, end] {
-                if low < 0x1_0000 && end > least {
-                    near.push(max(low, least))
-                    if end < 0x1_0000 { near.push(end) }
-                }
-                if end > 0x1_0000 { far.extend([max(low, 0x1_0000), end]) }
-            }
+        if below % 2 == 1 { near.push(least) }
+        near.extend(edges[below..top])
+        if top % 2 == 0 {
+            far.extend(edges[top..])
+        } else if top < edges.len {
+            if edges[top] > 0x1_0000 { far.extend([0x1_0000, edges[top]]) }
+            far.extend(edges[top + 1..])
         }
         var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0, 0]
         var head = bits.edge | RANGED | (far.len as u64) << 32
@@ -836,9 +850,7 @@ impl Builder {
                 set.add(c, c)
             }
         } else {
-            for pair in self.tree.part(node).chunks(2) {
-                if pair is [low, end] { set.add(low, end -| 1) }
-            }
+            set = Set.of_pairs(self.tree.part(node))
         }
         set
     }
@@ -864,16 +876,17 @@ impl Builder {
                 false
             }
             Units | Points => {
-                var (own, leads) = (Set.new(), Set.new())
-                for pair in self.tree.part(node).chunks(2) {
-                    if pair is [low, end] {
-                        own.add(low, min(end, 0x1_0000) -| 1)
-                        if end > 0x1_0000 {
-                            leads.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
-                        }
+                let edges = self.tree.part(node)
+                let near = edges_to(edges, 0xffff)
+                var own = edges[..near].to_vec()
+                if near % 2 == 1 { own.push(0x1_0000) }
+                var leads = Set.new()
+                for pair in edges[near - near % 2..].chunks(2) {
+                    if pair is [low, end] && end > 0x1_0000 {
+                        leads.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
                     }
                 }
-                set.unite(own.view())
+                set.unite(Set.of_pairs(own).view())
                 set.unite(leads.view())
                 false
             }
@@ -2375,24 +2388,42 @@ fn add_pages(mut words: Vec<u64>, edges: [u32]) -> u64
     var plane: Vec<u64> = [0; 1024]
     for pair in edges.chunks(2) {
         if pair is [low, end] {
-            var c = low
-            let last = min(end, 0x1_0000)
-            while c < last {
-                let next = min(last, (c / 64 + 1) * 64)
-                plane[(c / 64) as usize] |= u64.MAX >> (64 - (next - c)) << (c % 64)
-                c = next
+            if low >= 0x1_0000 || end <= low { break }
+            let last = min(end, 0x1_0000) - 1
+            let (a, b) = ((low / 64) as usize, (last / 64) as usize)
+            let (head, tail) = (u64.MAX << (low % 64), u64.MAX >> (63 - last % 64))
+            if a >= b {
+                plane[a] |= head & tail
+            } else {
+                plane[a] |= head
+                plane[a + 1..b].fill(u64.MAX)
+                plane[b] |= tail
             }
         }
     }
     let table = words.len
     for _ in 0..PAGES / 8 { words.push(0) }
     let blocks = words.len
+    var known = [0u16; 2 * PAGES]
     for page in 0..PAGES {
         let block = plane[page * 4..page * 4 + 4]
-        var at = blocks
-        while at < words.len && words[at..at + 4] != block { at += 4 }
-        if at == words.len { words.extend(block) }
-        words[table + page / 8] |= ((at - blocks) / 4) as u64 << (page % 8 * 8) as u32
+        var hash = 0u64
+        for w in block { hash = (hash ^ w) *% 0x9e37_79b9_7f4a_7c15 }
+        var slot = (hash >> 32) as usize % (2 * PAGES)
+        var nth = (words.len - blocks) / 4
+        while known[slot] != 0 {
+            let held = known[slot] as usize - 1
+            if words[blocks + held * 4..blocks + held * 4 + 4] == block {
+                nth = held
+                break
+            }
+            slot = (slot + 1) % (2 * PAGES)
+        }
+        if known[slot] == 0 {
+            known[slot] = nth as u16 + 1
+            words.extend(block)
+        }
+        words[table + page / 8] |= nth as u64 << (page % 8 * 8) as u32
     }
     ((words.len - blocks) / 4) as u64
 }
