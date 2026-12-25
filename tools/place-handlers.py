@@ -7,12 +7,14 @@ them jump without the copy of the target and the extra addition that the compile
 hash of their address when they predict which store a load waits for, so two handlers whose loads
 share a hash slow each other down. The handlers in tools/dream-handler-heat.txt come first, as many as fit
 in the first page of the program, and no two handlers of a page clash. The start address moves pages
-at random, so clashes between pages are made as unlikely as the padding allows.
+at random, so clashes between pages are made as unlikely as the padding allows. The usual way through
+a handler lies in as few cache lines as it can.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 PAGE, BASE, ALIGN = 16384, 2048, 9
 NEAR, AHEAD = 64, 8
-CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
+LINE = int(os.environ.get("LINE", "64"))
+CLASH, CROWD, CROSS = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05"), ("CROSS", "0.1")))
 PAD_COST, TURN_COST = 1e-4, 1e-4
 UNSIGNED, ADDEND, NOP = 0, 10, 0xD503201F
 NUMBERED = re.compile(r"#\d+")
@@ -193,27 +195,42 @@ def page_masks(p, q):
 
 def read_heat():
     with open(HEAT) as f: names, programs = f.read().strip().split("\n\n")
-    names, together = names.split("\n"), collections.defaultdict(dict)
+    names, together, busy = names.split("\n"), collections.defaultdict(dict), collections.Counter()
     for line in programs.split("\n"):
         shares = [tuple(map(int, pair.split(":"))) for pair in line.split()[1:]]
         for a, x in shares:
+            busy[a] += x / 1000
             for b, y in shares: together[a][b] = together[a].get(b, 0.0) + x * y / 1e6
-    return {name: i for i, name in enumerate(names) if not NUMBERED.search(name)}, together
+    return {name: i for i, name in enumerate(names) if not NUMBERED.search(name)}, together, busy
 
 
 def stream(w): return w & 0xFFC003E0 == 0xF9400280 or w & 0xFFE00FE0 == 0xF8400680
 
 
+def leaves(w): return w & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000) or w & 0xFC000000 == 0x14000000
+
+
+def runs(code):
+    ends = [i + 1 for i, w in enumerate(code) if leaves(w)]
+    return [(a, b) for a, b in zip([0] + ends, ends) if code[b - 1] & 0xFFFFFC1F == 0xD61F0000][:2]
+
+
+def torn(run, here):
+    a, b = here + 4 * run[0], here + 4 * run[1]
+    return (b - 1) // LINE - a // LINE + 1 - -(-(b - a) // LINE)
+
+
 def plan(words, names, starts, ends):
     pages = collections.defaultdict(lambda: collections.defaultdict(list))
     body = lambda start: words[start // 4:ends[start] // 4]
-    rank, together = read_heat()
+    rank, together, busy = read_heat()
     handlers = [s for s in starts if dispatches(body(s))]
     known = {rank[names[s]]: s for s in handlers if names.get(s) in rank}
     loads = {s: [(i, KIND[k], k == "scaled") for i, k in enumerate(map(load_kind, body(s))) if k] for s in handlers}
     lanes = {s: [i for i, w in enumerate(body(s)[:48]) if stream(w)] for s in known.values()}
     number, masks, placed = {s: i for i, s in known.items()}, {}, []
-    places, at, left, risk, crowd = [], BASE, 0, 0.0, 0.0
+    places, at, left, risk, crowd, cut = [], BASE, 0, 0.0, 0.0, 0.0
+    ways = {s: list(zip(runs(body(s)), (1.0, 0.5))) for s in known.values()}
 
     def cost(start, here):
         me, same, across = together[number[start]] if start in number else {}, 0, 0.0
@@ -229,6 +246,8 @@ def plan(words, names, starts, ends):
                     for other, other_scaled, hot in table.get(word ^ m, ()):
                         if scaled or other_scaled: across += p * me.get(other, 0.0)
         return same, across
+
+    def tearing(start, here): return busy[number[start]] * sum(part * torn(way, here) for way, part in ways[start])
 
     def crowding(start, here):
         me, total = together[number[start]], 0.0
@@ -254,10 +273,11 @@ def plan(words, names, starts, ends):
             for pad in range(0, NEAR, 4):
                 same, across = cost(start, at + pad)
                 crowded = crowding(start, at + pad)
-                key = (same, across * CLASH + crowded * CROWD + pad * PAD_COST + turn * TURN_COST, turn, pad, across, crowded)
+                tears = tearing(start, at + pad)
+                key = (same, across * CLASH + crowded * CROWD + tears * CROSS + pad * PAD_COST + turn * TURN_COST, turn, pad, across, crowded, tears)
                 if best is None or key < best: best = key
-        same, _, turn, pad, across, crowded = best
-        left, risk, crowd = left + same, risk + across, crowd + crowded
+        same, _, turn, pad, across, crowded, tears = best
+        left, risk, crowd, cut = left + same, risk + across, crowd + crowded, cut + tears
         put(waiting.pop(turn), pad)
     first = sum(at + BASE + e - s <= PAGE for s, e, at in places)
     chosen = set(known.values())
@@ -268,7 +288,7 @@ def plan(words, names, starts, ends):
             same, pad = min((cost(start, at + pad)[0], pad) for pad in range(0, NEAR, 4))
             left += same
         put(start, pad)
-    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "crowding": round(crowd, 2)}
+    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "crowding": round(crowd, 2), "torn": round(cut, 2)}
 
 
 def uleb(data, at):
