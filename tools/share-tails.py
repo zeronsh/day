@@ -12,6 +12,9 @@ Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
 WORTH, FAR_WORTH = 5, 6
+OPENED, CLOSED, FAILS = (0xD10043FF, 0xA9007BFD, 0x910003FD), (0xA9407BFD, 0x910043FF), 0x54000002
+
+KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
 
 sys.dont_write_bytecode = True
 _handlers = importlib.util.spec_from_file_location("handlers", os.path.join(os.path.dirname(os.path.abspath(__file__)), "place-handlers.py"))
@@ -95,6 +98,34 @@ def is_lone(w): return moves_whole(w) or w & 0xFFFFFC00 in (0x4E080400, 0x4E080C
 
 
 def leaves(w): return is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 or w >> 24 == 0xD4
+
+
+def on_stack(w, stores): return w & 0xFFC003E0 in ((0xA90003E0, 0x6D0003E0, 0xF90003E0, 0xFD0003E0) if stores else (0xA94003E0, 0x6D4003E0, 0xF94003E0, 0xFD4003E0))
+
+
+def knows_frame(w):
+    to, base, second, third = fields(w)
+    if reaches_memory(w): return base in (29, 31) or not w >> 26 & 1 and (to in (29, 30) or w & 0x3A000000 == 0x28000000 and second in (29, 30))
+    if w & 0x1F000000 == 0x11000000 or w & 0x1FE00000 == 0x0B200000: return base in (29, 30, 31) or to in (29, 30) or to == 31 and not w >> 29 & 1
+    return to in (29, 30) or w >> 25 & 7 == 5 and (base in (29, 30) or third in (29, 30))
+
+
+def is_kept(w):
+    kept = range(8, 16) if w >> 26 & 1 else range(19, 31)
+    return w & 31 in kept and (w >> 28 & 3 == 3 or w >> 10 & 31 in kept)
+
+
+def is_trap(w): return w & 0xFFE0001F == 0xD4200000 and not KEEPS_FRAMES
+
+
+def sets_frame(w): return w & 0xFFC003FF == 0x910003FD
+
+
+def is_frame_free(w):
+    if reaches_memory(w): return w >> 5 & 31 != 29 and (on_stack(w, True) or on_stack(w, False) or w >> 26 & 1 or 29 not in fields(w))
+    if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 29 not in fields(w)[:2]
+    if w & 0x1F800000 == 0x12800000 or w & 0x1F000000 == 0x10000000: return w & 31 != 29
+    return 29 not in fields(w)
 
 
 class Item:
@@ -265,6 +296,117 @@ class Function:
         self.items = [item for i, item in enumerate(items) if i not in gone]
         return len(gone)
 
+    def way_out(self, i, index):
+        out = []
+        for _ in range(12):
+            if i is None or i == len(self.items): return None
+            item = self.items[i]
+            if is_jump(item.word): i = index.get(self.aim_of(item)); continue
+            out.append(item.word)
+            if item.word == RET: return tuple(out)
+            if is_last(item.word) or item.aim is not None: return None
+            i += 1
+
+    def hands_on(self, i, index):
+        if i + 1 >= len(self.items): return False
+        after = self.items[i + 1]
+        if after.word != FAILS: return self.way_out(i + 1, index) == (*CLOSED, RET)
+        return self.way_out(index.get(self.aim_of(after)), index) == (*CLOSED, FAILED, RET) and self.way_out(i + 2, index) == (*CLOSED, DONE, RET)
+
+    def frameless(self):
+        items, gone = self.items, set()
+        code = [item.word for item in items]
+        for part in (OPENED, CLOSED):
+            for i in range(len(code)):
+                if tuple(code[i:i + len(part)]) == part: gone |= set(range(i, i + len(part)))
+        calls = [i for i, w in enumerate(code) if leaves(w)]
+        if not gone or not calls or any(knows_frame(w) for i, w in enumerate(code) if i not in gone): return False
+        index = {item.old: i for i, item in enumerate(items)}
+        if not all(is_call(code[i]) and self.hands_on(i, index) for i in calls): return False
+        for i in calls: items[i].word = 0x14000000
+        for i in gone: self.became[items[i].old] = items[i + 1].old
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        self.sweep()
+        return True
+
+    def handed(self, names):
+        items, used, opening = self.items, self.used(), False
+        for item in items:
+            w = item.word
+            opening = w & 0xFFC003FF == 0xD10003FF or opening and (sets_frame(w) or on_stack(w, True) and is_kept(w))
+            if not opening and w & 0xFFC003FF != 0x910003FF and not (on_stack(w, False) and is_kept(w)) and knows_frame(w): return 0
+        index, gone = {item.old: i for i, item in enumerate(items)}, set()
+        ways = sum(item.word == RET and i > 0 and items[i - 1].word != FAILED for i, item in enumerate(items))
+        for i in range(len(items) - 4):
+            call = items[i]
+            if not is_call(call.word) or call.aim not in names or names[call.aim].endswith(".link") or items[i + 1].word != FAILS: continue
+            j = i + 2
+            while j < len(items) - 2 and on_stack(items[j].word, False) and is_kept(items[j].word): j += 1
+            left = tuple(item.word for item in items[i + 2:j + 1])
+            if left[-1] & 0xFFC003FF != 0x910003FF or len(left) == 1 or ways > 1 and len(left) > 2: continue
+            if (items[j + 1].word, items[j + 2].word) != (DONE, RET) or any(items[k].old in used for k in range(i, j + 3)): continue
+            if self.way_out(index.get(self.aim_of(items[i + 1])), index) != (*left, FAILED, RET): continue
+            gone |= {i, i + 1, j + 2}
+            items[j + 1] = Item(0x14000000, call.aim, call.ties, call.old)
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        self.sweep()
+        return len(gone) // 3
+
+    def cleared(self):
+        items, index = self.items, {item.old: i for i, item in enumerate(self.items)}
+        came = {i: None for i in [0] + [index[self.label(r)] for rows in self.tables.values() for r in rows]}
+        work = list(came)
+        while work:
+            i = work.pop()
+            item, carry = items[i], came[i]
+            w = item.word
+            goal = index[self.aim_of(item)] if self.inside(item.aim) and item.aim not in self.owner else None
+            taken = after = carry
+            if w in (DONE, FAILED): after = w == FAILED
+            elif w & 0xFFFFFFFE == FAILS: taken, after = w == FAILS, w != FAILS
+            elif item.aim is None and not keeps_flags(w) or leaves(w): after = None
+            for n, c in ((goal, taken), (None if is_last(w) else i + 1, after)):
+                if n is None or n == len(items): continue
+                if n not in came: came[n] = c
+                elif came[n] == c or came[n] is None: continue
+                else: came[n] = None
+                work.append(n)
+        gone = {i for i, item in enumerate(items) if item.word == DONE and came.get(i) is False and i + 1 < len(items)}
+        for i in gone: self.became[items[i].old] = items[i + 1].old
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        return len(gone)
+
+    def folded(self):
+        items, used, gone = self.items, self.used(), set()
+        for i, item in enumerate(items):
+            w = item.word
+            if w & 0xFFC003FF not in (0xD10003FF, 0x910003FF): continue
+            opens, size, j, bottom = w >> 30 & 1, w >> 10 & 0xFFF, i, None
+            while bottom is None:
+                n = j + 1 if opens else j - 1
+                if not 0 <= n < len(items) or items[max(j, n)].old in used or not on_stack(items[n].word, opens): break
+                j = n
+                if items[j].word >> 15 & 0x7F == 0 and (items[j].word >> 28 & 3 == 2 or items[j].word >> 10 & 31 == 0): bottom = j
+            if bottom is None: continue
+            kept = items[bottom].word
+            if kept >> 28 & 3 == 2:
+                if size > 504: continue
+                item.word = (kept if opens else kept & ~0x01000000) | 0x00800000 | ((-size if opens else size) >> 3 & 0x7F) << 15
+            else:
+                if size > 255: continue
+                item.word = kept & ~0x01000000 | (0xC00 if opens else 0x400) | ((-size if opens else size) & 0x1FF) << 12
+            gone.add(bottom)
+        for i in gone: self.became[items[i].old] = items[i + 1].old
+        self.items = [item for i, item in enumerate(items) if i not in gone]
+        return len(gone)
+
+    def unread_frame(self):
+        gone = {i for i, item in enumerate(self.items) if sets_frame(item.word)}
+        if not gone or not all(item.aim is not None or is_call(item.word) or is_frame_free(item.word) for i, item in enumerate(self.items) if i not in gone): return 0
+        for i in gone: self.became[self.items[i].old] = self.items[i + 1].old
+        self.items = [item for i, item in enumerate(self.items) if i not in gone]
+        return len(gone)
+
     def cold(self):
         index = {item.old: i for i, item in enumerate(self.items)}
         state = [False] * len(self.items)
@@ -329,6 +471,7 @@ class Function:
 
     def exits(self):
         for i, item in enumerate(self.items):
+            if is_trap(item.word): yield i, i
             if item.word != RET or i == 0: continue
             before = self.items[i - 1].word
             first = i - (before in (FAILED, DONE))
@@ -378,7 +521,7 @@ def layout(function, at, align):
 def squeeze(words, size, names, ties):
     starts = sorted(a for a in names if a < size)
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, carried, extended, alone = [], collections.Counter(), 0, 0, 0
+    functions, odd, carried, extended, alone, bare_calls, folds, unread, hands, clear = [], collections.Counter(), 0, 0, 0, 0, 0, 0, 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
@@ -386,6 +529,11 @@ def squeeze(words, size, names, ties):
             carried += f.carry()
             extended += f.extended()
             alone += f.lone()
+            bare_calls += f.frameless()
+            hands += f.handed(names)
+            clear += f.cleared()
+            if not KEEPS_FRAMES: unread += f.unread_frame()
+            folds += f.folded()
             f.merge()
             functions.append(f)
         except Odd as why:
@@ -395,7 +543,7 @@ def squeeze(words, size, names, ties):
     counts = collections.Counter()
     for f in known:
         for first, i in f.exits(): counts[tuple(item.word for item in f.items[first:i + 1])] += 1
-    shared = {k for k, n in counts.items() if n > 1 and (n - 1) * (len(k) - 1) > 1}
+    shared = {k for k, n in counts.items() if n > 1 and (n - 1) * (len(k) - 1) > 1 or n > 1 and is_trap(k[0])}
     for f in known:
         f.share(shared)
         f.sweep()
@@ -470,7 +618,7 @@ def squeeze(words, size, names, ties):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone}
+    return body, moved, stays, seats, {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "carry tests gone": carried, "extensions gone": extended, "copies of lanes gone": alone, "frames gone": bare_calls, "stack moves folded": folds, "frame registers unread": unread, "last calls": hands, "carries clear": clear}
 
 
 def rewrite_elf(data):
