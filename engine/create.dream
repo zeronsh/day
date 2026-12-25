@@ -6,7 +6,7 @@ use gc.{alloc, barrier_at, barrier_cell}
 use interp.op_barrier
 use key.Key
 use layout.{Gc, Link, OBJECT, Object, Template, Thrown}
-use platform.memory_copy
+use platform.{memory_copy, on_arm}
 use property.op_barrier_at
 use bytecode.Ins
 use shape.PLAIN
@@ -143,8 +143,11 @@ pub fn op_new_object_lit<const LONG: bool>() {
     if pairs > 1 { copy_pair(from, to, 2) }
     if LONG { copy_long(from, to, pairs) }
     if n & 1 != 0 { to.put(n, EMPTY) }
-    r.set(i.target(), o.value())
-    go! {}
+    if on_arm() {
+        r.set(i.target(), o.value())
+        go! {}
+    }
+    give! { o.value() }
 }
 
 @op
