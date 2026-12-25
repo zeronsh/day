@@ -172,7 +172,7 @@ test "a VM may go as soon as it has seen the interrupt" {
         opened(mut held_at<Stop>(at), mut words)
         threads(|t| {
             t.start(|| day_interrupt(at))
-            var stop = held_at<Stop>(at)
+            let stop = mut held_at<Stop>(at)
             if stop.wanted() {
                 stop.close()
                 pages_unmap(page, 0x1000)
@@ -190,7 +190,7 @@ test "a run in time leaves nothing behind" {
         opened(mut held_at<Stop>(at), mut words)
         threads(|t| {
             t.start(|| model_serve(0))
-            var stop = held_at<Stop>(at)
+            let stop = mut held_at<Stop>(at)
             expect stop.time_limit(1000, true)
             if stop.wanted() { stop.stopping = true }
             stop.leave()
@@ -202,7 +202,7 @@ test "a run in time leaves nothing behind" {
 }
 
 fn runs_in_time(at: u64) {
-    var stop = held_at<Stop>(at)
+    let stop = mut held_at<Stop>(at)
     expect stop.time_limit(1 << 40, false)
     stop.close()
 }
