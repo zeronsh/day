@@ -407,21 +407,29 @@ fn op_new_first() {
 @op
 @noinline
 fn op_new_native() {
-    slow_past! { 1, native_made(mut vm, r.above(pc.second(i) as u64 + 4), pc.third(i)) }
-}
-
-fn native_made(mut vm: Vm, f: Regs, argc: u16) -> Value
-    fails Thrown
-{
+    let f = r.above(pc.second(i) as u64 + 4)
     let native: Gc<NativeFunction> = Gc.at(f.link(4).bits)
-    vm.top = f.above(1 + argc as u64).at
+    let argc = pc.third(i) as u64
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(1 + argc).at
     vm.callee = native.link()
     let before = vm.new_target
     vm.new_target = f.link(4)
     let run = native.construct
-    let made = try run(mut vm, f.link(4), f.above(1).values(argc as u64))
+    let out = try run(mut vm, f.link(4), f.above(1).values(argc))
     vm.new_target = before
-    made?
+    let (pc, r, d) = (vm.pc, Regs { at: vm.base }, vm.handlers)
+    let k = Regs { at: r.link(1).bits }
+    let (t, m, acc) = (TAG_INT, NOT_CELL, 0.0)
+    match out {
+        Ok(last) => {
+            r.set(pc.result(), last)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
 }
 
 @op
