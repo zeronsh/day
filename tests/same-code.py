@@ -9,17 +9,19 @@ code by itself and shares nothing with the tools that made the second object fro
 cannot decide is printed and counts as a failure. With --plant every kind of mistake in
 tests/planted_mistakes.py is then made COUNT times in the second object, and each has to be found.
 Taken as given: functions of the system keep to the rules of their platform and read as many registers as they
-have parameters; a function whose address only ever goes to one field of the state of the engine is only
-called from that field, which is only written by instructions that name it, and a state in a stack frame is
-handed on in x0 or x23, which holds the state only in the handlers of instructions and in what they jump to; a
-slot of the stack at or below which no address is taken is only written by the instructions that name it; a
-function called through a table does not read the address of the table in the register the call left it in; a
-register that a function puts by at its start is not one of its parameters, and results are never in registers
-that calls keep; where a register that calls keep is read after a call through a pointer, the function called
-has kept it; a variable of zeroes that is only named to read it stays zero; no frame lies on a stack that is
-about to be entered, and what is called there through a pointer of unknown origin is a function that keeps to
-the rules of the platform; the instructions of a script and its registers never share memory; what starts a
-thread or changes to another stack hands over x0, x1 and the registers that calls keep."""
+have parameters; the runtime of the compiler, which has to stay the same word for word, reads one parameter; a
+function whose address only ever goes to one field of the state of the engine is only called from that field,
+which is only written by instructions that name it, and a state in a stack frame is handed on in x0 or x23,
+which holds the state only in the handlers of instructions and in what they jump to; a slot of the stack at or
+below which no address is taken is only written by the instructions that name it; a function called through a
+table does not read the address of the table in the register the call left it in; a register that a function
+puts by at its start is not one of its parameters, and results are never in registers that calls keep; where a
+register that calls keep is read after a call through a pointer, the function called has kept it; a place in
+the data of a Linux object that is named starts a variable of its own; a variable of zeroes that is only named
+to read it stays zero; no frame lies on a stack that is about to be entered, and what is called there through
+a pointer of unknown origin is a function that keeps to the rules of the platform; the instructions of a
+script and its registers never share memory; what starts a thread or changes to another stack hands over x0,
+x1 and the registers that calls keep."""
 
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 SP, LO, HI, NF, ZF, CF, VF, MEM, SLOTS, SIZE = 31, 32, 64, 96, 97, 98, 99, 100, 101, 102
@@ -28,6 +30,7 @@ KEPT = frozenset((*range(19, 29), *range(LO + 8, LO + 16)))
 PASSED = frozenset((*range(0, 16), *range(18, 29), *range(LO, NF)))
 OTHER, STATE, FAR = 1 << 70, 23, 1024
 AWAY = -4
+STUB = 0x90000010, 0xF9400210, 0xD61F0200
 
 
 class Open(Exception): pass
@@ -624,7 +627,7 @@ class Side:
         if w == 0xD503201F: return lambda v, s: None
         if w == 0xD4000001 or w & 0xFFE0001F == 0xD4000001:
             def run(v, s):
-                s[MEM] = v.make(("system", w, s[MEM], *(s[i] for i in range(9)), s[16]))
+                s[MEM] = v.make(("system", w, s[MEM], *(s[i] for i in ((0, 1, 2, 3, 4, 5, 8) if self.image.linux else (*range(9), 16)))))
                 s[0], s[1], s[CF] = (v.make(("X", "got", s[MEM], i)) for i in range(3))
             return run
         if w & 0xFFFFF01F == 0xD503301F: return self.shared(w, (), (), True)
@@ -799,6 +802,7 @@ class Image:
     def __init__(self, path):
         self.path, self.data = path, open(path, "rb").read()
         self.ties, self.sections, self.links, self.missing, self.marks, self.entries, self.ways_back = {}, [], [], [], collections.defaultdict(set), set(), {}
+        self.linux = self.data[:4] == b"\x7fELF"
         if self.data[:4] == b"\xcf\xfa\xed\xfe" and self.data[4:8] == b"\x0c\0\0\1": self.read_mach()
         elif self.data[:6] == b"\x7fELF\2\1" and self.data[18:20] == b"\xb7\0": self.read_elf()
         else: sys.exit(f"{path} is no arm64 object")
@@ -925,6 +929,7 @@ class Image:
                     spot, info, plus = struct.unpack_from("<QQq", body, at)
                     goal, kind = table[info >> 32], info & 0xFFFFFFFF
                     if goal[0] != "outside": goal, plus = (goal[0], goal[1] + plus), 0
+                    if goal[0] not in ("outside", self.text): self.marks[goal[0]].add(goal[1])
                     if head[7] == self.text: self.ties[spot] = (kind, goal, plus)
                     else: self.links.append((head[7], spot, kind, goal, None, plus))
             elif i == self.text: self.code = body
@@ -933,10 +938,12 @@ class Image:
 
     def common(self, goal):
         if goal is None or goal[0] != self.text: return goal
+        if goal[1] not in self.starts and self.words[goal[1] >> 2:(goal[1] >> 2) + 3] == STUB and self.ties.get(goal[1], ("", ("",)))[1][0] == "outside": return self.ties[goal[1]][1]
         return ("function", self.starts[goal[1]]) if goal[1] in self.starts else ("inside", goal[1], self.path)
 
     def agree(self):
-        self.stubs = {(i, at): goal[1] for i, at, _, goal, _, _ in self.links if goal[0] == "outside" and struct.unpack("<3I", (self.sections[i][2][at:at + 12] + bytes(12))[:12]) == (0x90000010, 0xF9400210, 0xD61F0200)}
+        self.stubs = {(i, at): goal[1] for i, at, _, goal, _, _ in self.links if goal[0] == "outside" and struct.unpack("<3I", (self.sections[i][2][at:at + 12] + bytes(12))[:12]) == STUB}
+        self.stubs.update((goal, goal[1]) for goal in map(self.common, [goal for _, goal, _ in self.ties.values()]) if goal[0] == "outside")
         self.ties = {at: (kind, self.common(goal), plus) for at, (kind, goal, plus) in self.ties.items()}
         self.distances = {at: (kind[1], self.common(goal), minus, plus) for i, at, kind, goal, minus, plus in self.links if i == self.text and minus is not None}
         reads, named = set(), {self.common(x) for _, _, _, goal, minus, _ in self.links for x in (goal, minus)}
@@ -1366,7 +1373,7 @@ class Uses:
             try: op(self.v, s)
             except Open: s.took = 0
             w = key[0]
-            if w & 0xFFE0001F == 0xD4000001: s.took = 0
+            if w & 0xFFE0001F == 0xD4000001 and not self.side.image.linux: s.took = 0
             found = self.known[key] = (s.took | s.took >> 32 & mask_of(range(LO, HI))) & self.everything, s.gave & self.everything
         return None, *found, None
 
@@ -1972,6 +1979,8 @@ class Check:
             self.alike_words.add(number)
             for which in ("certain", "touched", ("unpassed", 0), ("unpassed", 1)):
                 for loc in list(terms.set_of(which)): self.drop(terms, which, loc, (number, (0, 0), "words", ""))
+            for which in ("answer", "failed"):
+                for loc in self.lacking(number): self.drop(terms, which, loc, (number, (0, 0), "words", ""))
         if stacked and not terms.asks:
             for one in (terms, *terms.wholes):
                 one.asks = True
@@ -2061,8 +2070,12 @@ class Check:
             if type(x[1]) is tuple and x[1][0] == "function": calls.add(x[1][1])
         return calls | {number}
 
+    def lacking(self, number): return self.wanted[number][0] - self.terms[number].need - (self.terms[number].keeps & KEPT)
+
     def same_words(self, number):
-        return number in self.a.image.steady and not any(self.wanted[n][0] - self.terms[n].need - (self.terms[n].keeps & KEPT) or n != number and self.wanted[n][1] - (self.terms[n].answer & (self.terms[n].empty | {CF})) for n in self.equal_words(number))
+        if number not in self.a.image.steady: return False
+        if self.a.image.places[number] == self.a.image.inner[0]: return not self.lacking(number) & (KEPT | {0})
+        return not any(self.lacking(n) or n != number and self.wanted[n][1] - (self.terms[n].answer & (self.terms[n].empty | {CF})) for n in self.equal_words(number))
 
     def word_in(self, image, start, pc, end):
         w, goal = image.words[pc >> 2], None

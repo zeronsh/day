@@ -62,7 +62,7 @@ def spare(image, at, end, heads, rows):
         for i in range(1, len(run)):
             if took[i] is None or new in took[i][0] and new not in took[i][1]: break
             if new in took[i][1]:
-                if i <= use: break
+                if i <= use or image.words[run[i] >> 2] & 0xFFE0FFE0 == 0xAA0003E0: break
                 return {run[0]: renamed(image.words[run[0] >> 2], old, new, 0), run[use]: renamed(image.words[run[use] >> 2], old, new, 1)}, f"x{old} becomes x{new}, which is read at {run[i]:x}"
     return None
 
