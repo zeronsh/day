@@ -1209,30 +1209,26 @@ impl Heap {
         let offset = self.offset(at)
         self.tables.last.read((offset / 1024) as usize) >> (offset / 16 % 64) & 1 != 0
     }
-    pub fn give_span(mut self, start: u32, count: Blocks) -> bool {
+    fn give_span(mut self, start: u32, count: Blocks) {
+        self.block(start).link = count.n
         var at = 0usize
         while at < self.spans.len && self.spans.get(at).start < start
             invariant at <= self.spans.len
         {
             at += 1
         }
-        if !self.spans.insert(at, Span { start, count }) { return false }
+        if !self.spans.insert(at, Span { start, count }) { return }
         self.join_span(at)
-        if at > 0 && self.join_span(at - 1) { at -= 1 }
-        if at < self.spans.len {
-            let joined = self.spans.get(at)
-            self.block(joined.start).link = joined.count.n
-        }
-        true
+        if at > 0 { self.join_span(at - 1) }
     }
-    fn join_span(mut self, at: usize) -> bool {
-        if at + 1 >= self.spans.len { return false }
+    fn join_span(mut self, at: usize) {
+        if at + 1 >= self.spans.len { return }
         let (one, next) = (self.spans.get(at), self.spans.get(at + 1))
-        if one.end() != next.start { return false }
+        if one.end() != next.start { return }
         let count = Blocks { n: one.count.n + next.count.n }
         self.spans.put(at, Span { start: one.start, count })
+        self.block(one.start).link = count.n
         self.spans.remove(at + 1)
-        true
     }
     pub fn free_large(mut self, at: u64) {
         if LATE != 0 { self.spoil(at, 0) }

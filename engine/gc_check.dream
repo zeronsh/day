@@ -1,16 +1,17 @@
 use gc.{
-    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, collect, collect_young, claim,
-    external, finalizer, idle, limit_set, nursery_plan, shape_cell, trim
+    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, buffer_trim, collect,
+    collect_young, claim, external, finalizer, idle, limit_set, nursery_plan, shape_cell, trim
 }
 use first_load.all_stay
-use heap.PURGE
+use heap.{FREE_BLOCK, PURGE}
 use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
     Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
     WEAK_SET
 }
 use property.{MISSES, entry, remember, tag_of}
-use space.{put_word, word_at}
+use sizes.BLOCK
+use space.{List, put_word, word_at}
 use value.{TAG_INT, UNDEFINED, Value}
 use vm.{CACHE_BYTES, Vm, vm_new}
 use watch.watch
@@ -755,6 +756,30 @@ test "no run of free cells holds the list after it"(seed: u64) {
     }
     expect most < 0x10000
     close(mut vm)
+}
+
+test "a block given back while the list of free blocks is full is one block, not many"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    vm.top = vm.stack + ROOTS as u64 * 8
+    for i in 0..ROOTS as u64 {
+        let text = alloc_leaf(mut vm, BLOCK as usize * 3, BYTES) else { panic("no memory") }
+        put_word(vm.stack + i * 8, text.bits)
+    }
+    let room = vm.heap.spans.row
+    vm.heap.spans = List.over(room.at, 0)
+    vm.heap.spans.fixed = true
+    for i in 0..ROOTS as u64 {
+        if seed >> i & 1 != 0 { continue }
+        expect buffer_trim(mut vm, Gc.at(word_at(vm.stack + i * 8)), BLOCK as usize)
+    }
+    vm.heap.spans = List.over(room.at, room.len)
+    collect(mut vm)
+    for span in vm.heap.spans.items() {
+        for b in span.start..span.start + span.count.n {
+            expect vm.heap.block(b).state == FREE_BLOCK
+        }
+    }
+    vm.close()
 }
 
 test "what stays as a whole is old and hides nothing young"(seed: u64) {
