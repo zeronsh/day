@@ -12,7 +12,7 @@ use slow.{
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use platform.on_arm
-use step.{give, give_double, given, go, jump, op, unsealed}
+use step.{give, give_double, given, go, jump, op, opened, unsealed}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -340,25 +340,17 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
             give! { narrowed(acc, t) }
         }
         if both_doubles(a, b, t) {
-            let (f, g) = if on_arm() {
-                (
-                    unsealed(
-                        if F == KR { k.sealed(pc.third(i)) } else { r.sealed(pc.second(i)) },
-                        t
-                    ),
-                    unsealed(
-                        if F == RK {
-                            k.sealed(pc.third(i))
-                        } else if F == KR {
-                            r.sealed(pc.second(i))
-                        } else {
-                            r.sealed(pc.third(i))
-                        },
-                        t
-                    )
-                )
+            let f = if F == KR {
+                opened(k, pc.third(i), a, t)
             } else {
-                (as_double(a, t), as_double(b, t))
+                opened(r, pc.second(i), a, t)
+            }
+            let g = if F == RK {
+                opened(k, pc.third(i), b, t)
+            } else if F == KR {
+                opened(r, pc.second(i), b, t)
+            } else {
+                opened(r, pc.third(i), b, t)
             }
             give_double! { real<A>(f, g) }
         }
@@ -381,7 +373,7 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
 @op
 pub fn op_scale() {
     let a = r.get(pc.second(i))
-    let factor = as_double(k.get(pc.third(i)), t)
+    let factor = opened(k, pc.third(i), k.get(pc.third(i)), t)
     if a.bits >= t {
         let (x, shift) = (low(a), pc.extra(i) as u32 & 31)
         if pc.extra(i) != 0 {
@@ -394,7 +386,7 @@ pub fn op_scale() {
         give! { narrowed(acc, t) }
     }
     if unlikely(a.bits & t == 0) { jump! { op_arith_slow<MUL, RK> } }
-    give_double! { as_double(a, t) * factor }
+    give_double! { opened(r, pc.second(i), a, t) * factor }
 }
 
 @op

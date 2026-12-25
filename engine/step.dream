@@ -123,6 +123,16 @@ pub fn sealed(f: f64, t: u64) -> f64 { first_lane(both_lanes(f) - Simd.splat(t))
 @inline
 pub fn unsealed(f: f64, t: u64) -> f64 { first_lane(both_lanes(f) + Simd.splat(t)) }
 
+@inline
+pub fn opened(r: Regs, n: u16, v: Value, t: u64) -> f64 {
+    if on_arm() { unsealed(r.sealed(n), t) } else { f64.from_bits(v.bits +% t) }
+}
+
+@inline
+pub fn put_double(r: Regs, n: u16, f: f64, t: u64) {
+    if on_arm() { r.seal(n, sealed(f, t)) } else { r.set(n, Value { bits: f.to_bits() -% t }) }
+}
+
 pub macro give_double(input: Tokens) -> Code {
     let (r, i, t) = (Code.ident("r"), Code.ident("i"), Code.ident("t"))
     let (last, acc) = (Code.ident("last"), Code.ident("acc"))

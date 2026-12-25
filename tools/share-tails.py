@@ -88,7 +88,10 @@ def without_extension(w):
 def is_wide(w): return w & 0x9E000000 == 0x0E000000 or w & 0xDF000000 == 0x5E000000 or w & 0xFFFE0000 == 0x9EAE0000 or w & 0xFE800000 == 0x3C800000 or w & 0xFE000000 == 0xAC000000 or w & 0xFF000000 == 0x9C000000
 
 
-def is_lone(w): return w & 0xFFFFFC00 in (0x4E080400, 0x4E080C00) or w & 0xDFE0FC00 == 0x4EE08400
+def moves_whole(w): return w & 0xFFE0FC00 == 0x4EA01C00 and w >> 5 & 31 == w >> 16 & 31
+
+
+def is_lone(w): return moves_whole(w) or w & 0xFFFFFC00 in (0x4E080400, 0x4E080C00) or w & 0xDFE0FC00 == 0x4EE08400
 
 
 def leaves(w): return is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 or w >> 24 == 0xD4
@@ -242,6 +245,7 @@ class Function:
         if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in items) or any(item.word == RET or is_wide(item.word) and not is_lone(item.word) for item in items): return 0
         for i, item in enumerate(items):
             w = item.word
+            if moves_whole(w): item.word = 0x1E604000 | w & 0x3FF
             if w & 0xFFFFFC00 == 0x4E080C00: item.word = 0x9E670000 | w & 0x3FF
             if w & 0xFFFFFC00 != 0x4E080400: continue
             to, value = w & 31, w >> 5 & 31

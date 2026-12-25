@@ -1,11 +1,9 @@
 use bytecode.{Ins, Op}
-use interp.{
-    ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, as_double, boxed, from_double, holds, raised, unary
-}
+use interp.{ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, boxed, holds, raised, unary}
 use property.{NO_LENGTH, get_elem, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
-use step.{go, jump, op}
+use step.{go, jump, op, opened, put_double}
 use value.Value
 
 const MISSES: u64 = 32
@@ -76,16 +74,17 @@ fn op_inc_view_jump() {
 pub fn op_mul_add() {
     let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
-    let p = as_double(a, t) * as_double(b, t)
-    r.set(i.target(), from_double(p, t))
+    let p = opened(r, pc.second(i), a, t) * opened(r, pc.third(i), b, t)
+    put_double(r, i.target(), p, t)
     let n = pc.ins()
-    let c = r.get(pc.on(1).second(n) ^ pc.on(1).third(n) ^ i.target())
+    let other = pc.on(1).second(n) ^ pc.on(1).third(n) ^ i.target()
+    let c = r.get(other)
     if unlikely(c.bits +% t >= t +% t) {
         let acc = p
         go! {}
     }
-    let acc = as_double(c, t) + p
-    r.set(n.target(), from_double(acc, t))
+    let acc = opened(r, other, c, t) + p
+    put_double(r, n.target(), acc, t)
     let pc = pc.on(1)
     go! {}
 }
