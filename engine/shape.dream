@@ -11,7 +11,7 @@ use layout.{
 }
 use platform.{memory_copy, pages_unmap}
 use roots.shape_drop_dead
-use space.{Row, row_new}
+use space.{Row, outgrown, row_new}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use value.Value
@@ -414,7 +414,7 @@ impl Vm {
             let at = old.read(i).shape
             if at != 0 { self.shapes.insert(self.heap.base, Gc.at(at)) }
         }
-        if mapped { pages_unmap(old.at, old.len * 16) }
+        if mapped { outgrown(old.at, old.len * 16) }
     }
 
     pub fn note_proto(mut self, proto: Link<Object>) {

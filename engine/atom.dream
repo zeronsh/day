@@ -12,7 +12,7 @@ use heap.Heap
 use sizes.BLOCK
 use gc.{alloc, barrier, is_dead, revive}
 use platform.pages_unmap
-use space.{List, Row, row_new}
+use space.{List, Row, outgrown, row_new}
 use std.cpu.{likely, unlikely}
 use string.{NO_INDEX, new_narrow, new_text, new_wide, text_of_bytes, text_of_int}
 use value.Value
@@ -161,7 +161,7 @@ impl Atoms {
             let entry = old.read(i)
             if entry != 0 { self.place(entry, atom_at(entry).shape) }
         }
-        if self.mapped { pages_unmap(old.at, old.len * 8) }
+        if self.mapped { outgrown(old.at, old.len * 8) }
         self.mapped = true
         true
     }

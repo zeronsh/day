@@ -5,7 +5,7 @@ use layout.{
     WEAK_REF, WEAK_SET
 }
 use collection.collapse
-use heap.Heap
+use heap.{GRAVE, Heap, LATE}
 use layout.{
     ARRAY, ARRAY_BUFFER, ASYNC_GENERATOR, Code, DATA_VIEW, DATE, GC_BLACK, GC_CELLS, Gc, Generator,
     EXACT, HOLDS_TREE, Rope, Template, SPARSE_CAP, STR_ROPE, STR_SLICE, Shape, SHAPE_MANY_CHILDREN,
@@ -112,6 +112,9 @@ pub fn trace_cell(mut h: Heap, cell: u64) {
     let head = word_at(cell)
     put_word(cell, head & ~((GC_CELLS as u64) << 48) | (GC_BLACK as u64) << 48)
     let kind = (head / 0x1_0000_0000 % 256) as u8
+    if LATE != 0 && head % 0x1_0000_0000 == GRAVE % 0x1_0000_0000 && kind == FREE {
+        panic("a dead cell is still held: {cell:x}")
+    }
     let flags = (head / 0x100_0000_0000 % 256) as u8
     let plan = plan_of(kind)
     if plan.how == WORDS { return trace_words(mut h, cell, plan.words) }

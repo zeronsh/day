@@ -3,7 +3,7 @@ use element.{
     shift_of
 }
 use gc.{admits, alloc_leaf, barrier_cell, external, finalizer}
-use heap.{MIXED, SMALL}
+use heap.{ALONE, LARGE, MIXED, SMALL}
 use layout.{
     ARRAY_BUFFER, ArrayBuffer, BYTES, Cell, DATA_VIEW, EXOTIC, Gc, Link, Object,
     SHARED_ARRAY_BUFFER, SLOW_ELEMENTS, TYPED_ARRAY, Thrown, TypedArray
@@ -119,6 +119,7 @@ fn each_view(vm: Vm, b: Gc<ArrayBuffer>) {
     for n in 1..vm.heap.count {
         let info = vm.heap.block(n)
         if info.state == MIXED { views_mixed(vm, b, n) }
+        if ALONE && info.state == LARGE { view_refresh(Gc.at(vm.heap.block_at(n)), b) }
         let units = info.units as u32
         if info.state != SMALL || units < VIEW_UNITS { continue }
         let cells = vm.heap.block_at(n)

@@ -2,9 +2,9 @@ use atom.Atoms
 use cache.caches_worn
 use first_load.load_stays
 use heap.{
-    BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, MAJOR_CALM, MAJOR_MIN, MARK,
-    MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STALE, STEP_BYTES, SWEEP,
-    Span, Tables
+    ALONE, BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, LATE, MAJOR_CALM,
+    MAJOR_MIN, MARK, MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STALE,
+    STEP_BYTES, SWEEP, Span, Tables
 }
 use passing.{passing_ask, passing_keep, passing_lift, passing_settle, passing_stays}
 use layout.{
@@ -437,6 +437,7 @@ fn sweep_blocks(mut h: Heap, most: u32) {
     var b = h.cycle.sweep_at
     while b < end {
         let info = h.block(b)
+        let free = info.state == FREE_BLOCK
         var n = 1u32
         if info.state == SMALL {
             let first = b as usize * MARK_WORDS as usize
@@ -450,15 +451,19 @@ fn sweep_blocks(mut h: Heap, most: u32) {
                     h.swept.small_new += ones_new(marks, h.tables.last, first) as i64 * bytes
                 }
                 h.block(b).bytes = count as u64
-                h.block(b).sweep = 0
+                if LATE == 0 { h.block(b).sweep = 0 }
             }
+            if LATE != 0 { h.poison(b) }
             if count == 0 {
                 h.block(b).state = FREE_BLOCK
             } else {
                 h.swept.live += count as i64 * bytes
                 let cells = BLOCK_GRANULES as u32 / max(info.units as u32, 1)
-                if count < cells - cells / 8 { h.offer(b, info.class as usize) }
-                if h.stress != 0 { h.poison(b) }
+                let ahead = info.sweep as u32 + info.units as u32 <= BLOCK_GRANULES as u32
+                if (if LATE != 0 { ahead } else { count < cells - cells / 8 }) {
+                    h.offer(b, info.class as usize)
+                }
+                if h.stress != 0 && LATE == 0 { h.poison(b) }
             }
         } else if info.state == MIXED {
             h.sweep_mixed(b)
@@ -478,7 +483,8 @@ fn sweep_blocks(mut h: Heap, most: u32) {
         } else if info.state == FREE_BLOCK {
             n = max(info.link, 1)
         }
-        if h.block(b).state == FREE_BLOCK { h.append_span(b, n) }
+        if LATE != 0 && !free && info.state == FREE_BLOCK { h.bury(b, n) }
+        if h.block(b).state == FREE_BLOCK && (LATE == 0 || h.unearth(b, n)) { h.append_span(b, n) }
         b += n
     }
     h.cycle.sweep_at = b
@@ -619,7 +625,7 @@ pub fn alloc_leaf(mut vm: Vm, size: usize, kind: u8, zeroed: bool = false) -> Gc
 fn cell_of(mut vm: Vm, size: usize, leaf: bool, zeroed: bool) -> u64
     fails Thrown
 {
-    if size > SMALL_MOST { return large_of(mut vm, size, zeroed)? }
+    if size > SMALL_MOST || ALONE { return large_of(mut vm, size, zeroed)? }
     let units = max(units_for(size), 1)
     let class = if leaf && units <= 8 { CLASS_LEAF - 1 + units } else { class_for(units) }
     let whole = class_units(class)
@@ -636,6 +642,11 @@ fn cell_in(mut vm: Vm, class: usize) -> u64
     requires class < CLASSES
     fails Thrown
 {
+    if ALONE {
+        let at = large_of(mut vm, class_units(class) * GRANULE as usize, true)?
+        vm.heap.block((vm.heap.offset(at) / BLOCK) as u32).class = class as u8
+        return at
+    }
     if vm.heap.bump_run(class, class_units(class), 0) is Some(cell) { return cell.bits }
     let calm = vm.heap.young < vm.heap.young_limit && vm.heap.stress == 0
     if !calm && !poll(mut vm, 0) { fail ran_out(mut vm) }
@@ -662,6 +673,7 @@ fn large_of(mut vm: Vm, size: usize, zeroed: bool) -> u64
     fails Thrown
 {
     if size > 0x100_0000_0000 { fail ran_out(mut vm) }
+    let size = if ALONE { max(size + 15, 80) / 16 * 16 } else { size }
     if !poll(mut vm, size as i64) || !admits(mut vm, size as i64) { fail ran_out(mut vm) }
     for tried in 0..2 {
         let at = vm.heap.take_large(size, zeroed)
@@ -909,7 +921,7 @@ pub fn trim(mut vm: Vm) {
     if vm.heap.young != 0 { return }
     vm.heap.release(0)
     let page = page_size() as u64
-    if page <= BLOCK / 2 {
+    if page <= BLOCK / 2 && LATE == 0 {
         for b in 1..vm.heap.count {
             match vm.heap.block(b).state {
                 SMALL => vm.heap.thin(b, page)

@@ -3,8 +3,8 @@ use passing.Passing
 use gc.{Cycle, Pace, Stats, Swept}
 use layout.{Cell, Gc, Object}
 use platform.{
-    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit, pages_placed,
-    pages_reserve, pages_unmap
+    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit, pages_open,
+    pages_placed, pages_reserve, pages_shut, pages_unmap
 }
 use sizes.{
     BLOCK, BLOCK_GRANULES, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS, GRANULE,
@@ -39,7 +39,11 @@ const CAREFUL_BLOCKS: u32 = 64
 const FIRST_BLOCKS: u32 = 4096
 const CHUNK_GRANULES: u64 = 1024
 pub const CARD_BYTES: u64 = 512
-const POISON: u64 = 0x0000_dead_dead_dea0
+pub const LATE: u32 = 0
+pub const ALONE: bool = false
+pub const POISON: u64 = 0x0000_dead_dead_dea0
+pub const GRAVE: u64 = 0x5e00_0000_dead_dea0
+const AGAIN: u64 = u64.MAX
 const FRESH_BYTES: u64 = 256
 const FRESH_ALL: u8 = 128
 const MIXED_BLOCKS: usize = 12
@@ -542,6 +546,7 @@ impl Heap {
             dirty: MIXED_HEAD
         }
         self.tables.blocks.write(b as usize, opened)
+        if LATE != 0 { self.porch(b + 1) }
         self.mixed = b
         true
     }
@@ -573,6 +578,7 @@ impl Heap {
         Holes { from: BLOCK_GRANULES, to: BLOCK_GRANULES }
     }
     fn hole_for(mut self, units: u64, apart: u64) -> Holes? {
+        if LATE != 0 { return None }
         while self.holes < MIXED_BLOCKS {
             let b = self.shared[self.holes]
             if b != 0 {
@@ -699,6 +705,7 @@ impl Heap {
         let marks = self.tables.marks
         let first = b as usize * MARK_WORDS as usize
         let count = ones_in(marks, first)
+        if LATE != 0 { self.graves_check(b) }
         if count == 0 {
             self.block(b).state = FREE_BLOCK
             if self.mixed == b { self.mixed = 0 }
@@ -716,7 +723,17 @@ impl Heap {
         self.block(b).link = self.block(b).sweep as u32
         self.fill_to(b, MIXED_HEAD)
         self.swept.live += self.block(b).bytes as i64
-        if self.stress != 0 { self.poison_mixed(b) }
+        if self.stress != 0 || LATE != 0 { self.poison_mixed(b) }
+    }
+    @cold
+    fn graves_check(self, b: u32) {
+        var start = self.next_start(b, 0)
+        while start < self.block(b).sweep as u64 && start < BLOCK_GRANULES {
+            let end = self.mixed_end(b, start)
+            let at = self.block_at(b) +% start *% GRANULE
+            if !self.is_marked(at) { is_grave(at, end - start) }
+            start = end
+        }
     }
     @cold
     fn poison_mixed(mut self, b: u32) {
@@ -725,7 +742,11 @@ impl Heap {
             let end = self.mixed_end(b, start)
             let at = self.block_at(b) +% start *% GRANULE
             if !self.is_marked(at) {
-                for word in 0..(end - start) *% 2 { put_word(at +% word *% 8, POISON) }
+                if LATE != 0 {
+                    dig(at, end - start)
+                } else {
+                    for word in 0..(end - start) *% 2 { put_word(at +% word *% 8, POISON) }
+                }
             }
             start = end
         }
@@ -751,6 +772,7 @@ impl Heap {
             dirty: 0
         }
         self.tables.blocks.write(b as usize, opened)
+        if LATE != 0 { self.porch(b + 1) }
         self.avail[class] = b
         true
     }
@@ -858,7 +880,7 @@ impl Heap {
     @noinline
     pub fn take_large(mut self, size: usize, zeroed: bool) -> u64 {
         if size > self.most as usize * BLOCK as usize { return 0 }
-        let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
+        let n = blocks_for(size)
         let start = self.take_blocks(n)
         if start == 0 { return 0 }
         self.cover(start, 0, n, size, zeroed)
@@ -882,7 +904,7 @@ impl Heap {
         {
             return false
         }
-        let n = ((size + BLOCK as usize - 1) / BLOCK as usize) as u32
+        let n = blocks_for(size)
         if n > held && !self.take_blocks_at(start + held, n - held) { return false }
         if zeroed {
             memory_clear(at as usize + old, min(size, held as usize * BLOCK as usize) - old)
@@ -894,13 +916,14 @@ impl Heap {
     pub fn trim_large(mut self, at: u64, size: usize) {
         let start = (self.offset(at) / BLOCK) as u32
         let held = self.block(start).link
-        let n = max(((size + BLOCK as usize - 1) / BLOCK as usize) as u32, 1)
+        let n = max(blocks_for(size), 1)
         if self.block(start).state != LARGE || size as u64 > self.block(start).bytes { return }
         self.young = max(self.young - (self.block(start).bytes - size as u64) as i64, 0)
         self.block(start).bytes = size as u64
         if self.cycle.phase >= PURGE || n >= held { return }
         self.block(start).link = n
         for b in start + n..start + held { self.block(b).state = FREE_BLOCK }
+        if LATE != 0 { return self.bury(start + n, held - n) }
         self.give_span(start + n, held - n)
     }
     fn take_blocks_at(mut self, at: u32, n: u32) -> bool {
@@ -928,6 +951,50 @@ impl Heap {
         }
         self.block(start).link = count
         let _ = self.spans.push(Span { start, count })
+    }
+    @cold
+    pub fn bury(mut self, start: u32, count: u32) {
+        let now = self.stats.minor + self.stats.major
+        self.block(start).link = count
+        for b in start..start + count { self.block(b).dirty = now }
+        self.block(start).fresh = 0
+        let (at, bytes) = (self.block_at(start), count as usize * BLOCK as usize)
+        if !pages_shut(at as usize, bytes) {
+            for word in 0..bytes as u64 / 8 { put_word(at + word * 8, POISON) }
+        }
+        let before = self.block(start - 1).state
+        if before == SMALL || before == MIXED { self.porch(start) }
+    }
+    @cold
+    fn porch(self, b: u32) {
+        if b >= self.count || self.block(b).state != FREE_BLOCK || self.block(b).dirty == AGAIN {
+            return
+        }
+        let (at, bytes) = (self.block_at(b), page_size())
+        if !pages_open(at as usize, bytes) { return }
+        for word in 0..bytes as u64 / 8 { put_word(at + word * 8, POISON) }
+        self.block(b).fresh = 1
+    }
+    @cold
+    pub fn unearth(mut self, start: u32, count: u32) -> bool {
+        let buried = self.block(start).dirty
+        if buried == AGAIN { return true }
+        if self.stats.minor + self.stats.major < buried + LATE as u64 { return false }
+        if self.block(start).fresh == 1 {
+            for word in 0..page_size() as u64 / 8 {
+                if word_at(self.block_at(start) + word * 8) != POISON {
+                    panic("the block {start} was written while it was free: word {word}")
+                }
+            }
+        }
+        if !pages_open(self.block_at(start) as usize, count as usize * BLOCK as usize) {
+            return false
+        }
+        for b in start..start + count {
+            self.block(b).dirty = AGAIN
+            self.block(b).clean = true
+        }
+        true
     }
     pub fn offer(mut self, b: u32, class: usize) {
         if class >= CLASSES { return }
@@ -1036,6 +1103,15 @@ impl Heap {
     @cold
     pub fn poison(mut self, b: u32) {
         let units = max(self.block(b).units as u64, 1)
+        if LATE != 0 {
+            for i in 0..self.block(b).sweep as u64 / units {
+                let at = self.block_at(b) + i * units * GRANULE
+                if self.is_marked(at) { continue }
+                is_grave(at, units)
+                dig(at, units)
+            }
+            return
+        }
         self.block(b).fresh = FRESH_ALL
         for i in 0..BLOCK_GRANULES / units {
             let at = self.block_at(b) + i * units * GRANULE
@@ -1127,6 +1203,7 @@ impl Heap {
         let n = self.block(start).link
         self.young = max(self.young - self.block(start).bytes as i64, 0)
         for b in start..start + n { self.block(b).state = FREE_BLOCK }
+        if LATE != 0 { return self.bury(start, n) }
         self.give_span(start, n)
     }
     pub fn cell_bytes(self, at: u64) -> u64 {
@@ -1167,6 +1244,29 @@ fn owned_by(marked: u64, starts: u64, before: u64) -> u64 {
     let rest = ~starts
     let first = (marked << 1 | before) & rest
     marked | (rest +% first ^ rest) & rest
+}
+
+@inline
+fn blocks_for(size: usize) -> u32 {
+    ((size + BLOCK as usize - 1) / BLOCK as usize) as u32 + (LATE != 0) as u32
+}
+
+@cold
+fn is_grave(at: u64, units: u64) -> bool {
+    if word_at(at) % 0x100_0000_0000 != GRAVE % 0x100_0000_0000 { return false }
+    for i in 0..units * 2 {
+        let word = word_at(at + i * 8)
+        if word == (if i == 0 { GRAVE } else { POISON }) { continue }
+        if word == 0 && i + 6 >= units * 2 { continue }
+        panic("a dead cell of {units} units was written: {at:x} word {i} {word:x}")
+    }
+    true
+}
+
+@cold
+fn dig(at: u64, units: u64) {
+    put_word(at, GRAVE)
+    for i in 1..units * 2 { put_word(at + i * 8, POISON) }
 }
 
 fn carved_cells(step: u8, units: u64) -> u64

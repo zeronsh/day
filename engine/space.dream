@@ -1,4 +1,5 @@
-use platform.{memory_clear, pages_map, pages_unmap}
+use heap.{LATE, POISON}
+use platform.{memory_clear, pages_map, pages_shut, pages_unmap}
 pub use raw.{fetch_soon, place_of}
 use raw.{
     held_nth, items_at, items_nth, load, load_lanes, load_nth, move_bytes, place, store, store_nth
@@ -75,6 +76,12 @@ impl<T: Copy> Row<T> {
     }
 }
 
+@inline
+pub fn outgrown(at: usize, bytes: usize) {
+    if LATE != 0 && pages_shut(at, bytes) { return }
+    pages_unmap(at, bytes)
+}
+
 pub struct List<T> {
     pub row: Row<T>
     pub len: usize = 0
@@ -94,7 +101,10 @@ fn moved(from: usize, used: usize, mapped: usize) -> usize {
     let at = pages_map(bytes)
     if at == 0 { return 0 }
     move_bytes(at as u64, from as u64, used)
-    if mapped != 0 { pages_unmap(from, mapped) }
+    if mapped != 0 { outgrown(from, mapped) }
+    if LATE != 0 && mapped == 0 {
+        for i in 0..used as u64 / 8 { put_word(from as u64 + i * 8, POISON) }
+    }
     at
 }
 

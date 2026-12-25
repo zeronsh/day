@@ -61,9 +61,10 @@ pub fn pages_commit(at: usize, bytes: usize) -> bool {
     !on_windows() || !sys.failed(commit(at, bytes))
 }
 
-fn pages_at(at: usize, bytes: usize, flags: i32) -> usize {
-    const READ_WRITE: i32 = 3
-    foreign("mmap", (at, bytes, READ_WRITE, flags, -1i32, 0u64))
+const READ_WRITE: i32 = 3
+
+fn pages_at(at: usize, bytes: usize, flags: i32, allowed: i32 = READ_WRITE) -> usize {
+    foreign("mmap", (at, bytes, allowed, flags, -1i32, 0u64))
 }
 
 @inline
@@ -97,6 +98,18 @@ pub fn pages_claim(at: usize, bytes: usize) -> bool {
 
 @noinline
 pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
+
+fn pages_over(at: usize, bytes: usize, allowed: i32) -> bool {
+    const IN_PLACE_ON_MAC: i32 = 0x1052
+    const IN_PLACE_ON_LINUX: usize = 0x4032
+    if on_windows() { return false }
+    if on_mac() { return pages_at(at, bytes, IN_PLACE_ON_MAC, allowed) == at }
+    sys.linux(9, at, bytes, allowed as usize, IN_PLACE_ON_LINUX, usize.MAX, 0) == at as isize
+}
+
+pub fn pages_shut(at: usize, bytes: usize) -> bool { pages_over(at, bytes, 0) }
+
+pub fn pages_open(at: usize, bytes: usize) -> bool { pages_over(at, bytes, READ_WRITE) }
 
 fn pages_renew(at: usize, bytes: usize) -> bool {
     if on_mac() {
