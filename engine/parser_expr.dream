@@ -165,7 +165,8 @@ impl Parser {
 
     @inline
     fn is_atom(self) -> bool {
-        self.tok.kind == Ident || self.tok.kind == Num && !self.tok.octal
+        self.tok.kind == Ident ||
+            (self.tok.kind == Num || self.tok.kind == Str) && !self.tok.octal
     }
 
     @inline
@@ -179,7 +180,11 @@ impl Parser {
             self.lex_next()?
             return self.ident(pos, name)
         }
-        let x = self.number_node(pos, self.tok.num)
+        let x = if self.tok.kind == Str {
+            self.quick_node(pos, Str { text: self.tok.text })
+        } else {
+            self.number_node(pos, self.tok.num)
+        }
         self.lex_next()?
         x
     }
@@ -207,7 +212,7 @@ impl Parser {
         let saved = self.cover
         self.cover = NO_POS
         var left = early
-        if left.is_some() && (k == Num || self.tok.kind != Arrow || self.tok.nl) {
+        if left.is_some() && (!k.is_ident() || self.tok.kind != Arrow || self.tok.nl) {
             if among(self.tok.kind, FOLLOWERS) {
                 left = self.subscripts(left, pos, false)?
                 left = self.postfix(left, pos)?

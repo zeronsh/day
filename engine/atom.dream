@@ -266,12 +266,32 @@ impl Vm {
         self.atom_put(s, hash)?
         s
     }
-    @noinline
+    pub fn key_of_word(mut self, word: [u8], hash: u32) -> Key
+        fails Thrown
+    {
+        let n = word.len
+        if n > SHORT && ascii_prefix(word) == n {
+            return Key.of(self.intern(Narrow(word), hash)?)
+        }
+        if n > SHORT || n < 2 || word[0] -% 48 <= 9 { return self.key_of_bytes(word)? }
+        let wide = padded(word)
+        if (wide & Simd.splat(0x80)).lanes_eq(Simd.splat(0)).all() {
+            return self.key_hashed(wide, n, hash)?
+        }
+        self.key_of_bytes(word)?
+    }
+    @inline
     pub fn key_short(mut self, text: Simd<u8, 16>, n: usize) -> Key
         requires n > 0 && n <= 16
         fails Thrown
     {
-        let hash = hash_short(text)
+        self.key_hashed(text, n, hash_short(text))?
+    }
+    @noinline
+    fn key_hashed(mut self, text: Simd<u8, 16>, n: usize, hash: u32) -> Key
+        requires n > 0 && n <= 16
+        fails Thrown
+    {
         if self.atoms.find_short(text, n, hash) is Some(s) {
             if unlikely(is_dead(self, s.bits)) { revive(mut self, s.cell()) }
             return Key.of(s)
