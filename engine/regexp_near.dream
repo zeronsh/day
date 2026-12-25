@@ -75,6 +75,12 @@ impl Weave {
 }
 
 @noinline
+fn spare(vm: Vm, text: [u8], kept: usize, size: u32, put: Simd<u8, 16>, count: u32) -> Value {
+    if size == 0 { return vm.empty().value() }
+    vm.atoms.char(if count == 1 || kept >= text.len { put.lane(15) } else { text[kept] }).value()
+}
+
+@noinline
 fn woven(mut vm: Vm, text: [u8], spans: [u64], put: Simd<u8, 16>, count: u32) -> Value?
     fails Thrown
 {
@@ -83,7 +89,15 @@ fn woven(mut vm: Vm, text: [u8], spans: [u64], put: Simd<u8, 16>, count: u32) ->
         let (from, end) = ends_of(span)
         size = size +% count -% (end -% from) as u32
     }
-    if size < 2 { return if size == 0 { Some(vm.empty().value()) } else { None } }
+    if size < 2 {
+        var kept = 0usize
+        for span in spans {
+            let (from, end) = ends_of(span)
+            if from > kept { break }
+            kept = end
+        }
+        return Some(spare(vm, text, kept, size, put, count))
+    }
     var w = Weave.open(mut vm, text, size, put, count)?
     var k = spans.len
     while k > 0
@@ -120,9 +134,12 @@ fn swept(
 {
     let starts = if joined { hits & ~(hits << 1) } else { hits }
     let size = text.len as u32 -% hits.count_ones() +% starts.count_ones() *% count
-    if size == 1 || hits == 0 { return None }
+    if hits == 0 { return None }
     tell(mut vm, p, s, run_before(hits, 64 - hits.leading_zeros(), joined) as usize)
-    if size == 0 { return Some(vm.empty().value()) }
+    if size < 2 {
+        let kept = (~hits).trailing_zeros() as usize
+        return Some(spare(vm, text, kept, size, put, count))
+    }
     var w = Weave.open(mut vm, text, size, put, count)?
     var left = hits
     while left != 0 {
