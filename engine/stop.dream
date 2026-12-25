@@ -59,6 +59,9 @@ pub fn offset_told(offset: usize) { own_stop_offset(offset) }
 @inline
 fn seen(flag: ptr<u32>) -> u32 { atom_load<u32>(flag.address() as u64) }
 
+@inline
+fn limit_set(at: u64, limit: u64) { if atom_load<u64>(at) != limit { atom_store<u64>(at, limit) } }
+
 impl Stop {
     pub fn open(mut self, limits: Limits, handlers: Table<Handler>, caught: u64) {
         self.stack_limit = limits.stack
@@ -81,8 +84,8 @@ impl Stop {
     pub fn halt(self) -> Halt from self { Halt.on(self.cut) }
     pub fn bell(self) -> u64 { addr_of(self.wake).address() as u64 }
     pub fn loosen(self) {
-        atom_store<u64>(self.stack_limit, self.top)
-        atom_store<u64>(self.native_limit, self.floor as u64)
+        limit_set(self.stack_limit, self.top)
+        limit_set(self.native_limit, self.floor as u64)
     }
     pub fn restore(mut self) {
         self.loosen()

@@ -9,8 +9,11 @@ pub const CROWD: usize = INDEX_MOST - 4096
 @ordered
 pub struct Held {
     pub value: Value
-    pub serial: Value
+    pub mark: Value
 }
+
+@inline
+fn mark_of(handle: u64) -> Value { Value { bits: ~handle } }
 
 pub const HELD_BYTES: usize = 16
 
@@ -78,9 +81,10 @@ impl Handles {
         if index >= self.room && !self.grow(1) { return None }
         let serial = self.next_serial()
         if index >= INDEX_MOST || index >= self.list.row.len { return None }
-        self.list.row.put(index, Held { value: v, serial: Value.int(serial as i32) })
+        let handle = packed(serial, index)
+        self.list.row.put(index, Held { value: v, mark: mark_of(handle) })
         self.list.len = index + 1
-        Some(packed(serial, index))
+        Some(handle)
     }
     @inline
     fn index_of(self, handle: u64) -> usize?
@@ -88,9 +92,7 @@ impl Handles {
     {
         let index = (handle % PLACE_OF_SERIAL / 16) as usize -% 1
         if index >= self.list.len { return None }
-        if self.list.get(index).serial != Value.int((handle / PLACE_OF_SERIAL) as i32) {
-            return None
-        }
+        if self.list.get(index).mark != mark_of(handle) { return None }
         Some(index)
     }
     @inline
@@ -116,14 +118,15 @@ impl Handles {
         let serial = self.next_serial()
         if index >= self.list.len || index >= INDEX_MOST { return None }
         self.free = self.list.get(index).value.to_int() as u32 as usize
-        self.list.put(index, Held { value: v, serial: Value.int(serial as i32) })
-        Some(packed(serial, index))
+        let handle = packed(serial, index)
+        self.list.put(index, Held { value: v, mark: mark_of(handle) })
+        Some(handle)
     }
     pub fn drop(mut self, handle: u64) -> bool {
         let Some(index) = self.index_of(handle) else { return false }
         if index >= self.list.len { return false }
         let next = Value.int(self.free as u32 as i32)
-        self.list.put(index, Held { value: next, serial: EMPTY })
+        self.list.put(index, Held { value: next, mark: EMPTY })
         self.free = index + 1
         true
     }

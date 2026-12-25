@@ -147,19 +147,30 @@ pub fn embed_free(mut vm: Vm) {
     }
 }
 
-@inline
-pub fn enter(mut vm: Vm) -> usize {
+@noinline
+fn arrive(mut vm: Vm, calms: bool) -> usize {
     let outer = if vm.embed.depth == 0 || vm.embed.away { turn_to(mut vm) } else { 0 }
     if unlikely(vm.heap.cycle.running) { misuse("a finalizer called into the VM") }
     vm.embed.depth +%= 1
-    calm(mut vm)
+    if calms { calm(mut vm) }
     outer
 }
 
 @inline
-pub fn leave(mut vm: Vm, outer: usize) {
+pub fn enter(mut vm: Vm) -> usize { arrive(mut vm, true) }
+
+@inline
+pub fn visit(mut vm: Vm) -> usize { arrive(mut vm, false) }
+
+@inline
+fn depart(mut vm: Vm, outer: usize) {
     vm.embed.depth -%= 1
     if vm.embed.depth == 0 || outer != 0 { turn_back(mut vm, outer) }
+}
+
+@inline
+pub fn leave(mut vm: Vm, outer: usize) {
+    depart(mut vm, outer)
     uncalm(vm)
 }
 
@@ -169,19 +180,12 @@ pub fn calm(mut vm: Vm) { vm.embed.mode = own_calm() }
 @inline
 pub fn uncalm(vm: Vm) { if unlikely(vm.embed.mode != 0) { own_uncalm(vm.embed.mode) } }
 
-pub fn visit(mut vm: Vm) -> usize {
-    let outer = enter(mut vm)
-    uncalm(vm)
-    outer
-}
-
 pub fn visit_end(mut vm: Vm, outer: usize) {
     if vm.embed.depth == 0 { return misuse("a VM was left more often than it was entered") }
     if raw.load_nth<u64>(own_words(), RUNNING) != place_of(vm) {
         return misuse("visits to VMs have to end in the reverse order")
     }
-    vm.embed.mode = 0
-    leave(mut vm, outer)
+    depart(mut vm, outer)
 }
 
 fn away_set(vm: Vm, other: usize, away: bool) {
@@ -193,8 +197,7 @@ fn bounds_of(vm: Vm, other: usize) -> Bounds {
     raw.load<Bounds>(addr_of(vm.embed.bounds).address() as u64 +% other as u64 -% place_of(vm))
 }
 
-fn running_set(mut vm: Vm, to: usize, leaves: bool) {
-    let mine = own_words()
+fn running_set(mut vm: Vm, mine: u64, to: usize, leaves: bool) {
     if leaves { vm.embed.away = true }
     let bounds = if to == 0 {
         Bounds { low: 0, high: 0 }
@@ -207,8 +210,7 @@ fn running_set(mut vm: Vm, to: usize, leaves: bool) {
     raw.store_nth<u64>(mine, OWN_HIGH, bounds.high as u64)
 }
 
-fn thread_bounds() -> Bounds {
-    let mine = own_words()
+fn thread_bounds(mine: u64) -> Bounds {
     if raw.load_nth<u64>(mine, THREAD_HIGH) == 0 {
         let found = stack_bounds()
         raw.store_nth<u64>(mine, THREAD_LOW, found.low as u64)
@@ -236,8 +238,8 @@ fn turn_to(mut vm: Vm) -> usize {
     }
     let me = place_of(vm) as usize
     if outer != 0 { away_set(vm, outer, true) }
-    running_set(mut vm, me, false)
-    let bounds = if vm.embed.bounds.high != 0 { vm.embed.bounds } else { thread_bounds() }
+    running_set(mut vm, mine, me, false)
+    let bounds = if vm.embed.bounds.high != 0 { vm.embed.bounds } else { thread_bounds(mine) }
     let at = here()
     if at < bounds.low || at >= bounds.high {
         misuse("this thread runs on a stack Day does not know; describe it with day_set_stack")
@@ -261,7 +263,7 @@ fn turn_back(mut vm: Vm, outer: usize) {
         if vm.scratch.held != 0 { vm.scratch.leave() }
         if vm.regexps.room.is_open() { vm.regexps.room.leave(vm.scratch.sharing) }
     }
-    running_set(mut vm, outer, vm.embed.depth > 0)
+    running_set(mut vm, own_words(), outer, vm.embed.depth > 0)
 }
 
 pub fn stack_set(mut vm: Vm, low: usize, high: usize) {
