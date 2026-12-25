@@ -2203,12 +2203,11 @@ impl Builder {
         } else {
             let set = h.sets[0]
             var exact = Set.new()
-            if self.wide && set.edge & WIDE_BIT != 0 {
-                if self.starting(root, mut exact) { exact = Set.new() }
+            if self.wide && (set.edge & WIDE_BIT == 0 || self.starting(root, mut exact)) {
+                exact = set.edges()
             }
             var units = joined(exact.view(), [0, 0x1_0000], Both)
-            let leads =
-                points != 0 && !joined(exact.view(), [0x1_0000, LIMIT], Both).view().is_empty()
+            let leads = points != 0 && exact.view().iter().any(|edge| edge > 0x1_0000)
             if leads { units.unite([0xd800, 0xdc00]) }
             let lone = single_of(units.view())
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
@@ -2216,10 +2215,9 @@ impl Builder {
                 (units.view().len == 0 || units.view() == [0, 0x1_0000])
             if full {
                 self.wide_op(Op.ScanAll, points, 0)
-            } else if lone != NONE {
-                self.wide_op(Op.ScanUnit, points, lone)
-            } else if single {
-                self.wide_op(Op.ScanUnit, points, set.first())
+            } else if lone != NONE || single {
+                let unit = if single { set.first() } else { lone }
+                self.wide_op(Op.ScanUnit, points, unit)
             } else if !self.wide &&
                 h.count > 1 &&
                 frequency(set) > 60 &&
@@ -2237,10 +2235,8 @@ impl Builder {
                 let points = if shares { points | LEAD_STOPS } else { points }
                 let class = if shares {
                     self.class(exact)
-                } else if units.view().len > 0 {
-                    self.class(units)
                 } else if self.wide {
-                    self.class(set.edges())
+                    self.class(units)
                 } else {
                     self.set(set)
                 }
