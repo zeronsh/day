@@ -1,3 +1,4 @@
+use trace_lines.{packed_at, unfolded}
 use compile_source.Compiled
 use compiler.generate
 use image.{Image, open}
@@ -386,6 +387,23 @@ impl Pair {
             }
         }
     }
+    fn shown(self, pos: u32) -> u32 {
+        let before = self.made.names.source[..pos as usize]
+        before.iter().filter(|b| b & 0xc0 != 0x80).count() as u32
+    }
+    fn same_places(self, f: Function, g: Function) {
+        let (lines, others) = (self.made.unit.lines_of(f), self.image.lines_of(g))
+        var (pos, there, i, j) = (f.start, g.start, 0usize, 0usize)
+        expect self.shown(pos) == there
+        while i < lines.len {
+            let ((step, middle), (like, between)) = (packed_at(lines, i), packed_at(others, j))
+            let ((by, end), (other, last)) = (packed_at(lines, middle), packed_at(others, between))
+            (pos, there) = (pos +% unfolded(by), there +% unfolded(other))
+            expect step == like && self.shown(pos) == there && end > i && last > j
+            (i, j) = (end, last)
+        }
+        expect j == others.len
+    }
     fn same(self, f: Function, g: Function) {
         let (one, two) = (self.made.unit, self.read)
         expect f.flags == g.flags && f.parameters == g.parameters && f.length == g.length
@@ -408,7 +426,8 @@ impl Pair {
         let (constants, read) = (one.constants_of(f), two.constants_of(g))
         expect constants.len == read.len
         for i in 0..constants.len { self.same_constant(constants[i], read[i]) }
-        if self.keep != Nothing { expect one.lines_of(f) == self.image.lines_of(g) }
+        if self.keep == Lines { self.same_places(f, g) }
+        if self.keep == Source { expect one.lines_of(f) == self.image.lines_of(g) }
         let (inner, below) = (one.inner_of(f), two.inner_of(g))
         expect inner.len == below.len
         for i in 0..inner.len {
