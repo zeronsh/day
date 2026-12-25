@@ -14,9 +14,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/program" "$work/library" "$work/engine" "$work/outside"
 cp -R "$root"/engine/[!.]* "$work/engine"
 perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
-flags="/nologo /machine:x64 /nodefaultlib /highentropyva:no /dynamicbase /nxcompat /opt:noref /Brepro"
+flags="/nologo /machine:x64 /nodefaultlib /dynamicbase /nxcompat /opt:noref /Brepro"
 
-compiled() { "$dream" build $3 -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
+compiled() { "$dream" build -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
 object() {
   python3 "$root/tools/settle-elf.py" "$1/day.elf" "$1/day.elf" || echo "the object stays as the compiler made it" >&2
   python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
@@ -40,29 +40,31 @@ program() {
   object "$work/program"
   without_sockets "$work/program"
   libraries "$work/program"
-  lld-link $flags /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
+  lld-link $flags /highentropyva:no /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
 }
 
+outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding "$@" -c outside.c; }
 library() {
   cp -R "$work"/engine/* "$work/outside"
   cd "$work/outside"
-  {
-    printf '\nfn main() {\n    var kept = 0usize\n'
-    sed -n 's/^pub foreign fn \(day_[a-z0-9_]*\).*/    kept ^= foreign_entry(\1).address()/p' library.dream
-    printf '    raw.store<u64>(kept as u64, 0)\n}\n'
-  } > "$work/main"
-  cat "$work/main" >> library.dream
-  compiled library.dream "$work/library/whole.exe" --accept-assume
-  python3 "$root/tools/pe-object.py" open "$work/library/whole.exe" "$work/library/day.elf" "$work/library" --library
+  compiled library.dream "$work/library/whole.dll"
+  python3 "$root/tools/pe-object.py" open "$work/library/whole.dll" "$work/library/day.elf" "$work/library" --library
   perl -0777 -pi -e 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' "$work/library/day.elf"
+  rm "$work/library/whole.lib"
   object "$work/library"
-  clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -c outside.c -o "$work/library/own.obj"
+  outside -DALONE -o "$work/library/alone.obj"
+  outside -o "$work/library/own.obj"
   llvm-nm -u "$work/library/own.obj" | sed -n 's/.*__imp_//p' > "$work/used"
   cat "$work"/library/*.def > "$work/told"
   grep -vxFf "$work/told" "$work/used" >> "$work/library/kernel32.def" || true
   libraries "$work/library"
   { printf 'LIBRARY day.dll\nEXPORTS\nday_interrupt\nday_new_error\n'; cat "$work/library/exports"; } > "$work/day.def"
-  lld-link $flags /dll /entry:DllMain /base:0x10000000 "/def:$work/day.def" "/implib:$out/day.lib" "/out:$out/day.dll" "$work/library/day.obj" "$work/library/own.obj" "$work"/library/*.lib
+  lld-link $flags /dll /entry:DllMain "/def:$work/day.def" "/implib:$out/day.lib" "/out:$out/day.dll" "$work/library/day.obj" "$work/library/alone.obj" "$work"/library/*.lib
+  cd "$work/library"
+  llvm-nm day.obj own.obj | sed -n 's/^.* [A-Z] \(\(own\|dream\)_[a-z0-9_]*\)$/\1 day_\1/p' | sort -u > names
+  for part in day own; do llvm-objcopy --redefine-syms=names $part.obj; done
+  lld-link /lib /nologo /out:libday.a day.obj own.obj $(ls *.lib | grep -v kernel32)
+  cp libday.a "$out"
 }
 
 program &

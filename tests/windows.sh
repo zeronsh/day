@@ -9,9 +9,10 @@ mkdir -p "$out/tests"
 sh "$root/engine/build-windows.sh" "$out"
 cd "$root"
 for kind in smoke builtins semantics modules; do cp -R "tests/$kind" "$out/tests"; done
-for t in api interrupt threads together misuse host nested storm chaos sequence saved hostile; do
+for t in api interrupt threads together misuse host nested storm chaos sequence saved hostile guest; do
   case $t in hostile) load=1 ;; *) load=3 ;; esac
   "$cc" -O1 -DSLACK=5000 -DBUDGET=1000 -DLOAD=$load -Iinclude "tests/embed/$t.c" "$out/day.lib" -static -lpthread -o "$out/$t.exe" &
+  "$cc" -O1 -DSLACK=5000 -DBUDGET=1000 -DLOAD=$load -Iinclude "tests/embed/$t.c" "$out/libday.a" -static -lpthread -o "$out/static-$t.exe" &
 done
 "$cc" -O2 tests/windows/check.c -lpsapi -static -o "$out/check.exe"
 wait
@@ -24,9 +25,11 @@ echo 'const all = []; for (let i = 0; i < 300000; i++) all.push({ x: i });' > "$
     echo "${file%.*}.out|day.exe $limit$file"
   done
   echo "host.out|host.exe"
-  for t in api misuse threads together interrupt saved hostile; do echo "-|$t.exe"; done
+  echo "host.out|static-host.exe"
+  echo "-|guest.exe"
+  for t in api misuse threads together interrupt saved hostile; do echo "-|$t.exe"; echo "-|static-$t.exe"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "-|api.exe $i"; done
-  for i in 0 1 2 3 4 5; do echo "-|nested.exe $i"; done
+  for i in 0 1 2 3 4 5; do echo "-|nested.exe $i"; echo "-|static-nested.exe $i"; done
   for i in 1 2; do echo "-|chaos.exe $i 5000"; echo "-|sequence.exe $i 10000"; done
   for i in 0 1 2 3 4 5 6 7; do echo "-|interrupt.exe $i 8"; done
   for shard in 0 1 2 3; do

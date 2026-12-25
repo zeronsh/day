@@ -35,7 +35,7 @@ describe() {
   [ "$engine" = dream ] || return 0
   main="$dist/work/$1/main.o $dist/work/$1/older.o"; dream=${odin#*_}
   case $dream in amd64) dream=x86_64 ;; arm64) dream=aarch64 ;; esac
-  case $1 in macos-*) dream=$dream-macos; own="$dist/work/$1/own.o $dist/work/$1/older.o" ;; linux-*) dream=$dream-linux ;; windows-*) static= ;; esac
+  case $1 in macos-*) dream=$dream-macos; own="$dist/work/$1/own.o $dist/work/$1/older.o" ;; linux-*) dream=$dream-linux ;; esac
 }
 
 build_dream() {
@@ -43,7 +43,7 @@ build_dream() {
     windows-*)
       sh engine/build-windows.sh "$work"
       cp "$work/day.exe" "$work/day.dll" "$out/bin"
-      cp "$work/day.lib" "$out/lib" ;;
+      cp "$work/day.lib" "$work/libday.a" "$out/lib" ;;
     *) for kind in day lib; do CC=$cc sh engine/objects.sh $kind $dream "$work"; done ;;
   esac
 }
@@ -61,7 +61,7 @@ build() {
     odin build lib -out:"$work/lib.o" $options -reloc-mode:pic -no-entry-point -disable-non-constant-globals -define:DAY_EMBED=true
     wait $program_job
   fi
-  case $engine-$1 in dream-windows-*) cp "$out/lib/day.lib" "$dist/libday-$1.lib"; cp "$out/bin/day.dll" "$dist/libday-$1.dll"; pack "$1"; return ;; esac
+  case $engine-$1 in dream-windows-*) cp "$out/lib/$static" "$dist/libday-$1.a"; pack "$1"; return ;; esac
   case $1 in
     linux-*-musl)
       $cc "$work/day.o" $main -o "$out/bin/day" -static -s -Wl,-z,relro $bare
@@ -132,7 +132,7 @@ try() {
   printf '#!/bin/sh\nexec %s %s "$@"\n' "$run" "$here/$out/bin/$program" > "$work/run-$1"
   chmod +x "$work/run-$1"
   sh tests/smoke.sh "$work/run-$1" > "$work/smoke.log" 2>&1 || { tail -20 "$work/smoke.log"; echo "$1: FAILED"; return 1; }
-  extra=; case $1 in windows-*) extra="-lapi-ms-win-core-synch-l1-2-0 -lbcrypt" ;; *-musl) extra=-static ;; linux-*) extra="-ldl -lpthread -lm" ;; esac
+  extra=; case $1 in windows-*) [ "$engine" = dream ] || extra="-lapi-ms-win-core-synch-l1-2-0 -lbcrypt" ;; *-musl) extra=-static ;; linux-*) extra="-ldl -lpthread -lm" ;; esac
   ways=
   if [ -n "$static" ]; then
     ways=host-static
@@ -157,6 +157,6 @@ for t in "$@"; do describe "$t"; done
 spread() { printf '%s\n' "$@" | xargs -P "${DAY_JOBS:-3}" -I{} sh tools/dist.sh {}; }
 DAY_DIST_ONE=build spread "$@"
 [ -z "$check" ] || DAY_DIST_ONE=try spread "$@"
-(cd "$dist"; sha256sum day-*.tar.gz day-*.zip libday-*.a libday-*.lib libday-*.dll 2>/dev/null > SHA256SUMS || true)
+(cd "$dist"; sha256sum day-*.tar.gz day-*.zip libday-*.a 2>/dev/null > SHA256SUMS || true)
 for t in "$@"; do (cd "$dist/day-$t"; find . -type f ! -name day.h | sort | while read -r f; do echo "$t ${f#./} $(($(wc -c < "$f")))"; done); done
 ls -l "$dist"/day-*.tar.gz "$dist"/day-*.zip 2>/dev/null | awk '{print $NF, $5}'

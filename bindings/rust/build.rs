@@ -129,21 +129,13 @@ fn download(root: &Path, engine: &str, target: &str) -> Result<PathBuf, String> 
     if prebuilt("engine").unwrap_or("odin") != engine {
         return Err(format!("This version has no prebuilt library of the engine in {engine}."));
     }
-    let parts = match prebuilt(platform) {
-        Some(sum) => vec![("libday.a", format!("libday-{platform}.a"), sum)],
-        None => ["lib", "dll"].iter().filter_map(|kind| Some((if *kind == "lib" { "day.lib" } else { "day.dll" }, format!("libday-{platform}.{kind}"), prebuilt(&format!("{platform}.{kind}"))?))).collect(),
-    };
-    if parts.is_empty() {
-        return Err(format!("This version has no prebuilt library for {target}."));
-    }
+    let sum = prebuilt(platform).ok_or_else(|| format!("This version has no prebuilt library for {target}."))?;
     if source_hash(root, engine).as_deref() != prebuilt("source") {
         return Err("The engine source differs from the last release, so its prebuilt library does not fit.".into());
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("prebuilt-{engine}"));
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for (name, asset, sum) in parts {
-        fetch(&dir.join(name), &asset, sum)?;
-    }
+    fetch(&dir.join("libday.a"), &format!("libday-{platform}.a"), sum)?;
     Ok(dir)
 }
 

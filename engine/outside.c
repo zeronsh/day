@@ -60,12 +60,8 @@ static struct {
 #endif
 	;
 static _Atomic size_t stop_offset;
-#ifdef _WIN32
-#include "outside_windows.c"
-#else
 static _Thread_local uint64_t mine[WORDS];
 uint64_t *own_words(void) { return mine; }
-#endif
 #ifdef _WIN32
 void own_registers(void *into) { RtlCaptureContext(into); }
 #elif defined(__aarch64__)
@@ -86,15 +82,27 @@ uint64_t own_blank(void) {
 	return (uint64_t)blank;
 }
 
-#ifndef _WIN32
-__attribute__((destructor)) static void rooms_end(void) {
+#ifdef _WIN32
+static void room_ends(void *room, __attribute__((unused)) size_t bytes) {
+	const uint32_t whole = 0x8000;
+	VirtualFree(room, 0, whole);
+}
+#else
+static void room_ends(void *room, size_t bytes) { munmap(room, bytes); }
+__attribute__((destructor))
+#endif
+static void rooms_end(void) {
 	enum { SCRATCH, REGEXP, KINDS, MOST = 4, PAGE = 4096 };
 	uint64_t *words = (uint64_t *)own_blank() + SHARED_FROM;
 	for (int i = 0; i < KINDS * MOST; i++) {
 		uint64_t word = __atomic_exchange_n(&words[i], 0, __ATOMIC_ACQ_REL);
-		if (word) munmap((void *)(word / PAGE * PAGE), ((size_t)1 << word % 64) * (i / MOST == REGEXP ? 12 : 1));
+		if (word) room_ends((void *)(word / PAGE * PAGE), ((size_t)1 << word % 64) * (i / MOST == REGEXP ? 12 : 1));
 	}
 }
+#ifdef _WIN32
+#include "outside_windows.c"
+#else
+static const bool loaded = true;
 #endif
 
 static int64_t now(void) {
@@ -357,9 +365,9 @@ static bool fits(void) {
 	return found;
 }
 void *own_new(void);
-__attribute__((visibility("default"))) void *day_new(void) { return fits() ? own_new() : NULL; }
+__attribute__((visibility("default"))) void *day_new(void) { return fits() && loaded ? own_new() : NULL; }
 #else
-static bool fits(void) { return true; }
+static bool fits(void) { return loaded; }
 #define UNFIT NULL
 #endif
 __attribute__((visibility("default"))) const char *day_new_error(void) { return fits() ? "a VM could not be created" : UNFIT; }

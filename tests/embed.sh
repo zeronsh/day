@@ -36,6 +36,7 @@ programs() {
   for t in api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest $more; do
     $cc $sdk $flags $narrow -Wall -Wextra -Werror -Iinclude "tests/embed/$t.c" $link -lm -ldl -lpthread -o "$work/$1-$t"
   done
+  [ "$1$more" != sharedhostile ] || $cc $sdk $flags -Wall -Wextra -Werror -Iinclude -DLIBRARY="\"$(ls "$PWD/$work"/lib/libday.[sd][oy]*)\"" tests/embed/guest.c -ldl -lpthread -lm -o "$work/shared-guest"
 }
 ./build.sh embed "$work/day" &
 if [ "$hosts" != day ]; then
@@ -50,6 +51,7 @@ for v in $variants; do programs "$v" & done; wait
 for h in $hosts; do echo "smoke $h"; done
 i=0; while [ "$hosts" != day ] && [ $i -lt $shards ]; do echo "image $((i * 150)) 150"; i=$((i + 1)); done
 for v in $variants; do
+  [ "$v$more" != sharedhostile ] || echo shared-guest
   for t in api misuse threads together host interrupt saved edges rest $more; do [ "$v-$t" = asan-stress-api ] || echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5 6; do echo "$v-nested $i"; done

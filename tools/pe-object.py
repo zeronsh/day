@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-import bisect, collections, importlib.util, os, struct, sys
+import collections, importlib.util, os, struct, sys
 
 USAGE = """usage: tools/pe-object.py open PROGRAM OBJECT [IMPORTS] [--library]
        tools/pe-object.py close OBJECT COFF
 Dream writes finished programs for Windows and no objects. `open` takes such a program apart into an x86-64
 ELF object of the shape that tools/settle-elf.py reads, and writes one file of definitions per imported
-library into the directory IMPORTS. With --library the start of the program goes, functions `day_*` become
-global, everything they do not reach is left out, and the block of a thread is asked of `own_block_*`.
+library into the directory IMPORTS. With --library it takes a library apart: what it exports becomes global,
+and the block of a thread is asked of `own_block_*`.
 `close` writes such an object as COFF for a linker. Whatever is not understood ends the script."""
 
 sys.dont_write_bytecode = True
@@ -16,9 +16,10 @@ spec.loader.exec_module(settle)
 Odd, ABS64, ABS32, PC32, PLT32 = settle.Odd, settle.ABS64, settle.ABS32, settle.PC32, settle.PLT32
 
 FIRST_IMPORTS = "VirtualAlloc", "VirtualQuery", "AddVectoredExceptionHandler", "SetThreadStackGuarantee", "GetStdHandle", "WriteFile", "TerminateProcess"
-PARAMETERS, OWN, ENTRY = 32, "day_own.dll", ".called"
+FIRST_OF_LIBRARY = "VirtualAlloc", "VirtualQuery", "AddVectoredExceptionHandler", "RemoveVectoredExceptionHandler", "GetStdHandle", "WriteFile", "TerminateProcess", "FlsFree"
+PARAMETERS, OWN, SCRATCH, PLACE_OF_BLOCK, BLOCK = 32, "day_own.dll", 64 << 30, 8, 2048
 REGISTERS = "rax", "rcx", "rdx", "rbx", None, "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
-PAUSES = {4: "0f1f4000", 5: "0f1f440000", 6: "660f1f440000", 7: "0f1f8000000000", 8: "0f1f840000000000"}
+PAUSES = {4: "0f1f4000", 5: "0f1f440000", 6: "660f1f440000", 7: "0f1f8000000000", 8: "0f1f840000000000", 14: "660f1f840000000000" "0f1f440000", 15: "660f1f840000000000" "660f1f440000"}
 WRITES, USED, RUNS = 1, 2, 4
 OF_THE_SYSTEM = 0x8, 0x10, 0x30, 0x1478
 
@@ -60,7 +61,7 @@ class Program:
                 if entry >> 12: self.fixes[page + (entry & 0xFFF)] = 4 if entry >> 12 == 3 else 8
             at += length
         self.imports, self.slots, self.threads = collections.OrderedDict(), {}, self.offset(".rdata", self.directory(9)[0])
-        at, _ = self.directory(1)
+        self.exports, (told, _), (at, _) = {}, self.directory(0), self.directory(1)
         data = self.bodies[".rdata"]
         at = self.offset(".rdata", at)
         while word(data, at):
@@ -73,6 +74,11 @@ class Program:
             if library in self.imports: raise Odd("a library twice")
             self.imports[library] = names
             at += 20
+        if told:
+            count, functions, names, numbers = struct.unpack_from("<4I", data, self.offset(".rdata", told) + 24)
+            for i in range(count):
+                name = text_at(data, self.offset(".rdata", word(data, self.offset(".rdata", names) + 4 * i)))
+                self.exports[word(data, self.offset(".rdata", functions) + 4 * word(data, self.offset(".rdata", numbers) + 2 * i, 2))] = name
 
     def offset(self, name, address):
         start, size = self.sections[name]
@@ -134,13 +140,25 @@ class Elf:
         return bytes(out) + b"".join(headers)
 
 
-def end_of(code, start, limit):
-    at, kind = start, None
+def end_of(code, start, limit, trap):
+    at, ends = start, False
     while at < limit:
-        if kind in settle.ENDS and (not code[at:limit].strip(b"\xcc") or not code[at:limit].strip(b"\0")): return at
-        at, kind, _ = settle.read(code, at)
-    if at != limit or kind not in settle.ENDS: raise Odd("a function does not end")
+        if ends and (not code[at:limit].strip(b"\xcc") or not code[at:limit].strip(b"\0")): return at
+        at, kind, field = settle.read(code, at)
+        ends = kind in settle.ENDS or kind == settle.CALL and at + settle.number(code, field, 4) == trap
+    if at != limit or not ends: raise Odd("a function does not end")
     return at
+
+
+def asked_block(code, at, register, rows):
+    low, high = register & 7, register > 7
+    follows = bytes((0x65, 0x4C if high else 0x48, 0x03, 4 | low << 3, 0x25, 0x58, 0, 0, 0, 0x4D if high else 0x48, 0x8B, (0x40 if low == 5 else 0) | low << 3 | low)) + (b"\x24" if low == 4 else b"") + (b"\0" if low == 5 else b"")
+    if code[at:at + len(follows)] != follows: raise Odd("a use of the block of a thread")
+    rows.append((at + 1, PLT32, "own_block_" + REGISTERS[register], -4))
+    return at + len(follows)
+
+
+def called_block(code, start, end): code[start:end] = b"\xe8\0\0\0\0" + bytes.fromhex(PAUSES[end - start - 5])
 
 
 def take_apart(program, is_library):
@@ -148,15 +166,16 @@ def take_apart(program, is_library):
     order = sorted(program.functions)
     if order[0] != 0: raise Odd("the start of the program")
     head, base, text = order[1], program.base, program.sections[".text"][0]
-    sizes = {a: end_of(code, a, b) - a for a, b in zip(order[1:], order[2:] + [len(code)])}
-    at = code.rfind(b"fatal: exception 0x\0", 0, head)
-    if at < 0: raise Odd("the start of the program")
-    parameters = (at + 27) // 8 * 8
+    parameters = code.rfind(struct.pack("<Q", SCRATCH), 0, head) if is_library else (code.rfind(b"fatal: exception 0x\0", 0, head) + 27) // 8 * 8
+    if parameters < 32 or parameters % 8: raise Odd("the start of the program")
+    trap = parameters - 8 if is_library else None
+    sizes = {a: end_of(code, a, b, trap) - a for a, b in zip(order[1:], order[2:] + [len(code)])}
     told = code.find(b"\0\xff\0", parameters + PARAMETERS, head) + 3
     if told < 3 or code[told:head].strip(b"\0").strip(b"\xcc"): raise Odd("the start of the program")
     _, _, entry, traps, names, imports, words = struct.unpack_from("<Q6i", code, parameters)
-    known = [name for name, _ in (program.slots.get(text + imports + 8 * i, (None, None))[::-1] for i in range(len(FIRST_IMPORTS)))]
-    if tuple(known) != FIRST_IMPORTS or entry not in sizes: raise Odd("what the start of the program is told")
+    first_imports = FIRST_OF_LIBRARY if is_library else FIRST_IMPORTS
+    known = [name for name, _ in (program.slots.get(text + imports + 8 * i, (None, None))[::-1] for i in range(len(first_imports)))]
+    if tuple(known) != first_imports or not is_library and entry not in sizes: raise Odd("what the start of the program is told")
     readable = program.threads
     place_of = lambda offset: program.home(text + offset)
     where = {}
@@ -164,10 +183,8 @@ def take_apart(program, is_library):
         where[key] = place_of(value)
         if where[key][0] != ".rdata" or where[key][1] > readable: raise Odd("the table of the traps")
 
-    calls, reaches, blocks = {}, collections.defaultdict(set), []
-    starts, rows, wide = set(sizes), [], {}
+    starts, rows = set(sizes), []
     fixes = {a - text: n for a, n in program.fixes.items() if text <= a < text + len(code)}
-    owner_of = {}
 
     def target(address):
         name, at = program.home(address)
@@ -179,7 +196,7 @@ def take_apart(program, is_library):
         return ".rodata", at
 
     for start, size in sizes.items():
-        at, end, previous, aims, pairs = start, start + size, None, set(), []
+        at, end, aims, pairs, asks = start, start + size, set(), [], {}
         while at < end:
             stop, kind, field = settle.read(code, at)
             if stop > end: raise Odd("an instruction leaves its function")
@@ -190,17 +207,13 @@ def take_apart(program, is_library):
                 name, add = target(word(code, p) - base)
                 if name == ".text":
                     if add not in starts: raise Odd("an address inside a function")
-                    reaches[start].add(add)
                 rows.append((p, ABS32, name, add))
                 code[p:p + 4] = bytes(4)
             if field is not None:
                 goes = kind in (settle.JUMP, settle.CALL, settle.BRANCH)
                 aim = stop + settle.number(code, field, stop - field if goes else 4)
                 if goes or 0 <= aim < len(code):
-                    if aim in starts: reaches[start].add(aim)
-                    elif not start <= aim < end:
-                        if kind == settle.CALL or not goes or aim < head: raise Odd("a jump into another function")
-                        reaches[start].add(order[bisect.bisect_right(order, aim) - 1])
+                    if aim not in starts and not start <= aim < end and aim != trap and (kind == settle.CALL or not goes or aim < head): raise Odd("a jump into another function")
                     aims.add(aim)
                 else:
                     name, add = target(text + aim)
@@ -213,21 +226,21 @@ def take_apart(program, is_library):
                             rows.append((field, PC32, name[6:], -4))
                         else: raise Odd("a use of an own function")
                     else:
-                        rows.append((field, PC32, name, add - (stop - field)))
+                        if is_library and name == ".bss" and add < 64: asks[at] = add
+                        else: rows.append((field, PC32, name, add - (stop - field)))
                         code[field:field + 4] = bytes(4)
             pairs.append((at, stop))
             at = stop
         if not is_library: continue
-        for (a, b), (_, c) in zip(pairs, pairs[1:]):
-            if code[a] != 0x65: continue
-            if word(code, b - 4) in OF_THE_SYSTEM and code[b - 5] == 0x25: continue
-            if code[a + 1] & 0xFB != 0x48 or code[a + 2] != 0x8B or code[a + 3] & 0xC7 != 4 or code[a + 4:b] != b"\x25\x58\0\0\0": raise Odd("a use of the block of a thread")
-            register = (code[a + 1] & 4) << 1 | code[a + 3] >> 3 & 7
-            low = register & 7
-            follows = bytes((0x4D if register > 7 else 0x48, 0x8B, (0x40 if low == 5 else 0) | low << 3 | low)) + (b"\x24" if low == 4 else b"") + (b"\0" if low == 5 else b"")
-            if code[b:c] != follows or b in aims: raise Odd("a use of the block of a thread")
-            code[a:c] = b"\xe8\0\0\0\0" + bytes.fromhex(PAUSES[c - a - 5])
-            rows.append((a + 1, PLT32, "own_block_" + REGISTERS[register], -4))
+        for (a, b), (c, _), (_, d) in zip(pairs, pairs[1:], pairs[2:]):
+            if not rows or code[a + 1] != 0x8B or code[a] & 0xFB != 0x48 or code[a + 2] & 0xC7 != 5 or asks.get(a) != PLACE_OF_BLOCK: continue
+            del asks[a]
+            at = len(rows)
+            if asked_block(code, b, (code[a] & 4) << 1 | code[a + 2] >> 3 & 7, rows) != d or {b, d - 1, c} & aims: raise Odd("a use of the block of a thread")
+            rows[at] = (a + 1, *rows[at][1:])
+            called_block(code, a, d)
+        if asks: raise Odd("a word of the process")
+        if any(code[a] == 0x65 and word(code, b - 4) not in OF_THE_SYSTEM for a, b in pairs): raise Odd("a use of the block of a thread")
     if any(at >= head for at in fixes): raise Odd("an address in no instruction")
 
     data = {".rodata": bytearray(program.bodies[".rdata"][:readable]), ".data": bytearray(program.bodies[".data"])}
@@ -242,55 +255,50 @@ def take_apart(program, is_library):
         if goal == ".text":
             owner = max(a for a in sizes if a <= add)
             if add >= owner + sizes[owner]: raise Odd("an address of no function")
-            wide.setdefault((name, at), owner)
         elf.rows[name].append((at, ABS64, goal, add))
         data[name][at:at + 8] = bytes(8)
 
-    exported = {}
+    exported = {a - text: name for a, name in program.exports.items()} if is_library else {}
+    tells = {16: (".rodata", where["traps"][1]), 20: (".rodata", where["names"][1]), 24: ("first_imports", 0), 28: place_of(words)}
+    if tells[28] != (".bss", 64) and is_library or tells[28][0] != ".bss": raise Odd("the words of the process")
     if is_library:
-        for a in sizes:
-            name = program.functions[a]
-            if name.startswith("library.day_") and name.endswith(ENTRY): exported[a] = name[len("library."):-len(ENTRY)]
-        live, todo = set(), list(exported) + list(set(wide.values()))
-        while todo:
-            a = todo.pop()
-            if a in live: continue
-            live.add(a)
-            todo += reaches[a]
-        if entry in live or not exported: raise Odd("the library reaches the start of the program")
-        for a in set(sizes) - live: code[a:a + sizes[a]] = b"\xcc" * sizes[a]
-        inside = sorted(live)
-        owners = lambda p: max((a for a in order if a <= p))
-        rows = [r for r in rows if owners(r[0]) in live]
-        sizes = {a: sizes[a] for a in inside}
-        code[:head] = b"\xcc" * head
-        parameters = 0
-        tells = {8: ".rodata", 12: ".rodata"}
-        code[8:16] = bytes(8)
-        rows += [(8, PC32, ".rodata", where["traps"][1] + 8), (12, PC32, ".rodata", where["names"][1] + 12)]
-    else:
-        tells = {12: ("start", 0), 16: (".rodata", where["traps"][1]), 20: (".rodata", where["names"][1]), 24: ("first_imports", 0), 28: place_of(words)}
-        if tells[28][0] != ".bss": raise Odd("the words of the process")
-        for at, (name, add) in tells.items():
-            code[parameters + at:parameters + at + 4] = bytes(4)
-            rows.append((parameters + at, PC32, program.functions[entry] if name == "start" else name, add + parameters + at))
+        if not exported or not set(exported) <= starts: raise Odd("what the library exports")
+        at = 0
+        for register in (5, 0, 0):
+            at = code.find(b"\x5a\x65\x48\x03", at, parameters) + 1
+            if not at: raise Odd("the start of the library")
+            called_block(code, at, asked_block(code, at, register, rows))
+        if code.find(b"\x5a\x65\x48\x03", at, parameters) >= 0: raise Odd("the start of the library")
+        start, end = (word(program.bodies[".rdata"], readable + 8 * i, 8) - base for i in range(2))
+        (home, at), rest = program.home(start), word(program.bodies[".rdata"], readable + 32)
+        words_of_block = elf.rows[".data"].pop() if elf.rows[".data"] else None
+        if home != ".data" or end - start + rest != BLOCK or words_of_block != (at + 80, ABS64, ".bss", 64) or data[".data"][at:].strip(b"\0"): raise Odd("the block of a thread")
+        del data[".data"][at:]
+        if any(row[0] >= at for row in elf.rows[".data"]): raise Odd("the block of a thread")
+        if not elf.rows[".data"]: del elf.rows[".data"]
+    else: tells[12] = program.functions[entry], 0
+    for at, (name, add) in sorted(tells.items()):
+        code[parameters + at:parameters + at + 4] = bytes(4)
+        rows.append((parameters + at, PC32, name, add + parameters + at))
 
     elf.section(".text", 1, USED | RUNS, bytes(code), 64)
     elf.section(".rodata", 1, USED, bytes(data[".rodata"]), 64)
     if data[".data"]: elf.section(".data", 1, USED | WRITES, bytes(data[".data"]), 64)
     elif elf.rows.pop(".data", None): raise Odd("an address in the data")
     elf.section(".bss", 8, USED | WRITES, b"", 4096, program.sections[".bss"][1])
-    if not is_library:
-        elf.section(".data.rel.ro", 1, USED | WRITES, bytes(8 * len(FIRST_IMPORTS)) + bytes(24) + bytes(8) + bytes(program.bodies[".rdata"][readable + 32:readable + 40]), 8)
-        own = 8 * len(FIRST_IMPORTS)
-        elf.rows[".data.rel.ro"] = [(8 * i, ABS64, name, 0) for i, name in enumerate(FIRST_IMPORTS)]
+    own = 8 * len(first_imports)
+    more = bytes(32) + bytes(program.bodies[".rdata"][readable + 32:readable + 40])
+    elf.section(".data.rel.ro", 1, USED | WRITES, bytes(own) + (b"" if is_library else more), 8)
+    elf.rows[".data.rel.ro"] = [(8 * i, ABS64, name, 0) for i, name in enumerate(first_imports)]
+    elf.symbol("first_imports", 1, ".data.rel.ro", 0, own, False)
+    if is_library: elf.symbol("dream_blocks", 1, ".bss", 0, 64, True)
+    else:
         for i in range(3):
             goal, add = program.home(word(program.bodies[".rdata"], readable + 8 * i, 8) - base)
             if goal != ".bss": raise Odd("the blocks of the threads")
             elf.rows[".data.rel.ro"].append((own + 8 * i, ABS64, goal, add))
-        elf.symbol("first_imports", 1, ".data.rel.ro", 0, own, False)
         elf.symbol("_tls_used", 1, ".data.rel.ro", own, 40, True)
-    elf.symbol("dream_attach" if is_library else "dream_windows_begin", 2, ".text", 0, head, True)
+    elf.symbol("dream_windows_begin", 2, ".text", 0, head, True)
     for a, size in sizes.items(): elf.symbol(exported.get(a, program.functions[a]), 2, ".text", a, size, a in exported)
     elf.rows[".text"] = rows
     for name in sorted({r[2] for rows in elf.rows.values() for r in rows} - set(elf.places)): elf.symbol(name, 0, None, 0, 0, True)
