@@ -212,6 +212,20 @@ impl Hits {
         start == 16 || self.bits >> start as u32 * width == 0
     }
     @inline
+    pub fn met(self, other: Hits) -> Hits { Hits { bits: self.bits & other.bits } }
+    @inline
+    pub fn ended_by(self, next: Hits) -> Hits {
+        Hits { bits: self.bits << if on_arm() { 4 } else { 1 } & ~self.bits & next.bits }
+    }
+    @inline
+    pub fn before(self, end: usize) -> usize
+        requires end >= 1 && end <= LANES
+        ensures result <= end
+    {
+        let past = 64 - end as u32 * if on_arm() { 4 } else { 1 }
+        min(Hits.lanes((~(self.bits << past)).leading_zeros()), end)
+    }
+    @inline
     fn after(self) -> usize {
         Hits.lanes((if on_arm() { self.bits } else { self.bits << 48 }).leading_zeros())
     }

@@ -2,9 +2,9 @@ use bounds.Bounds
 use raw.{items_at, place, put_new, room_at}
 use std.intrinsics.size_of
 use regexp_code.{
-    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, MOST_CODE, NOT_BOUNDARY, Op,
-    ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS,
-    REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY,
+    ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, MARKS_BODY, OPENS_BODY, MOST_CODE,
+    NOT_BOUNDARY, Op, ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND, PEEK_NOT,
+    POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY,
     RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS, UNSET, apart, both, ins,
     register
 }
@@ -2261,16 +2261,19 @@ impl Builder {
     }
     @cold
     fn fuse(mut self, body: usize) {
-        if body < HEADER + 3 || body + 1 >= self.code.len { return }
-        let (scan, run) = (self.code[body - 3], self.code[body])
+        if body < HEADER + 3 || body + 2 >= self.code.len { return }
+        let opens = self.code[body] % 256 == Op.Straight as u64
+        let at = body + if opens { 1 } else { 0 }
+        let (scan, run) = (self.code[body - 3], self.code[at])
+        let how = if opens { OPENS_BODY as u64 << 8 } else { 0 }
         let runs = run % 256 == Op.SpanSet as u64 && run >> 8 & LEADING as u64 != 0
-        if !runs || scan >> 32 != (run >> 32) + 24 { return }
+        if !runs || scan >> 32 != (run >> 32) + (at + 3 - body) as u64 * 8 { return }
         if scan % 256 == Op.ScanSet as u64 {
-            self.code[body - 3] = scan - Op.ScanSet as u64 + Op.ScanRun as u64
+            self.code[body - 3] = scan - Op.ScanSet as u64 + Op.ScanRun as u64 | how
         } else if scan % 256 == Op.ScanMark as u64 &&
-            self.code[body + 1] == both((self.code[body - 2] >> 32) as u32, ANY_COUNT)
+            self.code[at + 1] == both((self.code[body - 2] >> 32) as u32, ANY_COUNT)
         {
-            self.code[body - 3] = scan | (MARKS_BODY as u64) << 8
+            self.code[body - 3] = scan | (MARKS_BODY as u64) << 8 | how
         }
     }
     fn finish(move self, body: u32, direct: Direct, operand: u32) -> Vec<u64>?

@@ -2,9 +2,10 @@ use frame.{Table, table_of}
 use raw.{load, place_of, store_lanes}
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, BROKEN, CROWDED, FUEL_SPENT, FULL, Found, HEADER, LAST, MISS,
-    Program, REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY, Op,
-    PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE,
-    RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, UNSET, Words, both, field_a, high_half, low_half
+    Program, REGISTERS, STARTS_SPENT, END_BIT, WORD_BITS, LEADING, MARKS_BODY, NOT_BOUNDARY,
+    OPENS_BODY, Op, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS,
+    REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY_POINTS, RUN_LAZY, UNSET, Words, both, field_a, high_half,
+    low_half
 }
 use regexp_parse.STICKY
 use near.ahead
@@ -812,18 +813,43 @@ fn op_scan_all() {
     go! {}
 }
 
+@inline
+fn past_run(i: u64, pc: Words, s: State, from: usize) -> Words {
+    if field_a(i) as u32 & OPENS_BODY == 0 { return pc.on(4) }
+    s.reg(field_a(pc.word(2))).put(0, from as u64)
+    pc.on(5)
+}
+
 @op
 fn op_scan_run() {
     let text = h.text
     if !is_full(s, top) && h.p < text.len && s.base.at == top.at {
+        let body = if field_a(i) as u32 & OPENS_BODY != 0 { pc.on(1) } else { pc }
         within(text, h.p)
         if ahead<u8, 16>(text, h.p) is Some(v) {
             let left = text.len - h.p
             let members = inside_of(v, pc.high(i))
-            let start = members.first<1>()
-            let n = min(members.run(start), left -| start)
+            var start = members.first<1>()
+            var n = min(members.run(start), left -| start)
+            if body.word(4) % 256 == Op.Set as u64 {
+                let next = inside_of(v, body.on(5).high(body.word(4)))
+                if !members.met(next).any() {
+                    let end = members.ended_by(next).first<1>()
+                    if end >= min(left, NEAR) {
+                        if left <= NEAR { return MISS }
+                        let past = NEAR - members.before(NEAR)
+                        if past > 0 {
+                            let (pc, h) = (pc.back(1), Here { text, p: h.p + past })
+                            go! {}
+                        }
+                    } else if end > 0 {
+                        n = members.before(end)
+                        start = end - n
+                    }
+                }
+            }
             let from = h.p + start
-            let count = pc.word(3)
+            let count = body.word(3)
             if from <= text.len &&
                 text.len - from >= max(low_half(pc.word(0)), 1) &&
                 (start + n < NEAR || left <= NEAR) &&
@@ -832,7 +858,7 @@ fn op_scan_run() {
             {
                 s.first().put(0, from as u64)
                 let top = top.push((from + n) as u64, pc.on(1))
-                let (pc, h) = (pc.on(4), Here { text, p: min(from + n, text.len) })
+                let (pc, h) = (past_run(i, pc, s, from), Here { text, p: min(from + n, text.len) })
                 go! {}
             }
         }
@@ -843,6 +869,37 @@ fn op_scan_run() {
 
 @op
 fn op_scan_mark() {
+    if is_full(s, top) { to! { op_scan_marks } }
+    let text = h.text
+    let (least, run) = (low_half(pc.word(0)), high_half(pc.word(0)))
+    let (mark, set) = (field_a(i) as u32 & 0xff, pc.high(i))
+    if h.p < text.len {
+        within(text, h.p)
+        if ahead<u8, 16>(text, h.p) is Some(v) {
+            let (left, members) = (text.len - h.p, inside_of(v, set))
+            let end = members.ended_by(Hits.of(v.lanes_eq(Simd.splat(mark as u8)))).first<1>()
+            if end >= left && left <= NEAR { return MISS }
+            if end > 0 && end < NEAR && members.before(end) >= run {
+                let q = h.p + end
+                let from = q - members.before(end)
+                if text.len - from < least { return MISS }
+                s.first().put(0, from as u64)
+                if field_a(i) as u32 & MARKS_BODY != 0 {
+                    let top = top.push(q as u64, pc.on(1))
+                    let (pc, h) = (past_run(i, pc, s, from), Here { text, p: q })
+                    go! {}
+                }
+                let top = top.push(from as u64, pc.on(1))
+                let (pc, h) = (pc.on(2), Here { text, p: from })
+                go! {}
+            }
+        }
+    }
+    to! { op_scan_marks }
+}
+
+@op
+fn op_scan_marks() {
     if is_full(s, top) { to! { full } }
     let text = h.text
     let (least, run) = (low_half(pc.word(0)), high_half(pc.word(0)))
@@ -863,7 +920,7 @@ fn op_scan_mark() {
         s.first().put(0, from as u64)
         if field_a(i) as u32 & MARKS_BODY != 0 {
             let top = top.push(q as u64, pc.on(1))
-            let (pc, h) = (pc.on(4), Here { text, p: q })
+            let (pc, h) = (past_run(i, pc, s, from), Here { text, p: q })
             go! {}
         }
         let top = top.push(from as u64, pc.on(1))

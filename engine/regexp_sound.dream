@@ -1,7 +1,7 @@
 use regexp.compiled
 use regexp_code.{
-    ANY_COUNT, HEADER, MARKS_BODY, Op, PAGED, Program, REGISTERS, RUN_EXCLUSIVE, RUN_LAZY,
-    SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
+    ANY_COUNT, HEADER, MARKS_BODY, OPENS_BODY, Op, PAGED, Program, REGISTERS, RUN_EXCLUSIVE,
+    RUN_LAZY, SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
 }
 use regexp_compile.CAPTURES
 use regexp_scan.edge_words
@@ -330,9 +330,12 @@ impl Walk {
         self.goes(pc + 1)
         self.goes(pc + 2)
         if is_op(i, Op.ScanRun) || is_op(i, Op.ScanMark) && a as u32 & MARKS_BODY != 0 {
-            self.must(is_op(self.word(pc + 2), Op.SpanSet))
-            self.must(is_op(i, Op.ScanRun) || high_half(self.word(pc + 3)) == ANY_COUNT as usize)
-            self.goes(pc + 4)
+            let opens = a as u32 & OPENS_BODY != 0
+            let body = if opens { pc + 1 } else { pc }
+            self.must(!opens || is_op(self.word(pc + 2), Op.Straight))
+            self.must(is_op(self.word(body + 2), Op.SpanSet))
+            self.must(is_op(i, Op.ScanRun) || high_half(self.word(body + 3)) == ANY_COUNT as usize)
+            self.goes(body + 4)
         }
     }
 }
