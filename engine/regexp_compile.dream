@@ -11,7 +11,7 @@ use regexp_code.{
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
 }
-use regexp_set.{LIMIT, Set, is_ascending, joined}
+use regexp_set.{Join, LIMIT, Set, is_ascending, joined}
 
 pub const WIDE: u8 = 1
 pub const CAPTURES: u8 = 2
@@ -391,21 +391,18 @@ fn lone_gap(edges: [u32]) -> u32 {
     NONE
 }
 
-fn edges_to(edges: [u32], last: u32) -> usize
-    ensures result <= edges.len
-{
-    var (low, high) = (0usize, edges.len)
-    while low < high
-        invariant low <= high && high <= edges.len
-        decreases high - low
-    {
-        let middle = low + (high - low) / 2
-        if edges[middle] <= last { low = middle + 1 } else { high = middle }
-    }
-    low
-}
-
 fn lead_of(c: u32) -> u32 { 0xd800 + (c -| 0x1_0000) / 1024 }
+
+fn first_units(set: Set) -> Set
+    needs Alloc
+{
+    var leads = Set.new()
+    for pair in joined(set.view(), [0x1_0000, LIMIT], Both).view().chunks(2) {
+        if pair is [low, end] { leads.add(lead_of(low), lead_of(end - 1)) }
+    }
+    leads.unite(joined(set.view(), [0, 0x1_0000], Both).view())
+    leads
+}
 
 fn single_of(edges: [u32]) -> u32 { if edges is [low, end] && end == low + 1 { low } else { NONE } }
 
@@ -793,24 +790,21 @@ impl Builder {
         self.keep([a, b, c, d, bits.edge | RANGED, (bits.edge & WIDE_BIT) *% ALL_WIDE])
     }
     @cold
-    fn class(mut self, edges: [u32]) -> u32
+    fn class(mut self, set: Set) -> u32
         needs Alloc
     {
+        let edges = set.view()
         let bits = Bits.of(edges)
         if !self.wide { return self.set(bits) }
-        let top = edges_to(edges, 0xffff)
-        let tells = top <= 4 && (edges.len < 2 || edges[0] > 0 || edges[1] < 0x1_0000)
-        let least = if tells { 0u32 } else { 256 }
-        let below = min(edges_to(edges, least), top)
-        var (near, far): (Vec<u32>, Vec<u32>) = ([], [])
-        if below % 2 == 1 { near.push(least) }
-        near.extend(edges[below..top])
-        if top % 2 == 0 {
-            far.extend(edges[top..])
-        } else if top < edges.len {
-            if edges[top] > 0x1_0000 { far.extend([0x1_0000, edges[top]]) }
-            far.extend(edges[top + 1..])
+        var near = joined(edges, [0, 0x1_0000], Both)
+        let tells = near.view().len <= 4 && near.view() != [0, 0x1_0000]
+        if !tells { near = joined(edges, [256, 0x1_0000], Both) }
+        let far = joined(edges, [0x1_0000, LIMIT], Both)
+        var near = near.view().to_vec()
+        if near.len % 2 == 0 && near.len > 0 && near[near.len - 1] == 0x1_0000 {
+            let _ = near.pop()
         }
+        let far = far.view()
         var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0, 0]
         var head = bits.edge | RANGED | (far.len as u64) << 32
         if tells { head |= RANGES_TELL }
@@ -876,18 +870,7 @@ impl Builder {
                 false
             }
             Units | Points => {
-                let edges = self.tree.part(node)
-                let near = edges_to(edges, 0xffff)
-                var own = edges[..near].to_vec()
-                if near % 2 == 1 { own.push(0x1_0000) }
-                var leads = Set.new()
-                for pair in edges[near - near % 2..].chunks(2) {
-                    if pair is [low, end] && end > 0x1_0000 {
-                        leads.add(lead_of(max(low, 0x1_0000)), lead_of(end - 1))
-                    }
-                }
-                set.unite(Set.of_pairs(own).view())
-                set.unite(leads.view())
+                set.unite(Set.of_pairs(self.tree.part(node)).view())
                 false
             }
             Group => self.starting(node.from, mut set)
@@ -908,7 +891,7 @@ impl Builder {
         needs Alloc
     {
         if !self.wide { return self.set(self.facts()[n as usize].first) }
-        self.class(self.edges_of(n).view())
+        self.class(self.edges_of(n))
     }
     @cold
     fn outside(mut self, n: u32) -> Search
@@ -1819,7 +1802,7 @@ impl Builder {
             stops.unite(follow.bits.edges().view())
             let near = stops.both(Set.of([(0, 0xffff)]))
             unit = single_of(near.view())
-            if unit == NONE { stop = self.class(near.view()) }
+            if unit == NONE { stop = self.class(near) }
         } else {
             let stops = self.facts()[kid as usize].first.inverted().or(follow.bits)
             if stops.count() == 1 {
@@ -2220,7 +2203,7 @@ impl Builder {
             let class = if before != NONE {
                 self.class_of(before)
             } else {
-                self.class([10, 11, 13, 14, 0x2028, 0x202a])
+                self.class(Set.of([(10, 10), (13, 13), (0x2028, 0x2029)]))
             }
             self.wide_op_to(Op.ScanLine, points, class)
         } else if best[1] != NONE || best[0] != NONE && best[0] > 0 {
@@ -2233,8 +2216,8 @@ impl Builder {
         } else {
             let set = h.sets[0]
             var exact = Set.new()
-            if self.wide && set.edge & WIDE_BIT != 0 && self.starting(root, mut exact) {
-                exact = Set.new()
+            if self.wide && set.edge & WIDE_BIT != 0 {
+                exact = if self.starting(root, mut exact) { Set.new() } else { first_units(exact) }
             }
             let lone = single_of(exact.view())
             let single = set.count() == 1 && set.edge & WIDE_BIT == 0
@@ -2260,9 +2243,9 @@ impl Builder {
                 self.op_to(Op.ScanBoth, 0, two)
             } else {
                 let class = if exact.view().len > 0 {
-                    self.class(exact.view())
+                    self.class(exact)
                 } else if self.wide {
-                    self.class(set.edges().view())
+                    self.class(set.edges())
                 } else {
                     self.set(set)
                 }
@@ -2386,20 +2369,19 @@ fn add_pages(mut words: Vec<u64>, edges: [u32]) -> u64
     needs Alloc
 {
     var plane: Vec<u64> = [0; 1024]
-    for pair in edges.chunks(2) {
-        if pair is [low, end] {
-            if low >= 0x1_0000 || end <= low { break }
-            let last = min(end, 0x1_0000) - 1
-            let (a, b) = ((low / 64) as usize, (last / 64) as usize)
-            let (head, tail) = (u64.MAX << (low % 64), u64.MAX >> (63 - last % 64))
-            if a >= b {
-                plane[a] |= head & tail
-            } else {
-                plane[a] |= head
-                plane[a + 1..b].fill(u64.MAX)
-                plane[b] |= tail
-            }
+    for edge in edges {
+        if edge < 0x1_0000 { plane[(edge / 64) as usize] ^= 1 << (edge % 64) }
+    }
+    var inside = 0u64
+    for i in 0..1024usize {
+        var word = plane[i]
+        if word == 0 {
+            plane[i] = inside
+            continue
         }
+        for n in 0..6u32 { word ^= word << (1 << n) }
+        plane[i] = word ^ inside
+        inside = 0 -% (plane[i] >> 63)
     }
     let table = words.len
     for _ in 0..PAGES / 8 { words.push(0) }
