@@ -12,6 +12,7 @@ import { copies } from "./copies.mjs";
 import { counted } from "./counted.mjs";
 import { early } from "./early.mjs";
 import { paths } from "./paths.mjs";
+import { literals } from "./literals.mjs";
 import { matches } from "./matches.mjs";
 import { order } from "./order.mjs";
 import { members } from "./members.mjs";
@@ -67,6 +68,7 @@ export const PROFILES = {
   bigints,
   closing,
   copies,
+  literals,
   sets,
   steps,
   long,

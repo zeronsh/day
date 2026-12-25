@@ -1,23 +1,22 @@
 use atom.new_symbol
-use calls.{call, op_unwind}
+use calls.op_unwind
 use bytecode.Ins
-use classes.{FIELD, GETTER, METHOD, SETTER}
+use classes.FIELD
 use frame.{Pc, Regs, Slot}
 use gc.barrier
 use interp.op_barrier
 use key.{Key, PRIVATE_SYMBOL}
-use layout.{Accessor, Gc, Mega, Object, SHAPE_DICTIONARY, Symbol, Thrown}
-use object.accessor_new
+use layout.{Gc, Mega, Object, SHAPE_DICTIONARY, Symbol, Thrown}
 use property.{
     BLACK_BIT, Megas, OWN, WATCHED, at_offset, entry, neighbor, offset_of, pack, recall, remember,
     settled, shape_in, tag_of
 }
-use shape.{ACCESSOR, WRITABLE, ool_cap_for}
-use std.cpu.{likely, unlikely}
+use shape.{WRITABLE, ool_cap_for}
+use std.cpu.unlikely
 use step
 use step.{go, jump, op, slow, slow_set, sync, slow_past, slow_by}
 use throw.{damaged, type_error}
-use value.{EMPTY, FALSE, TRUE, Value}
+use value.{FALSE, TRUE, Value}
 use vm.Vm
 
 pub const PRIVATE_ADD: u32 = 0xffff_fffe
@@ -45,7 +44,6 @@ fn named(mut vm: Vm, name: Value) -> Key
 
 struct Held {
     slot: Slot
-    attrs: u8
     offset: i64
 }
 
@@ -54,7 +52,7 @@ fn held_private(mut vm: Vm, o: Gc<Object>, key: Key) -> Held?
 {
     let s = vm.shape_of(o)
     let Some(e) = vm.shape_find(s, key)?.get() else { return None }
-    Some(Held { slot: o.slot(e.slot), attrs: e.attrs, offset: offset_of(o, e.slot) })
+    Some(Held { slot: o.slot(e.slot), offset: offset_of(o, e.slot) })
 }
 
 @inline
@@ -148,13 +146,7 @@ fn get_private(mut vm: Vm, pc: Pc, v: Value, name: Value) -> Value
     let key = named(mut vm, name)?
     let Some(o) = v.object() else { fail not_there(mut vm, NOT_READ, key, v) }
     let Some(held) = held_private(mut vm, o, key)? else { fail not_there(mut vm, NOT_READ, key, v) }
-    if held.attrs & ACCESSOR != 0 {
-        let getter = Gc<Accessor>.at(held.slot.get().bits).getter
-        if !getter.is_cell() {
-            fail type_error(mut vm, "'%v' was defined without a getter", told(key))
-        }
-        return call(mut vm, getter, v, [])?
-    }
+    
     let gets = vm.gets
     learn(mut vm, pc, gets, o, key, held.offset)
     held.slot.get()
@@ -218,17 +210,7 @@ fn set_private(mut vm: Vm, pc: Pc, target: Value, name: Value, v: Value) -> i64
     let Some(held) = held_private(mut vm, o, key)? else {
         fail not_there(mut vm, NOT_WRITTEN, key, target)
     }
-    if held.attrs & ACCESSOR != 0 {
-        let setter = Gc<Accessor>.at(held.slot.get().bits).setter
-        if !setter.is_cell() {
-            fail type_error(mut vm, "'%v' was defined without a setter", told(key))
-        }
-        call(mut vm, setter, target, [v])?
-        return 2
-    }
-    if held.attrs & WRITABLE == 0 {
-        fail type_error(mut vm, "Private method '%v' is not writable", told(key))
-    }
+    
     held.slot.set(v)
     barrier(mut vm, o.cell(), v)
     let sets = vm.sets
@@ -278,31 +260,11 @@ fn def_private(mut vm: Vm, target: Value, name: Value, v: Value, kind: u8)
 {
     let key = named(mut vm, name)?
     let Some(o) = target.object() else { fail damaged(mut vm) }
-    if held_private(mut vm, o, key)? is Some(held) {
-        if held.attrs & ACCESSOR != 0 && (kind == GETTER || kind == SETTER) {
-            let a: Gc<Accessor> = Gc.at(held.slot.get().bits)
-            if !(if kind == GETTER { a.getter } else { a.setter }).is_cell() {
-                if kind == GETTER { a.now().getter = v } else { a.now().setter = v }
-                barrier(mut vm, a.cell(), v)
-                return
-            }
-        }
+    if held_private(mut vm, o, key)? is Some(_) {
         fail type_error(mut vm, "Cannot initialize %v twice on the same object", told(key))
     }
     vm.object_ready(o)?
-    match kind {
-        FIELD => add_field(mut vm, o, key, v)?
-        METHOD => vm.slot_add(o, key, v, 0)?
-        _ => {
-            let empty = EMPTY
-            let a = if kind == GETTER {
-                accessor_new(mut vm, v, empty)?
-            } else {
-                accessor_new(mut vm, empty, v)?
-            }
-            vm.slot_add(o, key, a.value(), ACCESSOR)?
-        }
-    }
+    if kind == FIELD { add_field(mut vm, o, key, v)? } else { vm.slot_add(o, key, v, 0)? }
 }
 
 fn add_field(mut vm: Vm, o: Gc<Object>, key: Key, v: Value)
@@ -357,8 +319,6 @@ fn has_private(mut vm: Vm, v: Value, name: Value) -> Value
     }
     let Some(held) = held_private(mut vm, o, key)? else { return FALSE }
     let gets = vm.gets
-    if held.attrs & ACCESSOR == 0 {
-        remember(mut vm, gets, o.cell.shape, key, held.offset as u64, OWN)
-    }
+    remember(mut vm, gets, o.cell.shape, key, held.offset as u64, OWN)
     TRUE
 }
