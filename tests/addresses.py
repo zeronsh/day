@@ -15,6 +15,7 @@ CASES = {
     "bigint": ("let x = 3n ** 400000n; let t = '7'.repeat(300000); console.log(x.toString().length, (x * x / (x + 1n)).toString(16).length, String(BigInt(t) % 1000007n).length > 0)", "190849 158497 true"),
     "pattern": ("let r = new RegExp('(a|b)?c'.repeat(3000)); console.log(r.test('c'.repeat(3000)), /(a|aa)*$/.exec('a'.repeat(200000))[0].length)", "True 200000".lower()),
     "emoji": ("console.log(/^\\p{RGI_Emoji}$/v.test('\\u2764\\ufe0f'), /^[\\p{RGI_Emoji}--\\q{a|b}]+$/iv.test('\\u{1f469}a'), (() => { try { return new RegExp('\\\\p{RGI_Emoji}'.repeat(400), 'v').test('a') } catch (e) { return e.name } })(), /(?:\\p{RGI_Emoji}|\\p{Basic_Emoji})/v.test('x'))", "true false SyntaxError false"),
+    "classes": ("const s = '/\\\\p{L}/v,/[^\\\\p{Script=Greek}]/iu,'.repeat(3000); console.log(eval('[' + s + ']').length)", "6000"),
     "json": ("console.log(JSON.stringify({ a: 'q'.repeat(3e6) }).length, 'A\\u030a'.repeat(200000).normalize('NFC').length)", "3000008 200000"),
     "message": ("const s = 'v'.repeat(6e6); console.log([s].join().length); console.log(s)", "6000000\n" + "v" * 6000000),
     "source": (BIG + "console.log(f7(1, 2)[0])", "9"),

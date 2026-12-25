@@ -86,6 +86,9 @@ impl Reader {
     }
 }
 
+const WHOLES: [u8] = b"Any;ASCII;Assigned;"
+const NAMED: [u8] = b"General_Category,gc;Script,sc;Script_Extensions,scx;"
+
 @cold
 fn index_of(table: [u8], name: [u8]) -> usize? {
     if name.len == 0 { return None }
@@ -219,11 +222,23 @@ fn recipe(wanted: usize) -> Set
 fn binary(name: [u8]) -> Set?
     needs Alloc
 {
-    match index_of(b"Any;ASCII;Assigned;", name) {
+    match index_of(WHOLES, name) {
         None => Some(recipe(index_of(section(BINARY_NAMES), name)?))
         Some(2) => Some(category(UNASSIGNED)?.inverted())
         Some(n) => Some(Set.of([(0, if n == 0 { LIMIT - 1 } else { 127 })]))
     }
+}
+
+@cold
+pub fn is_property(name: [u8], value: [u8]?) -> bool {
+    let is_in = |table: [u8], word: [u8]| index_of(table, word) is Some(_)
+    let wanted = value else {
+        return is_in(section(CATEGORY_NAMES), name) ||
+            is_in(section(BINARY_NAMES), name) ||
+            is_in(WHOLES, name)
+    }
+    let which = index_of(NAMED, name) else { return false }
+    is_in(section(if which == 0 { CATEGORY_NAMES } else { SCRIPT_NAMES }), wanted)
 }
 
 @cold
@@ -234,7 +249,7 @@ pub fn property(name: [u8], value: [u8]?) -> Set?
         if category(name) is Some(set) { return Some(move set) }
         return binary(name)
     }
-    let which = index_of(b"General_Category,gc;Script,sc;Script_Extensions,scx;", name)?
+    let which = index_of(NAMED, name)?
     if which == 0 { return category(wanted) }
     Some(script(index_of(section(SCRIPT_NAMES), wanted)?, which == 2))
 }
@@ -507,13 +522,19 @@ test "properties hold what they should" {
     expect property(b"Script", Some(b"Greek")) is Some(greek) && has(greek.view(), 0x3b1)
     expect property(b"scx", Some(b"Deva")) is Some(deva) && has(deva.view(), 0x964)
     expect property(b"sc", Some(b"Deva")) is Some(deva) && !has(deva.view(), 0x964)
+    expect is_property(b"scx", Some(b"Deva")) && !is_property(b"scx", Some(b"L"))
+    expect is_property(b"gc", Some(b"L")) && is_property(b"Any", None)
+    expect !is_property(b"", None) && !is_property(b"Block", Some(b"Greek"))
     expect property(b"", None).is_none() && property(b"Block", Some(b"Greek")).is_none()
 }
 
 test "every property can be read" {
     for table in [CATEGORY_NAMES, BINARY_NAMES] {
         for entry in section(table).split_by(|c| c == b';' || c == b',') {
-            if entry.len > 0 { expect property(entry, None) is Some(set) && set.view().len > 0 }
+            if entry.len > 0 {
+                expect property(entry, None) is Some(set) && set.view().len > 0
+                expect is_property(entry, None) && !is_property(entry, Some(entry))
+            }
         }
     }
 }

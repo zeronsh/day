@@ -2,7 +2,9 @@ use bounds.Bounds
 use unicode.{canonicalize, is_id_continue, is_id_start}
 use names.hash_bytes
 use regexp_set.{LIMIT, Set, ascending, count_up_to, has, is_ascending, Join, joined}
-use regexp_unicode.{Strings, close_case, folded, inverted_folded, property, string_property}
+use regexp_unicode.{
+    Strings, close_case, folded, inverted_folded, is_property, property, string_property
+}
 
 pub const INDICES: u8 = 1
 pub const GLOBAL: u8 = 2
@@ -1489,8 +1491,8 @@ impl Parser {
         } else {
             (text, None)
         }
+        if self.checks && is_property(name, value) { return (Set.new(), false) }
         if property(name, value) is Some(set) {
-            if self.checks { return (Set.new(), false) }
             self.remember(from, to + 1, RAW, Kind.Units, 0, set.view())
             return (move set, false)
         }
