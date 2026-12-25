@@ -186,20 +186,23 @@ static void jobs(void) {
 
 static void storm(void) {
 	day_vm *vm = prepared();
-	const char *work = "{ let n = 0; const o = { v: 1 }; for (let i = 0; i < 20000; i++) { n += o.v; if (i % 100 === 0) /(a|b)+c/.test('ababab') } n }";
+	eval(vm, "globalThis.work = (length) => { let n = 0; const o = { v: 1 }; for (let i = 0; i < length; i++) { n += o.v; if (i % 100 === 0) /(a|b)+c/.test('ababab') } return n }");
 	int finished = 0, cut = 0;
 	for (int i = 0; i < 300 / LOAD; i++) {
 		day_scope scope = day_open_scope(vm);
+		int length = 20000 << i % 5;
+		char work[32];
+		snprintf(work, sizeof work, "work(%d)", length);
 		stopper s = {vm, 0};
 		pthread_t thread;
 		CHECK(pthread_create(&thread, NULL, stop, &s) == 0);
 		day_value v = eval(vm, work);
 		if (day_typeof(vm, v) == DAY_EXCEPTION) { CHECK(day_is_interrupt(vm, day_take_exception(vm))); cut++; }
-		else { CHECK(day_equal(vm, v, day_number(20000))); finished++; }
+		else { CHECK(day_equal(vm, v, day_number(length))); finished++; }
 		pthread_join(thread, NULL);
 		v = eval(vm, "1");
 		if (day_typeof(vm, v) == DAY_EXCEPTION) CHECK(day_is_interrupt(vm, day_take_exception(vm)));
-		CHECK(eval_number(vm, work) == 20000);
+		CHECK(eval_number(vm, "work(20000)") == 20000);
 		day_close_scope(vm, scope, day_undefined());
 	}
 	CHECK(finished + cut == 300 / LOAD && cut > 0);
