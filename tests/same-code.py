@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import bisect, collections, os, pickle, struct, sys, time
+import bisect, collections, os, pickle, re, struct, sys, time
 
 USAGE = """usage: tests/same-code.py BEFORE AFTER [--plant COUNT] [NAME...]
 Shows for every function of two arm64 objects of one program, for macOS or Linux, that both do the same:
@@ -10,12 +10,16 @@ cannot decide is printed and counts as a failure. With --plant every kind of mis
 tests/planted_mistakes.py is then made COUNT times in the second object, and each has to be found.
 Taken as given: functions of the system keep to the rules of their platform and read as many registers as they
 have parameters; a function whose address only ever goes to one field of the state of the engine is only
-called from that field, and a state in a stack frame is handed on in x0 or x23, which holds the state only in
-the handlers of instructions and in what they jump to; a slot of the stack at or below which no address is
-taken is only written by the instructions that name it; a function called through a table does not read the address of the table in the register the call left it in; a register that a function
-puts by at its start is not one of its parameters, and results are never in registers that calls keep; the
-instructions of a script and its registers never share memory; what starts a thread or changes to another
-stack hands over x0, x1 and the registers that calls keep."""
+called from that field, which is only written by instructions that name it, and a state in a stack frame is
+handed on in x0 or x23, which holds the state only in the handlers of instructions and in what they jump to; a
+slot of the stack at or below which no address is taken is only written by the instructions that name it; a
+function called through a table does not read the address of the table in the register the call left it in; a
+register that a function puts by at its start is not one of its parameters, and results are never in registers
+that calls keep; where a register that calls keep is read after a call through a pointer, the function called
+has kept it; a variable of zeroes that is only named to read it stays zero; no frame lies on a stack that is
+about to be entered, and what is called there through a pointer of unknown origin is a function that keeps to
+the rules of the platform; the instructions of a script and its registers never share memory; what starts a
+thread or changes to another stack hands over x0, x1 and the registers that calls keep."""
 
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 SP, LO, HI, NF, ZF, CF, VF, MEM, SLOTS, SIZE = 31, 32, 64, 96, 97, 98, 99, 100, 101, 102
@@ -30,6 +34,9 @@ class Open(Exception): pass
 
 
 class Loose(Exception): pass
+
+
+class Asks(Exception): pass
 
 
 def signed(value, bits): return value - (1 << bits) if value >> (bits - 1) & 1 else value
@@ -274,6 +281,14 @@ class Side:
         first = self.image.whose(at)
         return v.make(("base", "inside", self.image.starts[first], at - first)) if self.image.starts[first] in self.image.steady else a
 
+    def distance(self, v, address, size):
+        node = v.nodes[address]
+        if node[0] != "+" or node[2] != ((self.text, 1),) or node[1] not in self.image.distances: return None
+        length, goal, minus, plus = self.image.distances[node[1]]
+        if size > 1 << length or size < 4 or type(goal[0]) is str or minus[0] != self.image.text: return None
+        goal = v.add(v.make(("base", "page", 3, goal, plus)), v.make(("base", "place", 4, goal, plus)))
+        return v.add(goal, v.plus(self.text, minus[1]), -1)
+
     def load(self, v, s, address, size):
         off = v.offset(address)
         if off is not None:
@@ -284,8 +299,10 @@ class Side:
         else:
             node = v.nodes[address]
             if node[0] == "+" and node[2] == ((self.text, 1),):
+                if any(i in self.image.distances and i + (1 << self.image.distances[i][0]) > node[1] for i in range(node[1] - 7, node[1] + size)): raise Open("a distance read in a way that is not understood")
                 value = self.image.constant(node[1], size)
                 if value is not None: return v.const(value)
+            if node[0] == "+" and not node[1] and len(node[2]) == 2 and size == 8 and all(v.nodes[t][:2] in (("base", "page"), ("base", "place")) and v.nodes[t][3] in self.image.zeroes for t, _ in node[2]): return v.zero
         return v.loaded(s[MEM], size, address)
 
     def store(self, v, s, address, size, value):
@@ -555,6 +572,10 @@ class Side:
                     if bytes_ == 16: self.store(v, s, v.plus(at, 8), 8, y)
                 elif bytes_ == 16: give(v, s, d, self.load(v, s, at, 8), self.load(v, s, v.plus(at, 8), 8))
                 else:
+                    x = self.distance(v, at, bytes_) if sign == 2 or bytes_ == 8 else None
+                    if x is not None:
+                        give(v, s, d, x)
+                        return
                     x = self.load(v, s, at, bytes_)
                     give(v, s, d, v.extended(x, 8 * bytes_, sign == 2) if sign else x)
             return run
@@ -777,7 +798,7 @@ def tested(v, s, made, wide):
 class Image:
     def __init__(self, path):
         self.path, self.data = path, open(path, "rb").read()
-        self.ties, self.sections, self.links, self.missing, self.marks = {}, [], [], [], collections.defaultdict(set)
+        self.ties, self.sections, self.links, self.missing, self.marks, self.entries, self.ways_back = {}, [], [], [], collections.defaultdict(set), set(), {}
         if self.data[:4] == b"\xcf\xfa\xed\xfe" and self.data[4:8] == b"\x0c\0\0\1": self.read_mach()
         elif self.data[:6] == b"\x7fELF\2\1" and self.data[18:20] == b"\xb7\0": self.read_elf()
         else: sys.exit(f"{path} is no arm64 object")
@@ -848,7 +869,9 @@ class Image:
             elif kind & 14 == 14:
                 table.append((section - 1, value - rows[section - 1][1]))
                 self.marks[section - 1].add(value - rows[section - 1][1])
-                if section - 1 == text and name: self.functions.append((name, value - rows[text][1]))
+                if section - 1 == text and name:
+                    self.functions.append((name, value - rows[text][1]))
+                    if kind & 1: self.entries.add(value - rows[text][1])
             else: table.append(("outside", name)); self.missing.append(name)
         def place(address):
             for i, row in enumerate(rows):
@@ -892,7 +915,9 @@ class Image:
             name = text_of(heads[signs][6], name)
             if section == 0: table.append(("outside", name)); self.missing.append(name)
             else: table.append((section, value)); self.marks[section].add(value)
-            if section == self.text and info & 15 == 2 and name: self.functions.append((name, value))
+            if section == self.text and info & 15 == 2 and name:
+                self.functions.append((name, value))
+                if info >> 4: self.entries.add(value)
         for i, head in enumerate(heads):
             body = b"" if head[1] == 8 else d[head[4]:head[4] + head[5]]
             if head[1] == 4:
@@ -911,7 +936,15 @@ class Image:
         return ("function", self.starts[goal[1]]) if goal[1] in self.starts else ("inside", goal[1], self.path)
 
     def agree(self):
+        self.stubs = {(i, at): goal[1] for i, at, _, goal, _, _ in self.links if goal[0] == "outside" and struct.unpack("<3I", (self.sections[i][2][at:at + 12] + bytes(12))[:12]) == (0x90000010, 0xF9400210, 0xD61F0200)}
         self.ties = {at: (kind, self.common(goal), plus) for at, (kind, goal, plus) in self.ties.items()}
+        self.distances = {at: (kind[1], self.common(goal), minus, plus) for i, at, kind, goal, minus, plus in self.links if i == self.text and minus is not None}
+        reads, named = set(), {self.common(x) for _, _, _, goal, minus, _ in self.links for x in (goal, minus)}
+        for at, (_, goal, plus) in self.ties.items():
+            w, more = self.words[at >> 2], self.words[(at >> 2) + 1]
+            if plus or not (w >> 24 & 159 == 144 and more >> 22 == 0x3E5 and more >> 5 & 31 == w & 31 and self.ties.get(at + 4, ("",))[1:] == (goal, 0) or w >> 22 == 0x3E5 and self.ties.get(at - 4, ("",))[1:] == (goal, 0)): named.add(goal)
+            else: reads.add(goal)
+        self.zeroes = {goal for goal in reads - named if type(goal[0]) is int and not self.sections[goal[0]][2] and self.sections[goal[0]][1]}
         self.tables = collections.defaultdict(set)
         marks = {i: sorted(x) for i, x in self.marks.items()}
         for i, at, kind, goal, minus, plus in self.links:
@@ -938,7 +971,13 @@ class Image:
         uses, held = collections.defaultdict(set), {}
         for at, (_, goal, _) in self.ties.items():
             if goal[0] == "function": uses[goal[1]].add(at)
-        own = lambda field, base, at: base == states and self.starts[self.whose(at)] in handled or field >= FAR and base != SP
+        known = {}
+        def own(field, base, at, sure=False):
+            if field >= FAR: return base != SP
+            low = self.whose(at)
+            if self.starts[low] not in handled: return False
+            if low not in known: known[low] = self.copies(low, states)
+            return base in known[low][sure].get(at, ())
         frames = collections.defaultdict(set)
         for i, w in enumerate(self.words):
             if w >> 22 in (0x244, 0x245) and w >> 5 & 31 == SP and w & 31 in (0, states): frames[self.whose(4 * i)].add((w >> 10 & 0xFFF) << (12 if w >> 22 & 1 else 0))
@@ -946,20 +985,123 @@ class Image:
             if any(number in members for members in self.tables.values()) or len(spots) % 2: continue
             fields, inside = set(), []
             for at in sorted(spots)[::2]:
-                x, y, z = self.words[at >> 2:(at >> 2) + 3]
-                sound = at + 4 in spots and x >> 24 & 159 == 144 and y >> 22 == 0x244 and x & 31 == y & 31 == y >> 5 & 31 == z & 31 and z >> 22 == 0x3E4
+                (x, y), end = self.words[at >> 2:(at >> 2) + 2], at + 8
+                register = y & 31
+                while end < at + 40:
+                    z = self.words[end >> 2]
+                    if z >> 21 == 0x4D4 and z >> 10 & 3 == 0 and register in (z >> 5 & 31, z >> 16 & 31): register = z & 31
+                    elif not (z >> 24 & 159 == 144 or z >> 22 == 0x244) or z & 31 == register: break
+                    end += 4
+                sound = at + 4 in spots and x >> 24 & 159 == 144 and y >> 22 == 0x244 and x & 31 == y & 31 == y >> 5 & 31 and register == z & 31 and z >> 22 == 0x3E4
                 field = (z >> 10 & 0xFFF) * 8
                 if sound and z >> 5 & 31 == SP: inside.append((field, frames[self.whose(at)]))
-                else: fields.add(field if sound and own(field, z >> 5 & 31, at) else None)
+                else: fields.add(field if sound and own(field, z >> 5 & 31, end, True) else None)
             if len(fields) == 1 and None not in fields and all(at - min(fields) in places for at, places in inside): held[number] = fields.pop()
+        kept, lost = collections.defaultdict(set), set()
+        asking = {self.whose(4 * i) for i, w in enumerate(self.words) if w & 0xFFFFFC1F == 0xD63F0000}
+        wanted = set(held.values()) | {(w >> 10 & 0xFFF) * 8 for i, w in enumerate(self.words) if w >> 22 == 0x3E5 and w >> 5 & 31 != SP and (w >> 10 & 0xFFF) * 8 >= FAR and self.whose(4 * i) in asking}
         for at, w in enumerate(self.words):
             if w >> 22 not in (0x3E4, 0x2A4): continue
             places = [((w >> 10 & 0xFFF) * 8, w & 31)] if w >> 22 == 0x3E4 else [((w >> 15 & 127) * 8, w & 31), ((w >> 15 & 127) * 8 + 8, w >> 10 & 31)]
             if w >> 5 & 31 == SP: places = [(field - inner, register) for field, register in places for inner in frames[self.whose(4 * at)] if field - inner >= FAR]
             for field, register in places:
-                before = self.ties.get(4 * at - 4)
-                if register != 31 and field in held.values() and (w >> 5 & 31 == SP or own(field, w >> 5 & 31, 4 * at)) and not (before and before[1][0] == "function" and held.get(before[1][1]) == field and self.words[at - 1] & 31 == register): held = {number: x for number, x in held.items() if x != field}
-        return held
+                if field in wanted and field not in lost and (w >> 5 & 31 == SP or own(field, w >> 5 & 31, 4 * at)):
+                    found = self.origins(4 * at, register)
+                    kept[field] |= found - {None}
+                    if None in found: lost.add(field)
+        held = {number: field for number, field in held.items() if field not in lost}
+        for number, spots in uses.items():
+            for at in spots:
+                z = self.words[(at >> 2) + 2] if at + 8 < 4 * len(self.words) else 0
+                if z >> 22 == 0x3E4 and (z >> 10 & 0xFFF) * 8 in wanted - lost: kept[(z >> 10 & 0xFFF) * 8].add(number)
+        return held, {field: numbers - {0} for field, numbers in kept.items() if field not in lost and numbers - {0}}
+
+    def origins(self, at, register):
+        low = self.whose(at)
+        if low not in self.ways_back:
+            n = bisect.bisect_right(self.bounds, low)
+            back = self.ways_back[low] = collections.defaultdict(list)
+            for pc in range(low, self.bounds[n] if n < len(self.bounds) else 4 * len(self.words), 4):
+                w = self.words[pc >> 2]
+                if w >> 26 == 5: back[pc + 4 * signed(w & 0x3FFFFFF, 26)].append(pc)
+                elif w >> 25 not in (0x6B,) and w >> 21 != 0x6A1: back[pc + 4].append(pc)
+                if w >> 24 == 0x54 or w >> 25 & 63 == 26: back[pc + 4 * signed(w >> 5 & 0x7FFFF, 19)].append(pc)
+                elif w >> 25 & 63 == 27: back[pc + 4 * signed(w >> 5 & 0x3FFF, 14)].append(pc)
+        back, out, seen, work = self.ways_back[low], set(), set(), [(at, register)]
+        while work:
+            pc, r = work.pop()
+            if (pc, r) in seen: continue
+            seen.add((pc, r))
+            if r == 31: out.add(0); continue
+            if pc == low or not back[pc] or len(seen) > 4000: return out | {None}
+            for before in back[pc]:
+                w, tie = self.words[before >> 2], self.ties.get(before)
+                if w >> 26 & 31 == 5 and w >> 31 or w & 0xFFFFFC1F == 0xD63F0000:
+                    if r in KEPT: work.append((before, r))
+                    else: return out | {None}
+                elif w & 0xFFE0FFE0 == 0xAA0003E0 and w & 31 == r: work.append((before, w >> 16 & 31))
+                elif w >> 21 == 0x4D4 and w >> 10 & 3 == 0 and w & 31 == r: work += [(before, w >> 5 & 31), (before, w >> 16 & 31)]
+                elif w & 0x7FFFFFFF == 0x52800000 | r: out.add(0)
+                elif w >> 22 == 0x244 and w & 31 == r and tie and tie[1][0] == "function" and not tie[2]: out.add(tie[1][1])
+                elif r in self.changed(w): return out | {None}
+                else: work.append((before, r))
+        return out
+
+    def changed(self, w):
+        if w >> 26 & 31 == 5 or w >> 25 & 63 in (26, 27) or w >> 24 == 0x54: return ()
+        if w >> 27 & 5 == 5 and not w >> 25 & 1:
+            pair, moved = w >> 27 & 7 == 5, (w >> 5 & 31,) if (w >> 23 & 1 if w >> 27 & 7 == 5 else w >> 24 & 1 == 0 and w >> 21 & 1 == 0 and w >> 10 & 1) else ()
+            if w >> 26 & 1: return moved
+            if pair: return (w & 31, w >> 10 & 31, *moved) if w >> 22 & 1 else moved
+            return (w & 31, *moved) if w >> 22 & 3 or w >> 24 & 1 == 0 and w >> 21 & 1 and w >> 10 & 3 == 0 else moved
+        if w >> 24 & 63 == 8: return w & 31, w >> 10 & 31, w >> 16 & 31
+        return w & 31,
+
+    def copies(self, low, first):
+        n, out = bisect.bisect_right(self.bounds, low), []
+        high = self.bounds[n] if n < len(self.bounds) else 4 * len(self.words)
+        for sure in (False, True):
+            held, work = {low: frozenset({first})}, [low]
+            while work:
+                pc = work.pop()
+                w, now, goals = self.words[pc >> 2], set(held[pc]), [pc + 4]
+                if w >> 26 == 5: goals = [pc + 4 * signed(w & 0x3FFFFFF, 26)]
+                elif w >> 24 == 0x54 or w >> 25 & 63 == 26: goals.append(pc + 4 * signed(w >> 5 & 0x7FFFF, 19))
+                elif w >> 25 & 63 == 27: goals.append(pc + 4 * signed(w >> 5 & 0x3FFF, 14))
+                elif w >> 26 == 37 or w & 0xFFFFFC1F == 0xD63F0000: now -= {*range(19), 30}
+                elif w >> 25 == 0x6B or w >> 21 == 0x6A1: goals = []
+                elif w >> 27 & 5 == 5 and not w >> 25 & 1:
+                    pair, load, base = w >> 27 & 7 == 5, w >> 22 & 1, w >> 5 & 31
+                    names = (w & 31, w >> 10 & 31) if pair else (w & 31,)
+                    place = signed(w >> 15 & 127, 7) * 8 if pair else (w >> 10 & 0xFFF) * 8
+                    plain = not w >> 26 & 1 and (w >> 22 in (0x3E4, 0x3E5) or w >> 23 == 0x152)
+                    slots = [("slot", place + 8 * i) for i in range(len(names))]
+                    if w >> 26 & 1: pass
+                    elif plain and base == SP:
+                        was = set(now)
+                        for name, slot in zip(names, slots):
+                            now.discard(name if load else slot)
+                            if (slot if load else name) in was: now.add(name if load else slot)
+                    elif load or sure and not pair and w >> 24 & 1 == 0 and w >> 21 & 1 and w >> 10 & 3 == 0: now -= {*names}
+                    if sure and base == SP and not load and not plain: now = {x for x in now if type(x) is int}
+                    if (w >> 23 & 1 if pair else w >> 24 & 1 == 0 and w >> 21 & 1 == 0 and w >> 10 & 1): now -= {base}
+                elif w & 0xFFE0FFE0 == 0xAA0003E0:
+                    copied = w >> 16 & 31 in now
+                    now.discard(w & 31)
+                    if copied: now.add(w & 31)
+                else:
+                    if sure and w >> 24 & 63 == 8: now.discard(w >> 16 & 31)
+                    if w & 31 == SP and w >> 24 in (0x91, 0xD1, 0x8B, 0xCB): now = {x for x in now if type(x) is int} if sure else now
+                    if w & 31 in now and (sure or w >> 26 & 7 in (4, 2) or w >> 25 & 7 == 5): now.discard(w & 31)
+                for goal in goals:
+                    if not low <= goal < high: continue
+                    was = held.get(goal)
+                    new = frozenset(now) if was is None else was & now if sure else was | now
+                    if new != was:
+                        held[goal] = new
+                        work.append(goal)
+            out.append(held)
+        return out
 
     def direct(self, pc, register):
         wanted = {register}
@@ -1140,13 +1282,20 @@ class Different(Exception): pass
 LAST = 102
 FLAGS = (NF, ZF, CF, VF)
 PARTS = ("need", "answer", "failed", "empty", "keeps", "certain", "touched", "takes", ("unpassed", 0), ("unpassed", 1), ("unmade", 0), ("unmade", 1))
-TAKES = {name: count for count, names in enumerate(("_abort ___error _fork _pthread_self",
-    "__exit _alarm _clock_gettime_nsec_np _close _getenv _pthread_attr_destroy _pthread_attr_init _pthread_get_stackaddr_np _pthread_get_stacksize_np _pthread_key_delete _strlen",
-    "__tlv_atexit _dup2 _getcwd _getentropy _getrlimit _munmap _nanosleep _pthread_join _pthread_key_create _pthread_setspecific _sigaltstack",
-    "_lseek _madvise _mprotect _openat _os_sync_wake_by_address_all _os_sync_wake_by_address_any _pthread_attr_setstack _read _sigaction _write",
+TAKES = {name: count for count, names in enumerate(("_abort ___errno_location ___error _fork _pthread_self",
+    "__exit _alarm _clock_gettime_nsec_np _close _getenv _pthread_attr_destroy _pthread_attr_init _getauxval _pthread_get_stackaddr_np _pthread_get_stacksize_np _pthread_key_delete _strlen",
+    "__tlv_atexit _dup2 _getcwd _getentropy _getrlimit _munmap _nanosleep _pthread_getattr_np _pthread_join _pthread_key_create _pthread_setspecific _sigaltstack",
+    "___cxa_thread_atexit_impl _lseek _madvise _mprotect _openat _os_sync_wake_by_address_all _os_sync_wake_by_address_any _pthread_attr_setstack _read _sigaction _write",
     "_os_sync_wait_on_address _pread _pthread_create _wait4", "", "_mmap _os_sync_wait_on_address_with_timeout")) for name in names.split()}
 
 
+def own_functions():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../engine/outside.h")) as header:
+        for name, takes in re.findall(r"^\w[\w *]*?\b(own_\w+)\(([^()]*)\);", header.read(), re.M): TAKES["_" + name] = 0 if takes == "void" else takes.count(",") + 1
+
+
+own_functions()
+TAKES.update({name[1:]: count for name, count in TAKES.items()})
 OUTSIDE = Terms("outside", range(0, 8), PASSED, KEPT)
 OUTSIDE.answer, OUTSIDE.failed, OUTSIDE.empty, OUTSIDE.certain = {0}, {0}, {0}, {0}
 OUTSIDE.unpassed, OUTSIDE.unmade = ({0}, {0}), (set(), set())
@@ -1177,7 +1326,7 @@ class Uses:
         self.v = Values()
         self.side.text, self.side.saved, self.side.shows = self.v.make(("base", "text", "a")), set(), False
         self.start = [self.v.make(("in", i)) for i in range(LAST)]
-        self.turning = {check.a.image.starts[check.a.image.whose(4 * i)] for i, w in enumerate(check.a.image.words) if w & 0xFFFFFC1F == 0x9100001F and w >> 5 & 31 != 29 or w == 0xD4000001}
+        self.turning = check.turning
         self.start[SP], self.start[SLOTS] = self.v.stack, {}
         self.handed = mask_of((*range(8), CF, *KEPT, *range(LO, LO + 8), *range(HI, HI + 8)))
         self.handed |= self.handed << 128
@@ -1186,7 +1335,7 @@ class Uses:
         self.need, self.out, self.writes, self.rows, self.users, self.sites = [0] * count, [0] * count, [0] * count, {}, collections.defaultdict(set), collections.defaultdict(set)
         self.group_need, self.group_out = {}, {}
         self.groups = [[] for _ in range(count)]
-        self.whoever = [*check.whoever.parts, *(terms for whole in check.fields.values() for terms in whole.parts)]
+        self.whoever = [*check.whoever.parts, *(terms for whole in check.fields.values() for terms in whole.parts), *(check.terms[number] for number in check.closed)]
         for terms in self.whoever: self.groups[terms.key].append("whoever")
         for whole in (check.whoever, *check.tables.values()):
             self.group_need[whole.key] = self.group_out[whole.key] = 0
@@ -1228,7 +1377,9 @@ class Uses:
         return s
 
     def blocks(self, low, high):
-        rows, heads = [self.effect(pc) for pc in range(low, high, 4)], {low}
+        words = self.side.image.words
+        held = {goal + 4 * i for pc in range(low, high, 4) for w in (words[pc >> 2],) if w >> 27 & 7 == 3 and w >> 24 & 3 == 0 and w >> 30 < 3 and pc not in self.side.image.ties for goal in (pc + 4 * signed(w >> 5 & 0x7FFFF, 19),) if low <= goal < high for i in range((1, 2, 4 if w >> 26 & 1 else 1)[w >> 30])}
+        rows, heads = [(None, 0, 0, None) if pc in held else self.effect(pc) for pc in range(low, high, 4)], {low}
         copies = {i for i in range(len(rows)) if self.copies(low + 4 * i)}
         full = 0
         for i, row in enumerate(rows): full |= 0 if i in copies else row[1]
@@ -1371,6 +1522,7 @@ class Uses:
         for n in self.rows:
             terms = self.check.terms[n]
             terms.need, terms.answer = terms.need & locs(self.need[n]), terms.answer & locs(self.out[n])
+            if not terms.wholes: terms.answer |= KEPT
             terms.failed = set(terms.answer)
             terms.certain &= terms.answer
             terms.keeps -= locs(self.changes[n])
@@ -1394,7 +1546,10 @@ class Check:
         self.a, self.b = Side(before, "a"), Side(after, "b")
         self.merges, self.goals, self.loops = before.merges(), set(after.heads()), before.loops()
         self.terms = [Terms(i, ARGUMENTS, PASSED, KEPT) for i in range(len(before.functions))]
-        self.all = {terms.key: terms for terms in (OUTSIDE, *self.terms)}
+        self.outside = {name: Terms(name, range(TAKES.get(name, 8)), {0}, KEPT) for name in sorted({"a foreign function", *before.stubs.values()})}
+        for terms in self.outside.values(): terms.failed, terms.empty, terms.certain, terms.unpassed, terms.unmade = {0}, {0}, {0}, ({0}, {0}), (set(), set())
+        for terms in self.outside.values(): terms.answer.discard(CF)
+        self.all = {terms.key: terms for terms in (OUTSIDE, *self.terms, *self.outside.values())}
         for number in before.places:
             if self.equal_words(number): before.steady.add(number), after.steady.add(number)
         turns = {place for place, members in before.tables.items() if 2 * sum(before.turns(i) for i in members) > len(members)}
@@ -1408,10 +1563,16 @@ class Check:
         for place in turns:
             for member in before.tables[place]: homes[member].add(place)
         families = before.families(homes)
-        held = before.fields(STATE, {number for number, places in families.items() if places})
-        self.fields = {field: self.together(f"the field {field} of the state", {i for i, x in held.items() if x == field}) for field in set(held.values())}
+        called = {before.starts[goal] for goal in (4 * i + 4 * signed(w & 0x3FFFFFF, 26) for i, w in enumerate(before.words) if w >> 26 == 37 and 4 * i not in before.ties) if goal in before.starts}
+        held, kept = before.fields(STATE, {number for number, places in families.items() if places} - called)
+        self.fields = {field: self.together(f"the field {field} of the state", {i for i, x in held.items() if x == field} | kept[field]) for field in sorted(kept)}
         self.spilled = {4 * i: self.fields.get(before.spilled(4 * i, w >> 5 & 31)) for i, w in enumerate(before.words) if w & 0xFFFFFC1F == 0xD63F0000}
-        named = (before.named | after.named) - held.keys()
+        self.frames, self.turning = {}, {before.starts[before.whose(4 * i)] for i, w in enumerate(before.words) if w & 0xFFFFFC1F == 0x9100001F and w >> 5 & 31 != 29 or w == 0xD4000001}
+        spots = collections.defaultdict(list)
+        for at, (_, goal, _) in sorted(before.ties.items()):
+            if goal[0] == "function" and before.words[at >> 2] >> 26 & 31 != 5: spots[goal[1]].append(at)
+        self.closed = {number for number, places in spots.items() if all(self.close(places[i:i + 2]) for i in range(0, len(places), 2))}
+        named = (before.named | after.named) - held.keys() - self.closed
         self.everyone = self.together("shown", named | {i for place in shown - turns for i in before.tables[place]})
         self.whoever = self.together("whoever", named | {i for place, members in before.tables.items() if place not in turns | reached for i in members})
         for i in {i for place in turns for i in before.tables[place]}: self.terms[i].need, self.terms[i].certain = set(ARGUMENTS - set(range(1, 16))), {CF, 0, *KEPT}
@@ -1434,6 +1595,7 @@ class Check:
             if not self.home.get(number): self.home[number] = self.sent[4 * i]
         self.later, self.odds, self.downward, self.refused, self.rounds = [], {}, 0, {}, 0
         self.again, self.found, self.why, self.alike_words = set(), {}, {}, set()
+        self.asked, self.feeds, self.open = {}, collections.defaultdict(set), set()
         self.likes = {}
         Uses(self).tell()
         self.wanted = [(set(terms.need), set(terms.answer)) for terms in self.terms]
@@ -1452,6 +1614,9 @@ class Check:
     def drop(self, terms, which, loc, why):
         kept = terms.set_of(which)
         if loc not in kept: return
+        if terms.key in self.outside:
+            if which == "need": self.refused[terms.key, which, loc] = [why], []
+            return
         kept.discard(loc)
         self.why.setdefault((terms.key, which, loc), why)
         if which == "touched": return
@@ -1491,10 +1656,12 @@ class Check:
 
     def held(self):
         parts = [[set(terms.set_of(which)) for which in PARTS] + [terms.asks, set(terms.users), list(terms.wholes), list(terms.parts)] for terms in self.all.values()]
-        return parts, dict(self.found), dict(self.odds), set(self.hidden), set(self.alike_words), list(self.later), dict(self.why)
+        return parts, dict(self.found), dict(self.odds), set(self.hidden), set(self.alike_words), list(self.later), dict(self.why), dict(self.asked), {key: set(goals) for key, goals in self.feeds.items()}, set(self.open)
 
     def restore(self, held):
-        parts, self.found, self.odds, self.hidden, self.alike_words, self.later, self.why = held
+        parts, self.found, self.odds, self.hidden, self.alike_words, self.later, self.why, asked, feeds, self.open = held
+        for key in self.asked.keys() - asked.keys(): del self.all[key]
+        self.asked, self.feeds = asked, collections.defaultdict(set, feeds)
         for terms, (*sets, terms.asks, terms.users, terms.wholes, terms.parts) in zip(self.all.values(), parts):
             for which, kept in zip(PARTS, sets):
                 now = terms.set_of(which)
@@ -1505,12 +1672,33 @@ class Check:
     def show_table(self, place, why):
         if place not in self.hidden: return
         self.hidden.discard(place)
-        for whole in (self.everyone, self.whoever): self.join(whole, place, why)
+        for whole in (self.everyone, self.whoever, *(self.all[key] for key in sorted(self.open) if key[1] not in self.turning)): self.join(whole, [self.terms[i] for i in self.a.image.tables[place]], why)
 
-    def join(self, whole, place, why):
-        for i in self.a.image.tables[place]:
-            terms = self.terms[i]
-            if terms in whole.parts: continue
+    def ask_for(self, key):
+        if key in self.asked: return
+        _, number, *way = key
+        self.asked[key] = tuple(way)
+        self.together(key, ()).failed.add(CF)
+        self.again |= {number} | self.terms[number].users
+        if self.a.image.places[number] in self.a.image.entries: self.give(key, None, (number, (0, 0), "called from outside", ""))
+
+    def give(self, key, what, why):
+        whole = self.all[key]
+        if what is None or what == "lost":
+            self.open.add(key)
+            if what: self.join(whole, self.whoever.parts, why)
+            self.join(whole, [self.outside["a foreign function"]] if key[1] in self.turning else self.whoever.parts, why)
+        elif type(what) is tuple:
+            self.ask_for(what)
+            self.feeds[what].add(key)
+            if what in self.open: self.give(key, None, why)
+            else: self.join(whole, self.all[what].parts, why)
+        else: self.join(whole, [self.all[what]], why)
+
+    def join(self, whole, members, why):
+        members = [terms for terms in members if terms not in whole.parts]
+        if not members: return
+        for terms in members:
             whole.parts.append(terms)
             terms.wholes.append(whole)
             for which in ("answer", "failed", "keeps", ("unpassed", 0), ("unpassed", 1), ("unmade", 0), ("unmade", 1)):
@@ -1521,6 +1709,82 @@ class Check:
             if terms.asks and not whole.asks:
                 whole.asks = True
                 self.again |= whole.users
+        for key in sorted(self.feeds.get(whole.key, ())):
+            if whole.key in self.open: self.give(key, None, why)
+            else: self.join(self.all[key], members, why)
+
+    def way_in(self, a):
+        v = self.v
+        node, c = v.nodes[a], None
+        if self.terms[self.number].wholes or self.number in self.home: return None
+        if node[0] == "ld" and node[2] == 8:
+            c, terms = v.linear(node[3])
+            if len(terms) != 1 or terms[0][1] != 1: return None
+            memory, node = node[1], v.nodes[terms[0][0]]
+            while self.number in self.turning and v.nodes[memory][0] == "st":
+                _, places = v.linear(v.nodes[memory][3])
+                if len(places) != 1 or v.nodes[places[0][0]][:2] != ("in", 1) or node[:2] == ("in", 1): return None
+                memory = v.nodes[memory][1]
+            if v.nodes[memory] != ("in", MEM): return None
+        return ("handed", self.number, node[1], c) if node[0] == "in" and node[1] < 31 else None
+
+    def named(self, a):
+        c, terms = self.v.linear(a)
+        nodes = [self.v.nodes[t] for t, k in terms if k == 1]
+        if c or not 0 < len(nodes) == len(terms) < 3 or any(node[0] != "base" or node[1] not in ("page", "place") for node in nodes) or len({node[3:] for node in nodes}) > 1 or nodes[0][4]: return None
+        return nodes[0][3][1] if nodes[0][3][0] == "function" else self.a.image.stubs.get(nodes[0][3])
+
+    def left(self, s, address):
+        v, memory = self.v, s[MEM]
+        off = v.offset(address)
+        if off in s[SLOTS]: return s[SLOTS][off]
+        while off is not None and v.nodes[memory][0] == "st":
+            _, before, size, place, value = v.nodes[memory]
+            if place == address and size == 8: return value
+            if v.offset(place) is None and not self.private(self.number) and not self.early(place) or v.offset(place) is not None and not v.apart(address, 8, place, size): break
+            memory = before
+        return None
+
+    def close(self, places):
+        words = self.a.image.words
+        if len(places) != 2 or places[1] != places[0] + 4: return False
+        x, y, z = words[places[0] >> 2:(places[0] >> 2) + 3]
+        return x >> 24 & 159 == 144 and y >> 22 == 0x244 and x & 31 == y & 31 == y >> 5 & 31 and (z == 0xD63F0000 | (x & 31) << 5 or z >> 22 == 0x3E4 and z & 31 == x & 31 and z >> 5 & 31 == SP and self.private(self.a.image.starts[self.a.image.whose(places[0])]))
+
+    def private(self, number):
+        image, low = self.a.image, self.a.image.places[number]
+        if number not in self.frames:
+            shown, n = False, bisect.bisect_right(image.bounds, low)
+            for pc in range(low, image.bounds[n] if n < len(image.bounds) else 4 * len(image.words), 4):
+                w = image.words[pc >> 2]
+                if w >> 22 not in (0x244, 0x245, 0x344, 0x345) or w >> 5 & 31 not in (SP, 29) or w & 31 in (SP, 29): continue
+                after = next((at for at in range(pc + 4, pc + 40, 4) if image.words[at >> 2] >> 26 & 31 == 5 or image.words[at >> 2] >> 25 in (0x2A, 0x6B)), None)
+                goal = after and image.words[after >> 2] >> 26 == 37 and after not in image.ties and image.starts.get(after + 4 * signed(image.words[after >> 2] & 0x3FFFFFF, 26))
+                shown |= goal is None or goal is False or goal not in self.turning
+            self.frames[number] = not shown
+        return self.frames[number]
+
+    def early(self, a, depth=12):
+        node = self.v.nodes[a]
+        if not depth or node[0] in ("k", "got", "done", "perhaps", "torn") or node == ("base", "stack"): return False
+        if node[0] == "+": return all(self.early(t, depth - 1) for t, _ in node[2])
+        if node[0] in ("c", "in", "base"): return True
+        parts = self.parts_in(node)
+        return bool(parts) and all(self.early(node[i], depth - 1) for i in parts)
+
+    def parts_in(self, node):
+        found = {"ld": (1, 3), "st": (1, 3, 4), "z": (1,), "b": (1,), "!": (1,), "ez": (1,), "both": (1, 2), "alike": (1, 2), "sx": (2,), "ge": (2, 3), "carry": (2, 3), "done": (3,), "got": (2,), "sync": (2,)}.get(node[0])
+        return found if found is not None else {"op": range(4, len(node)), "&": (2,), "if": (2, 3, 4), "logic": (3, 4), "lane": (4,), "low": (3,), "shift": (5,), "movk": (4,), "field": (6,)}.get(node[1], ()) if node[0] in "XW" else ()
+
+    def given(self, a):
+        node = self.v.nodes[a]
+        if a == self.v.zero: return set()
+        goal = self.named(a)
+        if goal is not None: return {goal}
+        if node[:2] == ("X", "if"): return self.given(node[3]) | self.given(node[4])
+        return {self.way_in(a)}
+
+    def ways_of(self, number): return [key for key in self.asked if key[1] == number] if self.asked else ()
 
     def tell(self, a, own=None):
         v, waits = self.v, [a]
@@ -1537,6 +1801,13 @@ class Check:
     def aims(self, a):
         v = self.v
         node = v.nodes[a]
+        goal = self.named(a)
+        if goal is not None: return self.all[goal]
+        key = self.way_in(a)
+        if key in self.asked: return self.all[key]
+        if key:
+            self.told.add(key)
+            raise Asks
         if node[0] != "ld" or node[2] != 8: return self.whoever if node[0] != "in" and node[:2] != ("base", "place") else self.everyone
         c, terms = v.linear(node[3])
         places = [t for t, k in terms if k == 1]
@@ -1683,6 +1954,7 @@ class Check:
                 self.way, self.lost, self.stacked, self.told, self.odd, self.regrets = way, [], False, set(), set(), 0
                 try: out = self.attempt(number)
                 except Loose: continue
+                except Asks: return number, None, [], False, self.told, self.used, set()
                 break
             if out is None and (best is None or self.regrets < best[0]): best = self.regrets, (number, "", self.lost, self.stacked, self.told, self.used, self.odd)
             if best and not best[0]: return best[1]
@@ -1705,7 +1977,10 @@ class Check:
                 one.asks = True
                 self.again |= one.users
         for key, *loss in lost: self.drop(self.all[key], *loss)
-        for place in told: self.show_table(place, (number, (0, 0), "table", ""))
+        for place in sorted(told, key=str):
+            if place[0] == "handed": self.ask_for(place)
+            elif place[0] == "gives": self.give(*place[1:], (number, (0, 0), "handed on", ""))
+            else: self.show_table(place, (number, (0, 0), "table", ""))
 
     def attempt(self, number):
         v = self.v = Values()
@@ -1908,10 +2183,23 @@ class Check:
             if goal != b.image.starts[eb[1]]: raise Different(f"calls {a.image.names[goal]} or {b.image.names[b.image.starts[eb[1]]]}")
             terms = self.terms[goal]
         self.used.add(terms.key)
+        outside = terms is OUTSIDE or terms.key in self.outside
+        if outside and goal is None: goal = terms.key
+        if type(goal) is int:
+            for key in self.ways_of(goal):
+                _, _, register, at = key
+                handed = sa[register] if at is None else self.left(sa, v.plus(sa[register], at))
+                whole = self.all[key]
+                for what in {"lost"} if handed is None else self.given(handed):
+                    if what is None: known = key in self.open
+                    elif what == "lost": known = self.whoever.parts[-1] in whole.parts and key in self.open
+                    elif type(what) is tuple: known = key in self.feeds.get(what, ())
+                    else: known = self.all[what] in whole.parts
+                    if not known: self.told.add(("gives", key, what))
         x, y = self.height(a, sa), self.height(b, sb)
         if x is None or y is None: raise Open("a call with an unknown stack")
         if x != y:
-            if terms.asks or terms is OUTSIDE and (a.fills or b.fills): raise Different(f"the stack is at {x} and at {y} for a function that reads arguments there")
+            if terms.asks or outside and (a.fills or b.fills): raise Different(f"the stack is at {x} and at {y} for a function that reads arguments there")
             if a.shows or b.shows: raise Open("frames of different sizes whose addresses are known elsewhere")
         if (a.shows or b.shows) and not sb[SLOTS].keys() <= sa[SLOTS].keys(): raise Open("registers are saved in other places while addresses of the frame are known elsewhere")
         self.choose(sa, sb)
@@ -1923,9 +2211,9 @@ class Check:
                 self.tell(memory[4])
                 memory = v.nodes[memory[1]]
         self.owned = self.put_by(sa)
-        for loc in [loc for loc in terms.need if (terms is not OUTSIDE or loc < TAKES.get(goal, 8)) and not self.same(facts, sa[loc], sb[loc])]:
+        for loc in [loc for loc in terms.need if (not outside or loc < TAKES.get(goal, 8)) and not self.same(facts, sa[loc], sb[loc])]:
             if type(terms.key) is not int and self.fits(sa[loc], sb[loc]): continue
-            if terms is OUTSIDE:
+            if outside:
                 if not self.stale(sa[loc]): raise Different(f"{name_of(loc)} differs for {goal}: {self.show(sa[loc])} and {self.show(sb[loc])}")
             elif sa[loc] in v.loose and v.nodes[sa[loc]][1] != -loc: raise Loose
             elif type(terms.key) is not int: self.odd.add((self.number, pa, terms.key, loc, self.show(ea[1]), self.show(sa[loc]), self.show(sb[loc])))
@@ -1938,6 +2226,7 @@ class Check:
         goes = {loc for loc in PASSED if self.is_through(sa, sb, loc)} if maybe else ()
         ways = [None] if CF not in terms.answer or terms.answer - {CF} == terms.failed - {CF} and terms.unpassed[0] == terms.unpassed[1] and terms.unmade[0] == terms.unmade[1] else [0, 1]
         full = terms.answer & (terms.empty | {CF})
+        trusted = KEPT & alike if type(terms.key) is not int and terms.key not in self.outside and terms is not OUTSIDE and terms.key not in self.turns and terms not in self.sent.values() else ()
         for way, bare in [(way, bare) for way in ways for bare in ((0, 1) if way != 1 and full != terms.answer and 0 in terms.answer else (0,))]:
             ta, tb = (list(sa), list(sb))
             unpassed, unmade = (terms.unpassed[0] & terms.unpassed[1], terms.unmade[0] & terms.unmade[1]) if way is None else (terms.unpassed[way], terms.unmade[way])
@@ -1945,6 +2234,9 @@ class Check:
                 for loc in range(MEM):
                     if loc in terms.keeps or loc in (29, 30, SP): continue
                     if loc in unmade: continue
+                    if loc in trusted:
+                        s[loc] = v.make(("got", loc, done))
+                        continue
                     if loc not in unpassed and loc not in alike and (type(terms.key) is int or loc not in terms.failed & terms.answer):
                         if maybe and loc in goes:
                             s[loc] = self.perhaps(loc)
@@ -2038,8 +2330,7 @@ class Check:
         if not depth: return "…"
         if node[0] == "+": return "(" + " + ".join([*(self.show(t, depth - 1) + (f"*{signed(k, 64)}" if k != 1 else "") for t, k in node[2]), str(signed(node[1], 64))]) + ")"
         if node[0] in ("in", "k", "base"): return " ".join(map(str, node))
-        nested = {"ld": (1, 3), "st": (1, 3, 4), "z": (1,), "b": (1,), "!": (1,), "ez": (1,), "both": (1, 2), "alike": (1, 2), "sx": (2,), "ge": (2, 3), "carry": (2, 3), "done": (3,), "got": (2,)}.get(node[0])
-        if nested is None: nested = {"op": range(4, len(node)), "&": (2,), "if": (2, 3, 4), "logic": (3, 4), "lane": (4,), "low": (3,), "shift": (5,), "movk": (4,), "field": (6,)}.get(node[1], ()) if node[0] in "XW" else ()
+        nested = () if node[0] == "sync" else self.parts_in(node)
         return "[" + " ".join(self.show(x, depth - 1) if i in nested else hex(x) if type(x) is int and x > 4096 else str(x) for i, x in enumerate(node)) + "]"
 
     def order(self):
@@ -2068,7 +2359,9 @@ class Check:
                 if self.a.image.names[n] in only: self.settle(*self.function(n))
             return self.found
         self.again = set(order)
-        self.fix()
+        while self.again:
+            self.fix()
+            for key in [key for key in self.asked if not self.all[key].parts]: self.give(key, None, (key[1], (0, 0), "never called", ""))
         while self.widen(): pass
         return self.found
 
