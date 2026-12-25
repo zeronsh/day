@@ -6,7 +6,10 @@ Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equa
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
 short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
 first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
-anew each time, and they lie in few cache lines. Behind them
+anew each time, and they lie in few cache lines. AMD's processors tell the ways that led to a jump apart by
+bits 2 and 3 of the last byte of the jumps before it, by eight of them at least. tools/dream-handler-turns.txt
+names the handlers, how often each of their jumps is taken in 1000 instructions, then the ways that go on differently: how many guesses in
+1000 instructions are lost if no pair of jumps in the line ends apart. Behind them
 follow the functions a small text runs through once from parsing to its first call, those in
 tools/dream-compile-functions.txt, then all others; jumps of short loops are kept off these places too.
 The modules and functions in tools/dream-rare.txt also share the ends of paths that succeed, and runs of
@@ -21,11 +24,13 @@ ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
 LINE, WINDOW, LONG = 64, 32, 512
-CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
+CROSS, PAD, TURN, CHOICES = 0.5, 0.06, 0.02, 30
 LEAST = 8
 LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
-HEAT, TOGETHER, RARE = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("dream-handler-heat.txt", "dream-compile-functions.txt", "dream-rare.txt"))
+LOST, HEAVY, TORN, FIRST, ENTER = 2.0, 1.5, 48, 15, 1.0
+WAITS = 20, 12, 28, 36
+HEAT, TOGETHER, RARE, WAYS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("dream-handler-heat.txt", "dream-compile-functions.txt", "dream-rare.txt", "dream-handler-turns.txt"))
 
 
 class Odd(Exception): pass
@@ -681,25 +686,97 @@ def jumps(f):
     return out
 
 
+def read_ways():
+    with open(WAYS) as f: names, rows = (part.split("\n") for part in f.read().strip().split("\n\n"))
+    taken = {name: [float(often) for often in jumps.split("/")] for jumps, name in (line.split(" ", 1) for line in names)}
+    names = list(taken)
+    side = lambda text: (names[int(text.partition(".")[0])], int(text.partition(".")[2]))
+    return taken, [(float(lost), [tuple(map(side, pair.split("-"))) for pair in pairs]) for lost, *pairs in (row.split(" ") for row in rows)]
+
+
+def walks(f):
+    index = {id(item): i for i, item in enumerate(f.items)}
+    came, front, out = {0: None}, [0], []
+    for i in front:
+        after = [i + 1] if f.items[i].kind not in ENDS else []
+        if f.inside(f.items[i]): after.append(index[id(f.seats[f.aim_of(f.items[i])])])
+        for j in after:
+            if j not in came:
+                came[j] = i
+                front.append(j)
+    for i, item in enumerate(f.items):
+        if item.kind != AWAY: continue
+        runs, last = [], i
+        while i in came and i is not None:
+            if came[i] != i - 1:
+                runs.append((f.items[i].seat, f.items[last].seat + f.items[last].size() - 1))
+                last = came[i]
+            i = came[i]
+        out.append(runs)
+    return out
+
+
+class Ways:
+    def __init__(self, taken, rows):
+        self.taken, self.rows, self.of, self.apart, self.known, self.ready = taken, rows, collections.defaultdict(list), {}, set(), {}
+        for i, (_, pairs) in enumerate(rows):
+            for name in {name for pair in pairs for name, _ in pair}: self.of[name].append(i)
+
+    def lost(self, name, ends, at):
+        costs = self.ready.setdefault(name, {})
+        if at % 16 not in costs:
+            mine, costs[at % 16] = {(name, i): at + end - 1 >> 2 & 3 for i, end in enumerate(ends)}, 0.0
+            for i in self.of[name]:
+                if i in self.known: continue
+                left = self.rows[i][0]
+                for one, two in self.rows[i][1]:
+                    a, b = (mine.get(x) if x[0] == name else self.apart.get(x) for x in (one, two))
+                    if a is None or b is None: left /= 4
+                    elif a != b:
+                        left = 0
+                        break
+                costs[at % 16] += left ** HEAVY
+        return costs[at % 16]
+
+    def put(self, name, ends, at):
+        for i, end in enumerate(ends): self.apart[name, i] = at + end - 1 >> 2 & 3
+        for i in self.of[name]:
+            ends_of = [(self.apart.get(a), self.apart.get(b)) for a, b in self.rows[i][1]]
+            if any(None not in pair and pair[0] != pair[1] for pair in ends_of): self.known.add(i)
+            for pair in self.rows[i][1]:
+                for other, _ in pair: self.ready.pop(other, None)
+
+    def alike(self): return [row for i, row in enumerate(self.rows) if i not in self.known]
+
+
 def torn_at(f, at): return [share for a, b, share in f.jumps if (at + a) // WINDOW != (at + b) // WINDOW]
 
 
-def placed(left, at):
-    out, padding, torn = [], 0, 0
-    for f in left: f.jumps = jumps(f)
+def placed(left, at, ways, wait):
+    out, padding, torn, bad = [], 0, 0, 0.0
+    for i, f in enumerate(left):
+        f.heat, f.rank, f.jumps, f.aways = FIRST / (FIRST + i), i, jumps(f), [item.seat + item.size() for item in f.items if item.kind == AWAY]
+        paths = list(zip(walks(f), ways.taken.get(f.name, [])))
+        f.entered = [sum(((at + b) // LINE - (at + a) // LINE) * often for runs, often in paths for a, b in runs) for at in range(LINE)]
 
-    def cost(turn, pad):
-        f, here = left[turn], at + pad
+    def cost(f, here):
         crossed = (here + f.size - 1) // LINE - here // LINE + 1 - -(-f.size // LINE)
-        return min(crossed * CROSS + sum(torn_at(f, here)), WORST) + pad * PAD + turn * TURN, turn, pad
+        return crossed * CROSS + f.entered[here % LINE] * ENTER + sum(torn_at(f, here)) * (1 + TORN * f.heat)
 
     while left:
-        _, turn, pad = min(cost(turn, pad) for turn, f in enumerate(left[:CHOICES]) for pad in range(WINDOW if f.size <= LONG else 1))
+        best = float("inf"), 0, 0
+        for turn, f in enumerate(left[:1 if len(out) - left[0].rank >= wait else CHOICES]):
+            for pad in range(LINE if f.size <= LONG else 16):
+                more = pad * PAD + turn * TURN
+                if more >= best[0]: break
+                best = min(best, (cost(f, at + pad) + ways.lost(f.name, f.aways, at + pad) * LOST + more, turn, pad))
+        _, turn, pad = best
         f = left.pop(turn)
         f.place = at + pad
-        padding, torn, at = padding + pad, torn + len(torn_at(f, f.place)), f.place + f.size
+        ways.put(f.name, f.aways, f.place)
+        padding, torn, bad, at = padding + pad, torn + len(torn_at(f, f.place)), bad + cost(f, f.place), f.place + f.size
         out.append(f)
-    return out, at, padding, torn
+    return bad + sum(lost ** HEAVY for lost, _ in ways.alike()) * LOST, out, at, padding, torn
 
 
 def turning(f):
@@ -747,7 +824,8 @@ def settle(obj, fixed):
             items.append(item)
         if items[-1].kind not in ENDS: raise Odd(f"{obj.starts[start][1]} does not end")
         f = Function(start, items)
-        f.rare = plain_name(obj.starts[start][1]) in rare or obj.starts[start][1].partition(".")[0] in rare
+        f.name = plain_name(obj.starts[start][1])
+        f.rare = f.name in rare or obj.starts[start][1].partition(".")[0] in rare
         for item in items:
             if item.aim is None or item.aim in obj.starts or item.kind != CALL and item.aim in f.known: continue
             if item.kind not in (BRANCH, JUMP) or item.aim < head: raise Odd(f"{obj.starts[start][1]} reaches into a function")
@@ -801,7 +879,13 @@ def settle(obj, fixed):
     chosen |= {f.start for f in near}
     rest = [shared] + [f for f in functions if f.start not in chosen]
     for f in hot + near + rest: f.settle()
-    hot, at, padding, torn = placed(hot, head)
+    (taken, rows), tries = read_ways(), []
+    for wait in WAITS:
+        ways = Ways(taken, rows)
+        out = placed(list(hot), head, ways, wait)
+        tries.append((out[0], wait, ways, out[1:], [f.place for f in out[1]]))
+    _, _, ways, (hot, at, padding, torn), places = min(tries, key=lambda one: one[:2])
+    for f, place in zip(hot, places): f.place = place
     near, at, between = fitted(near, at)
     rest, size, more = fitted(rest, at)
     order = hot + near + rest
@@ -859,6 +943,7 @@ def settle(obj, fixed):
     stats["functions together"] = f"{len(near)}/{len(names_together)}"
     stats["padding of loops"] = between + more
     stats["torn jumps"] = torn
+    stats["guesses lost"] = f"{sum(lost for lost, _ in ways.alike()):.1f}/{sum(lost for lost, _ in ways.rows):.1f}"
     stats["shared ends"] = f"{shared.size} bytes"
     stats["trap table"] = f"{names - first} -> {len(table)}"
     sizes = {f.start: f.size for f in functions}
