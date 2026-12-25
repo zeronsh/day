@@ -215,6 +215,15 @@ impl Tables {
         self.marks.copy_to(far.marks, count * 32)
         self.last.copy_to(far.last, count * 32)
     }
+    @cold
+    fn spoil(self) -> bool {
+        for word in 0..self.held as u64 * 32 {
+            put_word(self.blocks.at as u64 + word % (self.held as u64 * 4) * 8, POISON)
+            put_word(self.marks.at as u64 + word * 8, POISON)
+            put_word(self.last.at as u64 + word * 8, POISON)
+        }
+        true
+    }
 }
 
 fn room_above(bytes: usize) -> usize {
@@ -886,6 +895,7 @@ impl Heap {
         if most > 0x10_0000 || held > most || old.held > held { return false }
         self.tables = Tables.over(at, most * 32, most * 288, held)
         old.copy_to(self.tables, old.held)
+        if LATE != 0 { return old.spoil() }
         if old.held == MID_BLOCKS { pages_clear(old.blocks.at, MID_BYTES) }
         true
     }
@@ -1213,6 +1223,7 @@ impl Heap {
         true
     }
     pub fn free_large(mut self, at: u64) {
+        if LATE != 0 { self.spoil(at, 0) }
         let start = (self.offset(at) / BLOCK) as u32
         if self.block(start).state != LARGE || self.cycle.phase >= PURGE || self.is_marked(at) {
             return
