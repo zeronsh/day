@@ -2337,7 +2337,8 @@ ghost fn scaled_fits(a: [u64], d: [u64], b: [u64], e: [u64], f: u64, m: usize)
     assert power(k) <= value(d) by at_least_one(d, k)
     assert power(m + k) == power(m) * power(k) by powers(m, k)
     assert value(b) == value(b[..m]) + value(b[m..]) * power(m) by joined(b, m)
-    assert value(a) * f + f <= power(m) * value(d) * f by below_scaled(a, d, f, m, k)
+    assert power(m) * power(k) <= power(m) * value(d) by powers_scaled(d, m, k)
+    assert value(a) * f + f <= power(m) * value(d) * f by below_scaled(a, d, f, m)
     assert value(b[m..]) * power(m) < value(e) * power(m)
     if value(b[m..]) >= value(e) {
         assert value(e) * power(m) <= value(b[m..]) * power(m) by scaled_ordered(e, b[m..], m)
@@ -2349,12 +2350,30 @@ ghost fn scaled_ordered(a: [u64], b: [u64], m: usize)
     ensures value(a) * power(m) <= value(b) * power(m)
 {}
 
-ghost fn below_scaled(a: [u64], d: [u64], f: u64, m: usize, k: usize)
-    requires value(a) + 1 <= power(m) * power(k) && power(k) <= value(d) && f > 0
+ghost fn below_scaled(a: [u64], d: [u64], f: u64, m: usize)
+    requires value(a) + 1 <= power(m) * value(d) && f > 0
     ensures value(a) * f + f <= power(m) * value(d) * f
 {
-    assert power(m) * power(k) <= power(m) * value(d)
-    assert (value(a) + 1) * f <= power(m) * value(d) * f
+    if f > 1 {
+        let g = f - 1
+        assert value(a) * g + g <= power(m) * value(d) * g by below_scaled(a, d, g, m)
+    }
+}
+
+ghost fn powers_scaled(d: [u64], m: usize, k: usize)
+    requires power(k) <= value(d)
+    ensures power(m) * power(k) <= power(m) * value(d)
+{}
+
+ghost fn equal_products(x: u64, y: u64, p: u64, q: u64)
+    requires x == y && p == q
+    ensures x * p == y * q
+{}
+
+ghost fn shifted_is_natural(q: [u64], e: [u64], s: usize)
+    ensures value(q) * value(e) * power(s) >= 0
+{
+    assert value(q) * value(e) >= 0
 }
 
 ghost fn unscaled(
@@ -2660,7 +2679,12 @@ ghost fn chunk_read(
         reading(w[..at], radix) * places(radix, w.len - at) +
             reading(w[at..], radix) by read_joined(w, at, radix)
     assert w[..at] == s[..at] && w[at..] == s[at..at + digits]
-    assert value(b) * chunk == reading(s[..at], radix) * places(radix, digits)
+    assert value(b) * chunk == reading(s[..at], radix) * places(radix, digits) by equal_products(
+        value(b),
+        reading(s[..at], radix),
+        chunk,
+        places(radix, digits)
+    )
 }
 
 ghost fn no_places(s: [u8], radix: u64, n: usize)
@@ -3398,4 +3422,46 @@ ghost fn in_word(h: u64, d: u64, high: u64, low: u64, by: u64)
         assert (h + by - HALF * HALF) * d == h * d + by * d - HALF * HALF * d
         assert high * (HALF * HALF) + low < HALF * HALF * d
     }
+}
+
+ghost fn row_topped(w: [u64], a: [u64], below: [u64], f: u64, high: u64, up: u64, c: bool, n: usize)
+    requires w.len == n + 1 && w[n] == up + c as u64
+    requires value(w[..n]) + (up + c as u64) * power(n) == value(below) + value(a) * f + high
+    ensures value(w) == value(a) * f + high + value(below)
+{
+    assert value(w) == value(w[..n]) + w[n] * power(n) by unfolded(w, n)
+    assert w[n] * power(n) == (up + c as u64) * power(n) by scaled(w[n], up + c as u64, power(n))
+}
+
+ghost fn piece_laid(
+    t: [u64],
+    s: [u64],
+    p: [u64],
+    a: [u64],
+    b: [u64],
+    i: usize,
+    j: usize,
+    c: bool,
+    x: [u64],
+    u: [u64]
+)
+    requires i <= j &&
+        j <= a.len &&
+        t.len == s.len &&
+        t.len == j + b.len &&
+        t.len < isize.MAX as usize &&
+        t[..i] == s[..i]
+    requires t[i..] == x && s[i..] == u
+    requires value(s) == value(a[..i]) * value(b) && value(p) == value(a[i..j]) * value(b)
+    requires value(x) + c as u64 * power(u.len) == value(u) + value(p)
+    ensures value(t) == value(a[..j]) * value(b)
+{
+    assert value(t[i..]) == value(x) by same_value(t[i..], x)
+    assert value(s[i..]) == value(u) by same_value(s[i..], u)
+    assert c as u64 * power(u.len) == c as u64 * power(t.len - i) by powers_same(
+        c as u64,
+        u.len,
+        t.len - i
+    )
+    assert value(t) == value(a[..j]) * value(b) by piece_added(t, s, p, a, b, i, j, c)
 }

@@ -697,12 +697,19 @@ fn row_block<const N: usize, const M: usize>(
     let c = add_to_blocks<N>(mut w[..N], below)
     assert value(w[..N]) + (up + c as u64) * power(N) == value(below) + value(a) * f + high
     assert up + c as u64 <= u64.MAX by never_over(w[..N], below, a, f, high, up, c)
-    let top = up + c as u64
     ghost let y = w
-    w[N] = top
+    w[N] = up + c as u64
     assert w[..N] == y[..N]
-    assert value(w) == value(w[..N]) + w[N] * power(N) by unfolded(w, N)
-    assert w[N] * power(N) == top * power(N) by scaled(w[N], top, power(N))
+    assert value(w) == value(a) * f + high + value(below) by row_topped(
+        w,
+        a,
+        below,
+        f,
+        high,
+        up,
+        c,
+        N
+    )
 }
 
 @inline
@@ -1338,18 +1345,12 @@ fn add_piece(mut r: [u64], a: [u64], b: [u64], p: [u64], i: usize, j: usize)
     assert value(s) == value(s[..m]) by padded(s, m)
     assert value(s[..m]) == value(low) by same_value(s[..m], low)
     ghost let u = r[i..w]
-    assert value(s[i..]) == value(u) by same_value(s[i..], u)
     let c = add_to(mut r[i..w], p)
     assert value(r[i..w]) + c as u64 * power(u.len) == value(u) + value(p)
     ghost let t = r[..w]
-    assert c as u64 * power(u.len) == c as u64 * power(t.len - i) by powers_same(
-        c as u64,
-        u.len,
-        t.len - i
-    )
-    assert t[i..] == r[i..w] && t[..i] == s[..i]
-    assert value(t[i..]) == value(r[i..w]) by same_value(t[i..], r[i..w])
-    assert value(t) == value(a[..j]) * value(b) by piece_added(t, s, p, a, b, i, j, c)
+    ghost let x = r[i..w]
+    assert t[i..] == x && t[..i] == s[..i] && s[i..] == u
+    assert value(t) == value(a[..j]) * value(b) by piece_laid(t, s, p, a, b, i, j, c, x, u)
 }
 
 @noinline
@@ -2079,6 +2080,8 @@ fn correct(mut q: [u64], mut u: [u64], d: [u64], s: usize, over: bool, mut t: [u
         short,
         s
     )
+    ghost let e = d[s..]
+    assert value(q) * value(e) * power(s) >= 0 by shifted_is_natural(q, e, s)
     settle(mut q, mut u, d, over, short)
 }
 

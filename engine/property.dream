@@ -2089,10 +2089,9 @@ fn is_inside(at: u64) -> bool { at < 0x1_0000_0000 }
 
 law places_tell_what_they_are {
     any slot: u32, offset: u32, next: u32, getter: u64
-    let inside = 16 + 8 * slot as i64
-    let outside = -(16 + 8 * slot as i64)
-    is_inside(inside as u64) == (slot < 0x1fff_fffe) &&
-        (outside as u64) >= 0x8000_0000_0000_0000 &&
+    is_inside(16 + 8 * slot as u64) == (slot < 0x1fff_fffe) &&
+        -(16 + 8 * slot as i64) < 0 &&
+        (-(16 + 8 * slot as i64)) as u64 >= 0x8000_0000_0000_0000 &&
         (next != 0 implies !is_inside(pack(offset, next))) &&
         !is_inside(getter | FAR)
 }
