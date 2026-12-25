@@ -1,8 +1,9 @@
 use chars.{Chars, ascii_prefix}
+use names.hash_bytes
 use layout.{Cell, Code, Gc, Link, Source, Text}
 use regexp_scan.find_unit
 
-const PLACES: usize = 8
+const PLACES: usize = 32
 const TICK: u32 = 0x60
 const LONGEST: usize = 0x1_0000
 
@@ -19,13 +20,14 @@ pub struct SeenCode { of: [Entry; PLACES] = [NOTHING; PLACES] }
 pub const WHOLE: u32 = u32.MAX
 
 @inline
-fn place_of(site: Link<Cell>, len: usize) -> usize {
-    ((site.bits >> 4) as usize ^ len ^ len >> 3) % PLACES
+fn place_of(site: Link<Cell>, text: [u8]) -> usize {
+    ((site.bits >> 4) as usize ^ hash_bytes(text) as usize) % PLACES
 }
 
 impl SeenCode {
     pub fn find(self, site: Link<Cell>, text: [u8], split: u32, by: Link<Text>) -> Gc<Code>? {
-        let e = self.of[place_of(site, text.len)]
+        if text.len > LONGEST { return None }
+        let e = self.of[place_of(site, text)]
         let code = e.code.get()?
         let source: Gc<Source> = Gc.at(code.source.bits)
         if e.site.bits != site.bits || e.split != split || source.bytes as usize != text.len {
@@ -38,6 +40,6 @@ impl SeenCode {
         let text = Gc<Source>.at(code.source.bits).told()
         if text.len > LONGEST || ascii_prefix(text) != text.len { return }
         if find_unit<1>(text, 0, TICK) != text.len { return }
-        self.of[place_of(site, text.len)] = Entry { site, code: code.link(), split }
+        self.of[place_of(site, text)] = Entry { site, code: code.link(), split }
     }
 }
