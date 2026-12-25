@@ -8,8 +8,6 @@ concurrency:
 permissions:
   contents: read
 env:
-  ODIN_VERSION: dev-2026-12
-  ODIN_SHA256: bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
   TEST262_REVISION: 3bdf15a6e251c469fea90cc613486b84272785a7
 jobs:
   macos-arm64:
@@ -20,16 +18,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Install Odin
+      - name: Install Dream
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/odin.tar.gz" "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/odin-macos-arm64-$ODIN_VERSION.tar.gz"
-          echo "$ODIN_SHA256  $RUNNER_TEMP/odin.tar.gz" | shasum -a 256 -c
-          mkdir "$RUNNER_TEMP/odin"
-          tar -xzf "$RUNNER_TEMP/odin.tar.gz" -C "$RUNNER_TEMP/odin" --strip-components 1
-          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+          DREAM_PREFIX="$RUNNER_TEMP/dream" tools/setup-dream.sh
+          echo "$RUNNER_TEMP/dream/bin" >> "$GITHUB_PATH"
       - name: Build
         run: |
-          odin version
           ./build.sh debug & debug=$!
           ./build.sh release
           wait $debug

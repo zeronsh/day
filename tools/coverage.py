@@ -18,18 +18,19 @@ def build():
     source = os.path.join(ROOT, "tools/coverage.c")
     shell("cc", "-O2", "-shared", "-fPIC", source, "-o", DIR + "/traps.so")
     shell("cc", "-O2", "-DLAUNCHER", source, "-o", DIR + "/day")
-    write_plan()
+    blocks = write_plan(TRACED, DIR + "/plan")
+    with open(DIR + "/seen", "wb") as f: f.write(bytes(blocks))
 
-def code():
-    sections = subprocess.run(["readelf", "-SW", TRACED], capture_output=True, text=True, check=True).stdout
+def code(program):
+    sections = subprocess.run(["readelf", "-SW", program], capture_output=True, text=True, check=True).stdout
     start, offset, size = (int(x, 16) for x in re.search(r"\.text\s+PROGBITS\s+(\w+)\s+(\w+)\s+(\w+)", sections).groups())
-    with open(TRACED, "rb") as f:
+    with open(program, "rb") as f:
         f.seek(offset)
         return start, f.read(size)
 
-def write_plan():
-    start, text = code()
-    listing = subprocess.run(["objdump", "-d", "--no-show-raw-insn", TRACED], capture_output=True, text=True, check=True).stdout
+def write_plan(program, plan):
+    start, text = code(program)
+    listing = subprocess.run(["objdump", "-d", "--no-show-raw-insn", program], capture_output=True, text=True, check=True).stdout
     leaders, places, first, traps = set(), {}, True, set()
     for line in listing.splitlines():
         if line.endswith(">:"):
@@ -48,12 +49,12 @@ def write_plan():
         if target: leaders.add(int(target.group(1), 16))
         if words.startswith("ud2"): traps.add(at)
     chosen = sorted(at - start for at in leaders if at in places and at not in traps and start <= at < start + len(text))
-    with open(DIR + "/plan", "wb") as f:
+    with open(plan, "wb") as f:
         f.write(struct.pack("<QQQ", start, start + len(text), len(chosen)))
         f.write(struct.pack(f"<{len(chosen)}I", *chosen))
         f.write(bytes(text[at] for at in chosen))
-    with open(DIR + "/seen", "wb") as f: f.write(bytes(len(chosen)))
     print(f"{len(chosen)} blocks")
+    return len(chosen)
 
 def blocks():
     with open(DIR + "/plan", "rb") as f:
@@ -121,8 +122,11 @@ def main():
     show.add_argument("-x", "--without", help="leave out lines matching this expression")
     show.add_argument("-w", "--width", type=int, default=3, help="lines shown for a piece of code (default 3)")
     show.add_argument("-b", "--brief", action="store_true", help="only the names of functions never entered")
+    plan = commands.add_parser("plan", help="only the list of traps for another program")
+    plan.add_argument("program")
     options = parser.parse_args()
     if options.command == "build": build()
+    elif options.command == "plan": write_plan(options.program, options.program + ".plan")
     else: report(options)
 
 main()

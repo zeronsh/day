@@ -8,7 +8,7 @@ swift=swift-6.4.4-RELEASE
 tests=${DAY_ENGINES:-$HOME/.cache/day-engines}/test262/test
 usage() {
   echo "usage: tools/fuzzilli.sh setup" >&2
-  echo "       tools/fuzzilli.sh build fast|check|slice|stress|asan|asan-check|asan-slice..." >&2
+  echo "       tools/fuzzilli.sh build fast|check|stress|slice|late|alone..." >&2
   echo "       tools/fuzzilli.sh run VARIANT JOBS MINUTES [fuzzilli options]" >&2
   echo "       tools/fuzzilli.sh mutate VARIANT JOBS MINUTES [mutate.py options]" >&2
   echo "       tools/fuzzilli.sh triage VARIANT FILE-OR-DIRECTORY..." >&2
@@ -17,12 +17,10 @@ usage() {
 
 setup() {
   mkdir -p "$work"
-  packages=
-  command -v clang-20 >/dev/null && command -v opt-20 >/dev/null || packages="clang-20 llvm-20 lld-20 libclang-rt-20-dev"
-  if [ -n "$packages" ]; then
+  if ! command -v clang > /dev/null || ! command -v gdb > /dev/null || ! command -v npm > /dev/null; then
     sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
     $sudo apt-get update -qq
-    $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $packages git curl gnupg gdb libncurses-dev libcurl4-openssl-dev libxml2-dev libedit-dev >/dev/null
+    $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clang lld llvm npm git curl gnupg gdb libncurses-dev libcurl4-openssl-dev libxml2-dev libedit-dev >/dev/null
   fi
   if [ ! -x "$work/swift/usr/bin/swift" ]; then
     . /etc/os-release
@@ -50,26 +48,24 @@ setup() {
 }
 
 build() {
-  variant=$1; dir=$root/build/fuzzilli/$variant
-  sanitize=
+  variant=$1; dir=$root/build/fuzzilli/$variant; tree=$dir/tree
+  kind=lib-stress; stress=1 late=0 alone=false slice=0 gap=0
   case $variant in
-    fast)       set -- -o:speed ;;
-    check)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-100}" ;;
-    stress)     set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-3}" ;;
-    slice)      set -- -o:speed -define:DAY_GC_STRESS="${DAY_GC_STRESS:-50}" -define:DAY_GC_SLICE="${DAY_GC_SLICE:-10000}" -define:DAY_GC_VERIFY="${DAY_GC_VERIFY:-10}" ;;
-    asan)       sanitize=-fsanitize=address; set -- -o:none -sanitize:address ;;
-    asan-check) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" ;;
-    asan-slice) sanitize=-fsanitize=address; set -- -o:none -sanitize:address -define:DAY_GC_STRESS="${DAY_GC_STRESS:-200}" -define:DAY_GC_SLICE="${DAY_GC_SLICE:-20000}" -define:DAY_GC_VERIFY="${DAY_GC_VERIFY:-10}" ;;
+    fast)   kind=lib ;;
+    check)  stress=100 ;;
+    stress) stress=3 ;;
+    slice)  stress=50 slice=10000 gap=10 ;;
+    late)   stress=20 late=50 ;;
+    alone)  stress=20 late=50 alone=true ;;
     *) usage ;;
   esac
-  rm -rf "$dir"; mkdir -p "$dir"
-  odin build cmd/day-fuzzilli -out:"$dir" -build-mode:llvm-ir -reloc-mode:pic -use-single-module -debug -define:DAY_COVERAGE=true "$@"
-  opt-20 -passes=sancov-module -sanitizer-coverage-level=3 -sanitizer-coverage-trace-pc-guard "$dir/main.ll" -o "$dir/all.bc"
-  llvm-split-20 -j "$(nproc)" "$dir/all.bc" -o "$dir/part"
-  march=; [ "$(uname -m)" != x86_64 ] || march=-march=x86-64-v2
-  ls "$dir"/part* | xargs -P "$(nproc)" -I{} clang-20 -x ir -O1 $march -fPIC -Wno-override-module -c {} -o {}.o
-  clang-20 -fuse-ld=lld "$dir"/part*.o -o "$dir/day" $sanitize -lm -ldl -lpthread
-  rm "$dir"/part* "$dir"/*.bc "$dir"/*.ll
+  rm -rf "$dir"; mkdir -p "$tree"; cp -R engine tools "$tree"
+  perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub slice_most: i64 = 0/pub slice_most: i64 = $slice/; s/pub watch_gap: u32 = 1/pub watch_gap: u32 = $gap/" "$tree/engine/heap.dream"
+  [ $gap = 0 ] || perl -0777 -pi -e 's/pub foreign fn day_new\(\) -> usize \{ embed_new\(\) \}/use watch.watch\n\npub foreign fn day_new() -> usize {\n    let home = embed_new()\n    if home == 0 { return 0 }\n    let vm = mut vm_at(home)\n    vm.heap.watcher = Some(watch)\n    home\n}/ == 1 or die "the library begins a VM in another way\n"; s/\n\nuse watch\.watch\n/\n/; s/^\@trusted\n/\@trusted\n\nuse watch.watch/' "$tree/engine/library.dream"
+  DAY_GC_STRESS=${DAY_GC_STRESS:-$stress} sh "$tree/engine/objects.sh" $kind "$(uname -m)-linux" "$dir/objects"
+  clang -O2 -no-pie -Iinclude tests/fuzz/fuzzilli/driver.c "$dir/objects/lib.o" -o "$dir/day" -lm -ldl -lpthread -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr
+  python3 tools/coverage.py plan "$dir/day"
+  rm -rf "$tree" "$dir/objects"
 }
 
 seeds() {
