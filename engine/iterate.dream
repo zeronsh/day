@@ -15,18 +15,20 @@ use cursor.{
 }
 use elements.{DENSE_MOST, nothing}
 use frame.{Regs, Slot}
-use gc.barrier_cell
+use gc.{barrier, barrier_cell}
+use near.load_at
 use key.Key
 use generator.generator_collect
 use layout.{
     ARGUMENTS, ARRAY, Collection, Cursor, GENERATOR, Gc, Link, MAP, NATIVE_FUNCTION, NativeFunction,
     PropEntry, Object, PROTO_CACHED, PROXY, SET, SLOW_ELEMENTS, STRING, Text, Thrown
 }
-use property.{cache_epoch, get_known, known_slot, undefined_slot}
+use property.How.Above
+use property.{cache_epoch, get_known, known_slot, locate, undefined_slot}
 use quick
 use shape.ACCESSOR
 use std.cpu.{likely, unlikely}
-use string.{char_text, code_point_text, put_chars}
+use string.{char_text, code_point_text, put_chars, units_place}
 use throw.type_error
 use value.{EMPTY, UNDEFINED, Value}
 use vm.Vm
@@ -40,6 +42,15 @@ pub struct Iteration {
     iter_fn: Value = EMPTY
     next_fn: Value = EMPTY
     pub results: [u64; 4] = [0; 4]
+}
+
+pub struct Walked {
+    pub epoch: u32 = 0
+    form: u64 = 0
+    iter_slot: Slot = Slot { at: 0 }
+    next_slot: Slot = Slot { at: 0 }
+    iter_fn: Value = EMPTY
+    next_fn: Value = EMPTY
 }
 
 pub struct Iterate {
@@ -360,17 +371,27 @@ fn array_extend_text(mut vm: Vm, list: Gc<Object>, s: Gc<Text>, from: usize)
         barrier_cell(mut vm, list.cell())
         return
     }
-    let _ = list_open(mut vm, list, n -| from)?
+    let open = list_open(mut vm, list, n -| from)?
+    let (first, to) = (units_place(units), Regs { at: list.element(0).at })
     var i = from
     while i < n {
-        let (c, wide) = units.code_point(i)
-        i += max(wide, 1)
-        let text = if wide == 1 {
-            char_text(mut vm, c as u16)?
+        let unit = if units is Narrow(_) { units.at(i) } else { load_at<u16>(first +% i as u64 *% 2) }
+        let v = if unit & 0xf800 != 0xd800 {
+            i += 1
+            char_text(mut vm, unit)?.value()
         } else {
-            code_point_text(mut vm, c)?
+            let (c, wide) = units.code_point(i)
+            i += max(wide, 1)
+            code_point_text(mut vm, c)?.value()
         }
-        vm.array_push(list, text.value())?
+        if open {
+            let held = list.extent().len
+            to.put(held as u64, v)
+            list.extent().now().len = held +% 1
+            barrier(mut vm, list.cell(), v)
+        } else {
+            vm.array_push(list, v)?
+        }
     }
 }
 
@@ -404,6 +425,15 @@ pub fn is_walked_plainly(mut vm: Vm, v: Value) -> bool
     fails Thrown
 {
     let Some(cell) = v.cell() else { return false }
+    let form = cell.kind as u64 << 32 | (if cell.kind == STRING { 0 } else { cell.shape as u64 })
+    let seen = vm.walked
+    if seen.form == form &&
+        seen.epoch == vm.proto_epoch &&
+        seen.iter_slot.get() == seen.iter_fn &&
+        seen.next_slot.get() == seen.next_fn
+    {
+        return true
+    }
     let (wanted, following, above) = match cell.kind {
         MAP => (quick.MAP_ENTRIES, quick.MAP_NEXT, vm.protos.map_iterator)
         STRING => (quick.STRING_VALUES, quick.STRING_NEXT, vm.protos.string_iterator)
@@ -416,7 +446,18 @@ pub fn is_walked_plainly(mut vm: Vm, v: Value) -> bool
     let Some(from) = known_slot(mut vm, v, iterator)? else { return false }
     if !is_quick(from.get(), wanted) { return false }
     let Some(to) = known_slot(mut vm, Value { bits: above.bits }, next)? else { return false }
-    is_quick(to.get(), following)
+    if !is_quick(to.get(), following) { return false }
+    if cell.kind != ARGUMENTS && locate(mut vm, v, iterator)?.how == Above {
+        vm.walked = Walked {
+            epoch: cache_epoch(vm),
+            form,
+            iter_slot: from,
+            next_slot: to,
+            iter_fn: from.get(),
+            next_fn: to.get()
+        }
+    }
+    true
 }
 
 fn append_pairs(mut vm: Vm, list: Gc<Object>, map: Gc<Collection>)
