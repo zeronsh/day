@@ -658,3 +658,32 @@ fn deep_recursion_through_the_host() {
         std::thread::Builder::new().stack_size(size << 10).spawn(run).unwrap().join().unwrap();
     }
 }
+
+struct Point(f64, f64);
+
+impl<'s> FromJs<'s> for Point {
+    const OWNED: bool = true;
+    fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
+        Ok(Point(value.get(scope, "x")?.to(scope)?, value.get(scope, "y")?.to(scope)?))
+    }
+}
+
+struct Pair<T>(T, T);
+
+impl<'s, T: FromJs<'s>> FromJs<'s> for Pair<T> {
+    const OWNED: bool = T::OWNED;
+    fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
+        Ok(Pair(value.get(scope, 0)?.to(scope)?, value.get(scope, 1)?.to(scope)?))
+    }
+}
+
+#[test]
+fn conversions_written_for_the_first_release() {
+    let mut vm = Vm::new().unwrap();
+    vm.enter(|scope| {
+        let points: Vec<Pair<Point>> = scope.eval("points.js", "Array.from({ length: 1000 }, (_, x) => [{ x, y: 1 }, { x: 2, y: 3 }])")?.to(scope)?;
+        assert_eq!(points.iter().map(|Pair(a, b)| a.0 * a.1 + b.0 * b.1).sum::<f64>(), 499500.0 + 6000.0);
+        Ok::<(), Error>(())
+    })
+    .unwrap();
+}

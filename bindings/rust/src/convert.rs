@@ -30,7 +30,9 @@ impl<T: 'static> Owned<T> {
 }
 
 pub trait FromJs<'s>: Sized {
-    const OWNED: Owned<Self> = Owned::NO;
+    #[doc(hidden)]
+    const OWNED: bool = false;
+    const OWNS: Owned<Self> = Owned::NO;
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self>;
 }
 
@@ -67,7 +69,7 @@ impl<'s> IntoJs<'s> for Value<'s> {
 }
 
 impl<'s> FromJs<'s> for () {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(_: &Scope<'s>, _: Value<'s>) -> Result<Self> {
         Ok(())
@@ -82,7 +84,7 @@ impl<'s> IntoJs<'s> for () {
 }
 
 impl<'s> FromJs<'s> for bool {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         match value.kind(scope) {
@@ -113,7 +115,7 @@ pub(crate) fn wide(scope: &Scope<'_>, value: Value<'_>) -> Option<i128> {
 }
 
 impl<'s> FromJs<'s> for f64 {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         number(scope, value).ok_or_else(|| Error::conversion(scope, "a number", value))
@@ -128,7 +130,7 @@ impl<'s> IntoJs<'s> for f64 {
 }
 
 impl<'s> FromJs<'s> for f32 {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         f64::from_js(scope, value).map(|number| number as f32)
@@ -145,7 +147,7 @@ impl<'s> IntoJs<'s> for f32 {
 macro_rules! integers {
     ($($integer:ty: $name:literal;)*) => { $(
         impl<'s> FromJs<'s> for $integer {
-            const OWNED: Owned<Self> = Owned::YES;
+            const OWNS: Owned<Self> = Owned::YES;
             #[inline]
             fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
                 let integer = match number(scope, value) {
@@ -188,7 +190,7 @@ integers! {
 }
 
 impl<'s> FromJs<'s> for String {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         value.string(scope).ok_or_else(|| Error::conversion(scope, "a string", value))
@@ -217,7 +219,7 @@ impl<'s> IntoJs<'s> for &String {
 }
 
 impl<'s, T: FromJs<'s>> FromJs<'s> for Option<T> {
-    const OWNED: Owned<Self> = Owned::like(T::OWNED);
+    const OWNS: Owned<Self> = Owned::like(T::OWNS);
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         if value.is_nullish(scope) { Ok(None) } else { T::from_js(scope, value).map(Some) }
@@ -260,7 +262,7 @@ fn in_scopes<I: Iterator>(scope: &Scope<'_>, owned: bool, items: &mut I, mut vis
 }
 
 impl<'s, T: FromJs<'s>> FromJs<'s> for Vec<T> {
-    const OWNED: Owned<Self> = Owned::like(T::OWNED);
+    const OWNS: Owned<Self> = Owned::like(T::OWNS);
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         if !value.is_array(scope) {
@@ -268,7 +270,7 @@ impl<'s, T: FromJs<'s>> FromJs<'s> for Vec<T> {
         }
         let length = value.length(scope)?;
         let mut items = Vec::with_capacity(length.min(ARRAY_AT_ONCE));
-        in_scopes(scope, T::OWNED.is(), &mut (0..length), |index| {
+        in_scopes(scope, T::OWNS.is(), &mut (0..length), |index| {
             items.push(value.get(scope, index).and_then(|item| item.to(scope)).map_err(|error: Error| error.context(format_args!("item {index}")))?);
             Ok(())
         })?;
@@ -305,7 +307,7 @@ fn from_entries<'s, V: FromJs<'s>, M: Default>(scope: &Scope<'s>, value: Value<'
         return Err(Error::conversion(scope, "an object", value));
     }
     let mut map = M::default();
-    in_scopes(scope, V::OWNED.is(), &mut value.keys(scope)?.into_iter(), |key| {
+    in_scopes(scope, V::OWNS.is(), &mut value.keys(scope)?.into_iter(), |key| {
         let item = value.get(scope, &key).and_then(|item| item.to(scope)).map_err(|error: Error| error.context(&key))?;
         insert(&mut map, key, item);
         Ok(())
@@ -320,7 +322,7 @@ fn into_entries<'s, K: AsRef<str>, V: IntoJs<'s>>(scope: &Scope<'s>, mut entries
 }
 
 impl<'s, V: FromJs<'s>, H: BuildHasher + Default> FromJs<'s> for HashMap<String, V, H> {
-    const OWNED: Owned<Self> = Owned::like(V::OWNED);
+    const OWNS: Owned<Self> = Owned::like(V::OWNS);
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         from_entries(scope, value, |map: &mut Self, key, item| drop(map.insert(key, item)))
@@ -328,7 +330,7 @@ impl<'s, V: FromJs<'s>, H: BuildHasher + Default> FromJs<'s> for HashMap<String,
 }
 
 impl<'s, V: FromJs<'s>> FromJs<'s> for BTreeMap<String, V> {
-    const OWNED: Owned<Self> = Owned::like(V::OWNED);
+    const OWNS: Owned<Self> = Owned::like(V::OWNS);
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         from_entries(scope, value, |map: &mut Self, key, item| drop(map.insert(key, item)))
@@ -372,7 +374,7 @@ impl<'s> IntoJs<'s> for Bytes {
 }
 
 impl<'s> FromJs<'s> for Bytes {
-    const OWNED: Owned<Self> = Owned::YES;
+    const OWNS: Owned<Self> = Owned::YES;
     #[inline]
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         let mut length = 0;

@@ -19,7 +19,7 @@ impl<'s, T: Serialize> IntoJs<'s> for Serde<T> {
 }
 
 impl<'s, T: DeserializeOwned> FromJs<'s> for Serde<T> {
-    const OWNED: Owned<Self> = Owned::CLAIMED;
+    const OWNS: Owned<Self> = Owned::CLAIMED;
     fn from_js(scope: &Scope<'s>, value: Value<'s>) -> Result<Self> {
         T::deserialize(Reader { scope, value, depth: DEPTH }).map(Serde)
     }
