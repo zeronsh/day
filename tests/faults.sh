@@ -54,7 +54,7 @@ export SEED=\$(($seed * 100 + i))
 pick() { ls "\$@" | awk "NR % $shards == \$i"; }
 case \$kind in
   create)   set -- "$work/\$v-sweep" $seconds create ;;
-  corpus)   set -- "$work/\$v-sweep" $seconds tests/faults/work.js \$(pick tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v heap_limit) ;;
+  corpus)   export HELD=\$i; set -- "$work/\$v-sweep" $seconds tests/faults/work.js \$(pick tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v heap_limit) ;;
   saved)    export SAVED=1; set -- "$work/\$v-sweep" $seconds \$(pick tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs | grep -v heap_limit) ;;
   packages) export FIRST=14; set -- "$work/\$v-sweep" $seconds \$(find $work/packages -name '*.js' | sort | awk "NR % $shards == \$i") ;;
   limits)   export LIMITS=2; set -- "$work/\$v-sweep" $seconds \$(pick $work/limits/*.js) ;;

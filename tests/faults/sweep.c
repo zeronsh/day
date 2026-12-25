@@ -321,6 +321,8 @@ int main(int count, char **arguments) {
 		note(arguments[f], -1, 0, kept);
 		j.count = -1;
 		for (j.from = 0; getenv("FIRST") && j.from < atol(getenv("FIRST")); j.from++) note(arguments[f], j.from, j.count, guarded(run_file, &j));
+		j.count = 300;
+		for (j.from = 60 + atol(getenv("HELD") ? getenv("HELD") : "99"); strstr(arguments[f], "faults/work.js") && j.from < 131; j.from += 8) note(arguments[f], j.from, j.count, guarded(run_file, &j));
 		until = now_ms() + share;
 		long runs = 0, most = (long)(share / took) + 1;
 		if (total * 7 <= most * 4) {

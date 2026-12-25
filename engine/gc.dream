@@ -377,9 +377,9 @@ fn roots_scan(mut vm: Vm) {
     vm.heap.passing.asking = false
     let old = if vm.heap.cycle.full && first { 0 } else { vm.heap.kept_old }
     let (kept, ready) = (vm.heap.kept.row.at as u64, vm.heap.ready.row.at as u64)
-    vm.heap.mark_words(kept + old as u64 * 8, (vm.heap.kept.len -| old) as u64)
+    vm.heap.mark_each(kept + old as u64 * 8, (vm.heap.kept.len -| old) as u64)
     vm.heap.kept_old = vm.heap.kept.len
-    vm.heap.mark_words(ready, vm.heap.ready.len as u64)
+    vm.heap.mark_each(ready, vm.heap.ready.len as u64)
     roots_mark(mut vm, first)
 }
 
@@ -1230,5 +1230,27 @@ test "a shape lives by every form of base + number * 16"(
         }
     }
     turned(mut vm, FULL, 0)
+    vm.close()
+}
+
+test "lists that move while cells are marked lose none"(more: u8, full: bool) {
+    var vm = test_vm()
+    collect(mut vm)
+    vm.heap.disabled = 1
+    let n = 300 + more as usize
+    var cells: Vec<u64> = Vec.new()
+    for i in 0..n * 2 {
+        let cell = alloc(mut vm, 32, BOX) catch { _ => panic("no memory") }
+        if i < n { keep_alive(mut vm, cell) } else { expect vm.heap.ready.push(cell.bits) }
+        cells.push(cell.bits)
+    }
+    cycle_begin(mut vm, full)
+    roots_scan(mut vm)
+    let (kept, ready) = (vm.heap.kept.row.at, vm.heap.ready.row.at)
+    while vm.heap.kept.row.at == kept { expect vm.heap.kept.push(cells[0]) }
+    while vm.heap.ready.row.at == ready { expect vm.heap.ready.push(cells[0]) }
+    vm.heap.cycle.work = i64.MAX
+    expect drain(mut vm.heap)
+    for cell in cells { expect vm.heap.is_marked(cell) }
     vm.close()
 }
