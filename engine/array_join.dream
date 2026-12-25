@@ -8,9 +8,12 @@ use builtin_string.repeated
 use calls.{call, native_low, too_deep}
 use callback.require_callable
 use chars.Chars
+use buffer.is_big
+use element.load_number
 use elements.{DENSE_MOST}
 use layout.{
-    ARRAY, Gc, Link, OBJECT, Object, PROXY, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, Text, Thrown
+    ARRAY, Gc, Link, OBJECT, Object, PROXY, STRING, STR_LATIN1, STR_ROPE, STR_SLICE, TYPED_ARRAY,
+    Text, Thrown, TypedArray
 }
 use native.arg
 use gc.alloc_leaf
@@ -25,6 +28,7 @@ use walk.{Holes, SAFE_LENGTH, Walk}
 
 const COMMA: u16 = 44
 const EAGER: i64 = 1 << 25
+const AT_ONCE: i64 = 512
 
 @cold
 fn too_far(mut vm: Vm) -> Thrown {
@@ -71,7 +75,11 @@ fn width_of(v: Value) -> u64? {
     if v.is_double() { Some(F64_ROOM as u64) } else { None }
 }
 
-fn laid(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, most: usize) -> Gc<Text>
+fn typed_value(view: Gc<TypedArray>, i: i64) -> Value {
+    if i < view.count() { load_number(view.spot(i), view.elem) } else { UNDEFINED }
+}
+
+fn laid(mut vm: Vm, o: Gc<Object>, len: u32, between: Gc<Text>, most: usize) -> Gc<Text>
     fails Thrown
 {
     let out = new_narrow(mut vm, most + INT_ROOM)?
@@ -81,7 +89,7 @@ fn laid(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, most: usize) -> Gc<Text>
         if between.len == 1 { between.narrow(0, 1)[0] } else { 0 }
     )
     var at = from
-    for i in 0..o.extent().len {
+    for i in 0..len {
         if i != 0 {
             if gap == 1 {
                 room_at<u8>(at, 1).fill(unit)
@@ -90,7 +98,7 @@ fn laid(mut vm: Vm, o: Gc<Object>, between: Gc<Text>, most: usize) -> Gc<Text>
             }
             at = at +% gap as u64
         }
-        let v = o.element_get(i)
+        let v = if o.kind() == ARRAY { o.element_get(i) } else { typed_value(o.to(), i as i64) }
         if v.is_int() {
             at = at +% i32_write(mut room_at<u8>(at, INT_ROOM), v.to_int()) as u64
         } else if v.is_double() {
@@ -117,7 +125,7 @@ fn woven(mut vm: Vm, o: Gc<Object>, between: Gc<Text>) -> Gc<Text>?
         exact = exact && !v.is_double()
     }
     if n < 2 || n > TEXT_MOST as u64 { return None }
-    if !exact { return Some(laid(mut vm, o, between, n as usize)?) }
+    if !exact { return Some(laid(mut vm, o, o.extent().len, between, n as usize)?) }
     let out = alloc_leaf(mut vm, 16 + n as usize, STRING)?.to<Text>()
     var end = out.bits +% n
     for i in (0..o.extent().len).rev() {
@@ -182,13 +190,20 @@ fn piece(mut vm: Vm, mut out: Builder, v: Value, local: bool, between: Gc<Text>)
     out.text(mut vm, between)?
 }
 
-fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
+pub fn join(mut vm: Vm, o: Gc<Object>, len: i64, between: Gc<Text>, local: bool) -> Value
     fails Thrown
 {
     if between.len > 0 && len - 1 > TEXT_MOST as i64 / max(between.len as i64, 1) {
         fail too_long(mut vm)
     }
-    if len == 0 || vm.is_joining(o) { return vm.empty().value() }
+    if len == 0 { return vm.empty().value() }
+    if !local && o.kind() == TYPED_ARRAY && len <= AT_ONCE {
+        if !is_big(o.to<TypedArray>().elem) && width_of(between.value()) is Some(gap) {
+            let most = len as usize *% (F64_ROOM + gap as usize)
+            return laid(mut vm, o, len as u32, between, most)?.value()
+        }
+    }
+    if vm.is_joining(o) { return vm.empty().value() }
     if !local && len > 1 && len == o.count() && vm.is_blank(o) {
         return repeated(mut vm, between, (len - 1) as f64)?.value()
     }

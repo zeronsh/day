@@ -1,13 +1,12 @@
 use array_loops.{typed_find_last, typed_find_last_index, typed_reduce_right, walk_items}
 use species_of.is_itself
 use property.known_slot
-use array_join.array_to_string
+use array_join.join
 use array_sort.{scratch_words, sort_values}
 use buffer.{
     DETACHED, IMMUTABLE, MOST_BYTES, OUTSIDE, RESIZABLE, TRACKING, buffer_sync, is_big, is_float,
     typed_buffer, typed_new, typed_sync, typed_view
 }
-use builder.Builder
 use callback.{Callback, callback_open, require_callable}
 use calls.{call, construct, is_constructor}
 use cursor.{ARRAY_ENTRIES, ARRAY_KEYS, ARRAY_VALUES, DONE, cursor_new}
@@ -26,7 +25,6 @@ use layout.{
 }
 use native.{Member, arg, getter, made, method, real, same, species}
 use number.{F64_ROOM, INT_ROOM, f64_write, i32_write}
-use property.get_known
 use protos
 use quick
 use raw.{room, Spot, load, move_bytes, place}
@@ -851,61 +849,6 @@ fn typed_includes(mut vm: Vm, this: Value, args: [Value]) -> Value
     Value.bool(elems_find(at, shift_of(view.elem), n as usize, p) is Some(_))
 }
 
-const PIECE: usize = 512
-
-fn joined_plainly(mut vm: Vm, view: Gc<TypedArray>, len: i64, comma: u8) -> Value
-    fails Thrown
-{
-    var out = Builder {}
-    var room = [0u8; PIECE]
-    var n = 0usize
-    for i in 0..len
-        invariant n <= PIECE
-    {
-        if n > PIECE - F64_ROOM - 1 {
-            out.bytes(mut vm, room[..n])?
-            n = 0
-        }
-        if i > 0 {
-            room[n] = comma
-            n += 1
-        }
-        if i >= view.count() { continue }
-        let v = load_number(view.spot(i), view.elem)
-        n += if v.is_int() {
-            i32_write(mut room[n..], v.to_int())
-        } else {
-            f64_write(mut room[n..], v.to_double())
-        }
-    }
-    out.bytes(mut vm, room[..n])?
-    out.finish(mut vm)?.value()
-}
-
-fn joined(mut vm: Vm, view: Gc<TypedArray>, len: i64, between: Gc<Text>, local: bool) -> Value
-    fails Thrown
-{
-    let is_single = between.len == 1 && between.is_latin1() && between.is_flat()
-    if is_single && !local && !is_big(view.elem) {
-        return joined_plainly(mut vm, view, len, between.narrow(0, 1)[0])?
-    }
-    var out = Builder {}
-    for i in 0..len {
-        if i > 0 { out.text(mut vm, between)? }
-        var v = typed_load(mut vm, view, i)?
-        if v == EMPTY { continue }
-        if local {
-            let name = vm.names.toLocaleString
-            let f = get_known(mut vm, v, name)?
-            require_callable(mut vm, f)?
-            v = call(mut vm, f, v, [])?
-        }
-        let s = vm.to_text(v)?
-        out.text(mut vm, s)?
-    }
-    out.finish(mut vm)?.value()
-}
-
 fn typed_join(mut vm: Vm, this: Value, args: [Value]) -> Value
     fails Thrown
 {
@@ -913,7 +856,7 @@ fn typed_join(mut vm: Vm, this: Value, args: [Value]) -> Value
     let len = view.count()
     let v = arg(args, 0)
     let between = if v == UNDEFINED { char_text(mut vm, 44)? } else { vm.to_text(v)? }
-    joined(mut vm, view, len, between, false)?
+    join(mut vm, view.to(), len, between, false)?
 }
 
 fn typed_to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
@@ -921,7 +864,7 @@ fn typed_to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
 {
     let view = typed_receiver(mut vm, this)?
     let between = char_text(mut vm, 44)?
-    joined(mut vm, view, view.count(), between, true)?
+    join(mut vm, view.to(), view.count(), between, true)?
 }
 
 fn cursor_over(mut vm: Vm, this: Value, sub: u8) -> Value
