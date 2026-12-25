@@ -30,6 +30,7 @@ shrunk and written to build/fuzz/. When one of them sides with day instead, the 
       --no-corpus      only generated programs
       --coverage       run build/coverage/day (tools/coverage.py build) and report the code that no
                        program reached since it was built
+  -b, --base PATH      an older day: only programs that it runs otherwise than the new one count
       --references     no day: report programs where neither quickjs-ng nor jsc backs node
       --disputed       print the disputed programs
       --emit           print the program for -p and -s and exit`;
@@ -49,6 +50,7 @@ const { values: opts, positionals } = parseArgs({
     corpus: { type: "boolean" },
     "no-corpus": { type: "boolean" },
     coverage: { type: "boolean" },
+    base: { type: "string", short: "b" },
     references: { type: "boolean" },
     disputed: { type: "boolean" },
     emit: { type: "boolean" },
@@ -72,8 +74,9 @@ if (opts.emit) {
 }
 
 const days = (opts.day ?? [join(BUILD, opts.coverage ? "coverage/day" : "day-debug")]).map((p) => ({ command: [resolve(p)] }));
+const base = opts.base && { command: [resolve(opts.base)] };
 const targets = opts.references ? [REFERENCES.ng] : days;
-for (const t of targets) if (!existsSync(t.command[0])) {
+for (const t of base ? [...targets, base] : targets) if (!existsSync(t.command[0])) {
   console.error(`missing ${t.command[0]}`);
   process.exit(2);
 }
@@ -104,6 +107,10 @@ function worker(index) {
       if (actual.status === "timeout" && target.command[0].endsWith("stress")) return { skip: true };
       if (opts.references && !same(expected, runEngine(REFERENCES.jsc, file, timeout))) return { expected, actual, target };
       if (opts.references) return { disputed: true, expected, actual, target };
+      if (base) {
+        const before = runEngine(base, file, timeout, /Promise|async/.test(source));
+        return same(before, actual) ? { disputed: true, expected, actual, target } : { expected: same(before, expected) ? expected : before, actual, target };
+      }
       if (actual.status === "crash") return { expected, actual, target };
       const others = Object.values(REFERENCES).map((e) => runEngine(e, file, timeout));
       if (others.some((o) => same(expected, o)) && !others.some((o) => o.out === actual.out && o.status === actual.status)) return { expected, actual, target };
