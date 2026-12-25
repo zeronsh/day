@@ -6,7 +6,7 @@ Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equa
 become one, equal ends of paths that only fail are kept once for the whole program, branches are as
 short as they can be, and functions stand without gaps. The handlers in tools/dream-handler-heat.txt come
 first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
-anew each time, and they lie in few cache lines. A path that succeeds never gets an instruction more.
+anew each time, and they lie in few cache lines. Behind them jumps of short loops are kept off these places too. A path that succeeds never gets an instruction more.
 With --fixed the object is for a program with a fixed address.
 The result is read again and walked beside the object it came from: every path has to run the same
 instructions. Whatever is not understood ends the script and leaves the object as it is.
@@ -17,6 +17,7 @@ PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
 LINE, WINDOW, LONG = 64, 32, 512
 CROSS, PAD, TURN, WORST, CHOICES = 0.5, 0.03, 0.02, 6, 12
+LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
 NUMBERED = re.compile(r"#\d+")
 HEAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dream-handler-heat.txt")
 
@@ -564,6 +565,37 @@ def placed(left, at):
     return out, at, padding, torn
 
 
+def turning(f):
+    edge = [item.seat + item.size() for item in f.items]
+    rounds = [(f.seats[f.aim_of(item)].seat, end) for item, end in zip(f.items, edge) if item.kind in (BRANCH, JUMP) and f.inside(item) and f.seats[f.aim_of(item)].seat <= item.seat]
+    if not rounds: return None
+    before, torn = None, [0.0] * WINDOW
+    for item, end in zip(f.items, edge):
+        if item.kind not in (PLAIN, PLACE, TRAP):
+            around = min((b - a for a, b in rounds if a <= item.seat < b), default=0)
+            if around:
+                first = before if item.kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else item
+                for at in range(WINDOW):
+                    if (at + first.seat) // WINDOW != (at + end) // WINDOW: torn[at] += LINE / max(LINE, around)
+        before = item
+    return torn
+
+
+def fitted(left, at):
+    out, padding = [], 0
+    torn = {f: turning(f) for f in left}
+
+    def cost(turn, pad): return (torn[left[turn]][(at + pad) % WINDOW] if torn[left[turn]] else 0) + pad * LOOP_PAD + turn * LOOP_TURN, turn, pad
+
+    while left:
+        _, turn, pad = min(cost(turn, pad) for turn, f in enumerate(left[:LOOP_CHOICES]) for pad in range(WINDOW if torn[f] else 1))
+        f = left.pop(turn)
+        f.place = at + pad
+        padding, at = padding + pad, f.place + f.size
+        out.append(f)
+    return out, at, padding
+
+
 def settle(obj, fixed):
     code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
     first, names, trap_rows = obj.trap_table()
@@ -623,11 +655,8 @@ def settle(obj, fixed):
     rest = [shared] + [f for f in functions if f.start not in chosen]
     for f in hot + rest: f.settle()
     hot, at, padding, torn = placed(hot, head)
+    rest, size, between = fitted(rest, at)
     order = hot + rest
-    for f in rest:
-        f.place = at
-        at += f.size
-    size = at
     if size > len(code): raise Odd("nothing to win")
     if size >= 1 << 30: raise Odd("too large")
     places = {f.start: f.place for f in functions}
@@ -678,6 +707,7 @@ def settle(obj, fixed):
     stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
     stats["padding"] = padding
+    stats["padding of loops"] = between
     stats["torn jumps"] = torn
     stats["shared ends"] = f"{shared.size} bytes"
     stats["trap table"] = f"{names - first} -> {len(table)}"
