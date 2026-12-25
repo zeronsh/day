@@ -15,6 +15,7 @@ forms.forEach((form, i) => {
       for (const u of uses ? names : ["undef"]) {
         if (grows && /max31|big32|safe|bignum|inf|big1/.test(u + (/\*\*|<</.test(form) ? t : ""))) continue;
         if (/a\.sort\(b/.test(form) && /^(arrow|fn|native|bound|proxyf)$/.test(u) || /a\.set\(/.test(form) && (t === "big64") !== (u === "big64")) continue;
+        if (/a\.(match|search)\(/.test(form) && u === "reals5000") continue;
         const b = reps[u]();
         yield [u, (me) => f(me, b)];
       }

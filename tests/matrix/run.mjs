@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import vm from "node:vm";
 
-const HERE = new URL(".", import.meta.url).pathname, OUT = "build/matrix", PARTS = 6, LIMIT = +(process.env.LIMIT ?? 120) * 1000;
+const HERE = new URL(".", import.meta.url).pathname, OUT = "build/matrix", PARTS = 6, LIMIT = +(process.env.LIMIT ?? (process.env.ALL ? 900 : 120)) * 1000;
 const SWEEPS = { applied: ["values", "methods", "applied"], called: ["values", "methods", "called"], forms: ["values", "forms"] };
 
 if (process.argv[2] === "--node") {
@@ -14,7 +14,7 @@ if (process.argv[2] === "--node") {
 
 function source(sweep, part, only) {
   const file = `${OUT}/${sweep}-${only ? "only" : part}.js`;
-  writeFileSync(file, `const PART = ${part}, PARTS = ${only ? 1 : PARTS}, ONLY = ${JSON.stringify(only ?? "")};\n` + SWEEPS[sweep].map((n) => readFileSync(`${HERE}${n}.js`, "utf8")).join(""));
+  writeFileSync(file, `const PART = ${part}, PARTS = ${only ? 1 : PARTS}, ONLY = ${JSON.stringify(only ?? "")}, ALL = ${!!process.env.ALL};\n` + SWEEPS[sweep].map((n) => readFileSync(`${HERE}${n}.js`, "utf8")).join(""));
   return file;
 }
 
