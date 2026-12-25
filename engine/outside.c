@@ -53,7 +53,7 @@ static struct {
 	stop *first;
 	thread thread;
 	size_t run;
-	bool running;
+	_Atomic bool running;
 } watch;
 static _Atomic size_t stop_offset;
 #ifdef _WIN32
@@ -245,6 +245,7 @@ static bool begun(void) {
 
 bool own_watch(stop *s) {
 	owned();
+	if (s->watched && atomic_load(&watch.running)) return true;
 	turn_to(&watch.lock);
 	bool ready = watch.running || begun();
 	if (ready && !s->watched) {

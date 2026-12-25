@@ -2,7 +2,7 @@ use add_text.{SLICE_BIT, SLICE_HEAD}
 use atom.{SMALL, atom_chars}
 use sizes.CLASS_LEAF
 use chars.{
-    Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_measure, utf8_narrow, utf8_wide, widen
+    Chars, ascii_prefix, is_latin1, narrow, surrogates, utf8_counted, utf8_decode, utf8_measure, utf8_narrow, utf8_wide, widen
 }
 use gc.{alloc, alloc_headed, alloc_leaf, barrier, buffer_grow, buffer_trim, keep_alive}
 use frame.Regs
@@ -149,25 +149,25 @@ pub fn text_of(mut vm: Vm, text: Chars) -> Gc<Text>
     new_text(mut vm, text)?
 }
 
-const SHORT: usize = 64
-
 pub fn text_of_bytes(mut vm: Vm, utf8: [u8]) -> Gc<Text>
     fails Thrown
 {
     if ascii_prefix(utf8) == utf8.len { return text_of(mut vm, Narrow(utf8))? }
-    if utf8.len <= SHORT {
-        var units = [0u16; SHORT]
-        let n = utf8_wide(utf8, mut units)
-        return text_of(mut vm, Wide(units[..n]))?
+    if utf8.len < 4 {
+        let (c, size) = utf8_decode(utf8, 0)
+        if size == utf8.len { return char_text(mut vm, c as u16)? }
     }
-    let (units, wide) = utf8_measure(utf8)
-    if !wide {
+    let (units, wide) = utf8_counted(utf8)
+    if wide {
+        let s = new_wide(mut vm, units)?
+        if utf8_wide(utf8, mut s.wide_room(0, units), false) { return s }
+    } else {
         let s = new_narrow(mut vm, units)?
-        utf8_narrow(utf8, mut s.narrow_room(0, units))
-        return s
+        if utf8_narrow(utf8, mut s.narrow_room(0, units)) { return s }
     }
+    let units = utf8_measure(utf8).0
     let s = new_wide(mut vm, units)?
-    utf8_wide(utf8, mut s.wide_room(0, units))
+    utf8_wide(utf8, mut s.wide_room(0, units), true)
     s
 }
 

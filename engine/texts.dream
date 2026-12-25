@@ -1,5 +1,5 @@
 use names.hash_bytes
-use chars.{ascii_prefix, utf8_measure, utf8_narrow, utf8_wide}
+use chars.{ascii_prefix, utf8_counted, utf8_measure, utf8_narrow, utf8_wide}
 
 pub enum Units {
     Same
@@ -11,15 +11,17 @@ pub fn units_of(bytes: [u8]) -> Units
     needs Alloc
 {
     if ascii_prefix(bytes) == bytes.len { return Same }
-    let (count, wide) = utf8_measure(bytes)
+    let (count, wide) = utf8_counted(bytes)
     if wide {
         var units: Vec<u16> = [0; count]
-        utf8_wide(bytes, mut units)
-        return Wide(move units)
+        if utf8_wide(bytes, mut units, false) { return Wide(move units) }
+    } else {
+        var units: Vec<u8> = [0; count]
+        if utf8_narrow(bytes, mut units) { return Narrow(move units) }
     }
-    var units: Vec<u8> = [0; count]
-    utf8_narrow(bytes, mut units)
-    Narrow(move units)
+    var units: Vec<u16> = [0; utf8_measure(bytes).0]
+    utf8_wide(bytes, mut units, true)
+    Wide(move units)
 }
 
 const S0: u64 = 0xa076_1d64_78bd_642f

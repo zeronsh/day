@@ -39,7 +39,6 @@ use roots.ran_out
 use scratch.scratch_open
 use shape.{CONFIGURABLE, ENUMERABLE, PLAIN}
 use std.alloc.Fixed
-use std.c.CStr
 use std.intrinsics.{foreign_entry, int_to_ptr}
 use space.place_of
 use string.text_of_bytes
@@ -64,9 +63,20 @@ fn entry(function: ptr<u8>) -> u64 { function.address() as u64 }
 
 fn spot(at: usize) -> Spot { Spot { at: max(at, 8) as u64 } }
 
-fn name_at(at: usize) -> CStr {
-    CStr.at(int_to_ptr<u8>(if at == 0 { raw.place(b"\0") as usize } else { at }))
+@noinline
+fn name_at(at: usize) -> [u8] {
+    if at == 0 { return b"" }
+    let (lane, skipped) = (at as u64 / 32 * 32, at as u32 % 32)
+    var (from, ends) = (lane, zeros_at(lane) >> skipped << skipped)
+    while ends == 0 {
+        from += 32
+        ends = zeros_at(from)
+    }
+    raw.items_at<u8>(at as u64, (from + ends.trailing_zeros() as u64) as usize -% at)
 }
+
+@inline
+fn zeros_at(at: u64) -> u32 { raw.load_lanes<u8, 32>(at).lanes_eq(Simd.splat(0)).mask() }
 
 foreign fn value_slow(home: usize, value: u64) -> u64 {
     var vm = vm_at(home)
@@ -93,8 +103,8 @@ fn key_named(mut vm: Vm, name: usize) -> Key
     fails Thrown
 {
     let text = name_at(name)
-    admit(mut vm, text.len())?
-    vm.key_of_bytes(text.as_bytes())?
+    admit(mut vm, text.len)?
+    vm.key_of_bytes(text)?
 }
 
 fn key_given(mut vm: Vm, handle: u64) -> Key
@@ -120,7 +130,7 @@ fn source_given(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Gc<Source
     admit(mut vm, bytes)?
     let from = spot(text)
     if name == 0 { return source_new(mut vm, b"<anonymous>", from.items<u8>(bytes), [])? }
-    source_new(mut vm, name_at(name).as_bytes(), from.items<u8>(bytes), [])?
+    source_new(mut vm, name_at(name), from.items<u8>(bytes), [])?
 }
 
 fn script_of(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Value
@@ -297,7 +307,7 @@ pub foreign fn day_eval_module(home: usize, name: usize, text: usize, bytes: usi
 fn module_named(mut vm: Vm, specifier: usize) -> Value
     fails Thrown
 {
-    let text = text_of_bytes(mut vm, name_at(specifier).as_bytes())?
+    let text = text_of_bytes(mut vm, name_at(specifier))?
     let nobody = vm.empty()
     let m = module_fetch(mut vm, text, nobody, UNDEFINED)?
     module_import(mut vm, m)?.value()
@@ -471,8 +481,8 @@ fn error_thrown(mut vm: Vm, kind: i32, message: usize) -> Value
         _ => vm.protos.error
     }
     let text = name_at(message)
-    admit(mut vm, text.len())?
-    let told = text_of_bytes(mut vm, text.as_bytes())?
+    admit(mut vm, text.len)?
+    let told = text_of_bytes(mut vm, text)?
     vm.exception = error_new(mut vm, proto, told.value())?.value()
     fail Thrown {}
 }
@@ -918,7 +928,7 @@ fn function_made(mut vm: Vm, t: Told) -> Gc<Object>
 {
     firm_open(mut vm, 1)?
     defer firm_close(mut vm)
-    host_function(mut vm, name_at(t.name).as_bytes(), t.length, t.callback, t.data, t.release)?
+    host_function(mut vm, name_at(t.name), t.length, t.callback, t.data, t.release)?
 }
 
 pub foreign fn day_function(

@@ -1,5 +1,5 @@
 use chars.{
-    Chars, Spots, ascii_prefix, is_latin1, narrow, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
+    Chars, Spots, ascii_prefix, is_latin1, narrow, utf8_counted, utf8_decode, utf8_measure, utf8_narrow, utf8_put,
     utf8_wide, widen
 }
 use chars.Chars.{Narrow, Wide}
@@ -186,13 +186,13 @@ fn there_and_back(text: Chars)
     var bytes: Vec<u8> = [0; plain.len]
     expect text.utf8_into(mut bytes) == plain.len && bytes == plain
     let (count, wide) = utf8_measure(bytes)
-    expect count == text.len()
+    expect count == text.len() && utf8_counted(bytes) == (count, wide)
     var units: Vec<u16> = [0; count]
-    expect utf8_wide(bytes, mut units) == count
+    expect utf8_wide(bytes, mut units, false)
     expect plain_equal(Wide(units), text) && wide == !is_latin1(units)
     if !wide {
         var narrow: Vec<u8> = [0; count]
-        utf8_narrow(bytes, mut narrow)
+        expect utf8_narrow(bytes, mut narrow)
         expect plain_equal(Narrow(narrow), text)
     }
 }
@@ -228,11 +228,12 @@ test "text of any units comes back"(units: [u16], bytes: [u8]) {
 test "any bytes decode"(bytes: [u8]) {
     let (count, wide) = utf8_measure(bytes)
     var units: Vec<u16> = [0; count]
-    expect utf8_wide(bytes, mut units) == count
-    var (i, k, high) = (0usize, 0usize, false)
+    expect utf8_wide(bytes, mut units, true)
+    var (i, k, high, whole) = (0usize, 0usize, false, true)
     while i < bytes.len {
         let (c, size) = utf8_decode(bytes, i)
         i += size
+        whole = whole && (size > 1 || c < 0x80)
         if k >= units.len { panic("short") }
         let (at, more) = Chars.Wide(units).code_point(k)
         if c < 0xd800 || c >= 0xe000 { expect at == c }
@@ -240,6 +241,14 @@ test "any bytes decode"(bytes: [u8]) {
         high = high || c > 0xff
     }
     expect k == count && high == wide
+    let (guessed, broad) = utf8_counted(bytes)
+    var room: Vec<u16> = [0; guessed]
+    expect utf8_wide(bytes, mut room, false) == whole
+    if whole { expect (guessed, broad) == (count, wide) && room == units }
+    if !broad {
+        var narrow: Vec<u8> = [0; guessed]
+        expect utf8_narrow(bytes, mut narrow) == whole
+    }
 }
 
 test "widths" {
