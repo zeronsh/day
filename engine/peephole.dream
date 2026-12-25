@@ -15,6 +15,7 @@ comptime fn traits_of(op: Op) -> u8 {
         Mov | Inc | Add | Sub | AddL | AddR | SubL | SubR | MulL | MulR | GetElem | AddI | SubI |
             BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength =>
                 IS_MARKED
+        Call | CallThis => if TURNS { IS_MARKED } else { 0 }
         ScaleK | Div | KSub | KDiv | AddK | SubK | MulK | DivK => HOLDS_FLOATS
         _ => 0
     }
@@ -334,6 +335,8 @@ pub fn turn_bit(op: Op) -> u32 {
         AddI => 2
         SubI => 4
         GetElem => 8
+        Call => 16
+        CallThis => 32
         _ => 0
     }
 }
@@ -407,7 +410,7 @@ pub fn mark_of(i: Ins, op: Op, given: u32, turns: u32, n: Ins) -> u64
         GetUp | GetUpVal | GetBox => (i.b() % 4) as u64
         GetGlobal => (i.a() % 4) as u64
         GetLength => 0
-        _ => mark_in(i)
+        _ => if turn { FROM_RIGHT } else { mark_in(i) }
     }
 }
 

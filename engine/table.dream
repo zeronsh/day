@@ -162,10 +162,10 @@ comptime fn handlers() -> [Handler; 256] {
     t[Op.NewArrayK as usize] = Handler { run: op_new_array_k }
     t[Op.ArrayPush as usize] = Handler { run: op_array_push }
     t[Op.Closure as usize] = Handler { run: op_closure }
-    t[Op.Call as usize] = Handler { run: op_call<false, false> }
-    t[Op.CallThis as usize] = Handler { run: op_call<true, false> }
-    t[Op.MovCall as usize] = Handler { run: op_call<false, true> }
-    t[Op.MovCallThis as usize] = Handler { run: op_call<true, true> }
+    t[Op.Call as usize] = Handler { run: op_call<false, false, 0> }
+    t[Op.CallThis as usize] = Handler { run: op_call<true, false, 0> }
+    t[Op.MovCall as usize] = Handler { run: op_call<false, true, 0> }
+    t[Op.MovCallThis as usize] = Handler { run: op_call<true, true, 0> }
     t[Op.CallSpread as usize] = Handler { run: op_call_spread }
     t[Op.New as usize] = Handler { run: op_new }
     t[Op.NewSpread as usize] = Handler { run: op_new_spread }
@@ -326,7 +326,7 @@ comptime fn handlers() -> [Handler; 256] {
     t
 }
 
-const MARKED: usize = 56
+const MARKED: usize = if TURNS { 60 } else { 56 }
 
 struct Marked {
     n: usize = 0
@@ -393,6 +393,14 @@ comptime fn copies<const C: usize>(mut t: Marked) {
 
 const THIRD: usize = if TURNS { 3 } else { 1 }
 
+comptime fn call_copies(mut t: Marked) {
+    if !TURNS { return }
+    t.put(512 + Op.Call as usize, Handler { run: op_call<false, false, 1> })
+    t.put(512 + Op.CallThis as usize, Handler { run: op_call<true, false, 1> })
+    t.put(512 + Op.MovCall as usize, Handler { run: op_call<false, true, 1> })
+    t.put(768 + Op.MovCall as usize, Handler { run: op_call<false, true, 1> })
+}
+
 comptime fn property_copies<const C: usize, const RUN: usize>(mut t: Marked) {
     t.put(C * 256 + Op.GetPropInline as usize, Handler { run: get_prop_inline<RUN> })
     t.put(C * 256 + Op.GetPropOOL as usize, Handler { run: get_prop_ool<RUN> })
@@ -411,6 +419,7 @@ comptime fn marked() -> Marked {
     copies<3>(mut t)
     property_copies<2, SECOND>(mut t)
     property_copies<3, THIRD>(mut t)
+    call_copies(mut t)
     t
 }
 
@@ -443,7 +452,7 @@ pub fn spread_to(to: Table<Handler>) {
 
 fn copies_only(op: Op) -> bool {
     match op {
-        GetUp | GetUpVal | GetBox | GetGlobalBox => true
+        GetUp | GetUpVal | GetBox | GetGlobalBox | Call | CallThis | MovCall => true
         _ => false
     }
 }

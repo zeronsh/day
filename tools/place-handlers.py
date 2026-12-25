@@ -5,13 +5,15 @@ RULES = """The part of tools/share-tails.py that orders and pads the instruction
 them jump without the copy of the target and the extra addition that the compiler leaves behind.
 Apple cores tell loads apart by a
 hash of their address when they predict which store a load waits for, so two handlers whose loads
-share a hash slow each other down. The handlers in tools/dream-handler-heat.txt come first, as many as fit
-in the first page of the program, and no two handlers of a page clash. The start address moves pages
-at random, so clashes between pages are made as unlikely as the padding allows."""
+share a hash slow each other down. They tell the ways that led to a jump apart by bits 2 to 5 of the jumps
+before it, so copies of a handler, which exist to be told apart, never end alike there. The handlers in
+tools/dream-handler-heat.txt come first, as many as fit in the first page of the program, and no two
+handlers of a page clash. The start address moves pages at random, so clashes between pages are made as
+unlikely as the padding allows."""
 
 PAGE, BASE, ALIGN = 16384, 4096, 12
 NEAR, AHEAD = 64, 8
-CLASH, CROWD = (float(os.environ.get(k, d)) for k, d in (("CLASH", "20"), ("CROWD", "0.05")))
+CLASH, ALIKE = 20, 0.2
 PAD_COST, TURN_COST = 1e-4, 1e-4
 NOP = 0xD503201F
 NUMBERED = re.compile(r"#\d+")
@@ -195,12 +197,17 @@ def page_masks(p, q):
 
 def read_heat():
     with open(HEAT) as f: names, programs = f.read().strip().split("\n\n")
-    names, together = names.split("\n"), collections.defaultdict(dict)
+    rows, heat, together = [], collections.Counter(), collections.defaultdict(dict)
     for line in programs.split("\n"):
-        shares = [tuple(map(int, pair.split(":"))) for pair in line.split()[1:]]
+        rows.append([(name, int(share)) for name, share in (pair.rsplit(":", 1) for pair in line.split("\t")[1:])])
+        for name, share in rows[-1]: heat[name] += share
+    order = dict.fromkeys(names.split("\n") + [name for name, _ in heat.most_common()])
+    rank = {name: i for i, name in enumerate(order) if not NUMBERED.search(name)}
+    for row in rows:
+        shares = [(rank[name], share) for name, share in row if name in rank]
         for a, x in shares:
             for b, y in shares: together[a][b] = together[a].get(b, 0.0) + x * y / 1e6
-    return {name: i for i, name in enumerate(names) if not NUMBERED.search(name)}, together
+    return rank, together
 
 
 def stream(w): return w & 0xFFC003E0 == 0xF9400280 or w & 0xFFE00FE0 == 0xF8400680
@@ -213,9 +220,10 @@ def plan(words, names, starts, ends):
     handlers = [s for s in starts if dispatches(body(s))]
     known = {rank[names[s]]: s for s in handlers if names.get(s) in rank}
     loads = {s: [(i, KIND[k], k == "scaled") for i, k in enumerate(map(load_kind, body(s))) if k] for s in handlers}
-    lanes = {s: [i for i, w in enumerate(body(s)[:48]) if stream(w)] for s in known.values()}
+    jumps = {s: [i for i, w in enumerate(body(s)[:48]) if w & 0xFFFFFC1F == 0xD61F0000][:2] for s in known.values()}
+    family = {s: re.split(r"\w+>$", names[s])[0] for s in known.values()}
     number, masks, placed = {s: i for i, s in known.items()}, {}, []
-    places, at, left, risk, crowd = [], BASE, 0, 0.0, 0.0
+    places, at, left, risk, near = [], BASE, 0, 0.0, 0.0
 
     def cost(start, here):
         me, same, across = together[number[start]] if start in number else {}, 0, 0.0
@@ -232,20 +240,20 @@ def plan(words, names, starts, ends):
                         if scaled or other_scaled: across += p * me.get(other, 0.0)
         return same, across
 
-    def crowding(start, here):
-        me, total = together[number[start]], 0.0
-        mine = [(here >> 2) + i & 7 for i in lanes[start]]
-        for other, theirs in placed:
-            if other in me:
-                total += me[other] * sum(mine.count(lane) * n for lane, n in theirs)
-        return total
+    def jumping(start, here):
+        return {(here >> 2) + i & 15 for i in jumps[start]}
+
+    def alike(start, here):
+        me, mine = together[number[start]], jumping(start, here)
+        close = [(other, name) for other, name, theirs in placed if mine & theirs]
+        return sum(name == family[start] for _, name in close), sum(me.get(other, 0.0) for other, _ in close)
 
     def put(start, pad):
         nonlocal at
         at += pad
         mine = number.get(start, -1)
         for i, kind, scaled in loads.get(start, ()): pages[at + 4 * i >> 14][(at >> 2) + i & 0xFFF ^ kind].append((mine, scaled, mine >= 0))
-        if start in number: placed.append((mine, list(collections.Counter((at >> 2) + i & 7 for i in lanes[start]).items())))
+        if start in number: placed.append((mine, family[start], jumping(start, at)))
         places.append((start, ends[start], at - BASE))
         at += ends[start] - start
 
@@ -255,11 +263,11 @@ def plan(words, names, starts, ends):
         for turn, start in enumerate(waiting[:AHEAD]):
             for pad in range(0, NEAR, 4):
                 same, across = cost(start, at + pad)
-                crowded = crowding(start, at + pad)
-                key = (same, across * CLASH + crowded * CROWD + pad * PAD_COST + turn * TURN_COST, turn, pad, across, crowded)
+                twins, close = alike(start, at + pad)
+                key = (same + twins, across * CLASH + close * ALIKE + pad * PAD_COST + turn * TURN_COST, turn, pad, across, close)
                 if best is None or key < best: best = key
-        same, _, turn, pad, across, crowded = best
-        left, risk, crowd = left + same, risk + across, crowd + crowded
+        same, _, turn, pad, across, close = best
+        left, risk, near = left + same, risk + across, near + close
         put(waiting.pop(turn), pad)
     first = sum(at + BASE + e - s <= PAGE for s, e, at in places)
     chosen = set(known.values())
@@ -270,7 +278,7 @@ def plan(words, names, starts, ends):
             same, pad = min((cost(start, at + pad)[0], pad) for pad in range(0, NEAR, 4))
             left += same
         put(start, pad)
-    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "crowding": round(crowd, 2)}
+    return places, {"handlers": len(handlers), "listed": f"{len(known)}/{len(rank)}", "in the first page": first, "clashes left": left, "between pages": round(risk, 4), "alike": round(near, 4)}
 
 
 def arranged(words, names, starts, ends, relocated):
