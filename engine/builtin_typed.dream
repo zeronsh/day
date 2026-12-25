@@ -271,7 +271,7 @@ fn walks_plainly(mut vm: Vm, v: Value, how: Value) -> bool
         if !is_quick(how, quick.TYPED_VALUES) || view.is(OUTSIDE) { return false }
         return iteration_is_plain(mut vm)?
     }
-    is_plain_array(mut vm, v)?
+    v.array() is Some(o) && !o.is_sparse() && is_plain_array(mut vm, v)?
 }
 
 fn collected(mut vm: Vm, v: Value, how: Value) -> Gc<Object>
@@ -446,7 +446,7 @@ fn typed_from(mut vm: Vm, this: Value, args: [Value]) -> Value
             if is_big(view.elem) == is_big(elem) {
                 return copy_of(mut vm, elem, view, Link.none())?.value()
             }
-        } else if from.array() is Some(o) && !o.is_sparse() {
+        } else if from.array() is Some(o) {
             let list = vm.array_of(o.values())?
             let to = made_long(mut vm, this, list.count())?
             store_values(mut vm, to, list)?
