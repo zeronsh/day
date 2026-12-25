@@ -98,6 +98,8 @@ pub fn vm_taken(home: usize) -> Vm { raw.taken_out<Vm>(home as u64) }
 fn registers_told(mut registers: Registers) { own_registers(addr_of_mut(mut registers)) }
 
 pub fn embed_new() -> usize {
+    let mine = own_words()
+    if raw.load_nth<u64>(mine, OWN_HIGH) == 0 && thread_bounds(mine).high == 0 { return 0 }
     let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
     let home = vm_home(more, sharing, registers_told)
     if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }

@@ -89,6 +89,25 @@ static void signals_untouched(void) {
 }
 #endif
 
+#ifdef __linux__
+#include <errno.h>
+extern void *dlsym(void *, const char *);
+static _Thread_local int refusals;
+int pthread_getattr_np(pthread_t thread, pthread_attr_t *into) {
+	if (refusals) { refusals--; return ENOMEM; }
+	void *const next = (void *)-1l;
+	int (*own)(pthread_t, pthread_attr_t *) = (int (*)(pthread_t, pthread_attr_t *))dlsym(next, "pthread_getattr_np");
+	return own(thread, into);
+}
+static void *without_memory(void *data) {
+	refusals = 9;
+	CHECK(!day_new() || refusals == 9);
+	refusals = 0;
+	CHECK(once() == expected);
+	return data;
+}
+#endif
+
 int main(void) {
 	remember_signals();
 	expected = once();
@@ -96,6 +115,9 @@ int main(void) {
 	for (int i = 0; i < 8; i++) CHECK(pthread_create(threads + i, NULL, independent, NULL) == 0);
 	for (int i = 0; i < 8; i++) pthread_join(threads[i], NULL);
 
+#ifdef __linux__
+	on_thread(without_memory, NULL, 0);
+#endif
 	day_vm *vm = day_new();
 	eval(vm, "var count = 0");
 	size_t sizes[] = {0, 512 << 10, 8 << 20, 256 << 10, 64 << 20};
