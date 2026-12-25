@@ -34,7 +34,6 @@ use layout.{
 }
 use member_table.{GLOBAL_LIST, SPACE_NAMES, TITLES, Title, list_put, listed}
 use native.{Member, constructor_unbuilt, key_named, members, needs_new, nothing_much, unbuilt}
-use platform.stack_wipe
 use protos
 use protos.PROTOS
 use shape.{CONFIGURABLE, HIDDEN, ool_cap_for}
@@ -735,10 +734,9 @@ test "what is kept to write and to bind faster holds no object" {
     if try realm_open(mut vm) is Err(_) { panic("no realm") }
     var hidden = [0u64; 4]
     for i in 0..4 { hidden[i] = seen_above(mut vm) catch { _ => panic("no memory") } }
-    let _ = stack_wipe<4096>()
+    vm.heap.stack_base = 0
     collect(mut vm)
     collect(mut vm)
-    let left = hidden.iter().filter(|at| vm.heap.is_marked(~at)).count()
-    expect left <= 1
+    expect hidden.iter().filter(|at| vm.heap.is_marked(~at)).count() == 0
     vm.close()
 }
