@@ -64,7 +64,7 @@ case $kind in
       *)
         ld=$(first ld.lld ld); objcopy=$(first llvm-objcopy objcopy)
         "$ld" -r "$work/dream.o" "$work/own.o" "$work/older.o" -o "$out/lib.o"
-        "$objcopy" -w --keep-global-symbol='day_*' "$out/lib.o" ;;
+        "$objcopy" -w --keep-global-symbol='day_*' --strip-symbol='$[xd]*' "$out/lib.o" ;;
     esac ;;
   *) echo "unknown kind $kind" >&2; exit 2 ;;
 esac
