@@ -191,6 +191,20 @@ static void fork_made_this(void) {
 	bell_made();
 	watch.lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
 }
+#ifdef __linux__
+extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *) __attribute__((weak));
+extern void __cxa_finalize(void *) __attribute__((weak));
+static char forks;
+__attribute__((destructor)) static void forks_end(void) {
+	if (watch.survives_forks && __register_atfork && __cxa_finalize) __cxa_finalize(&forks);
+}
+#endif
+static bool forks_heard(void) {
+#ifdef __linux__
+	if (__register_atfork) return __register_atfork(fork_begins, fork_ends, fork_made_this, &forks) == 0;
+#endif
+	return pthread_atfork(fork_begins, fork_ends, fork_made_this) == 0;
+}
 
 static void rest(int64_t nanos) {
 	if (nanos < 0) {
@@ -250,7 +264,7 @@ static bool begun(void) {
 	pthread_attr_t attributes;
 	sigset_t all, before;
 	if (!watch.survives_forks) {
-		if (pthread_atfork(fork_begins, fork_ends, fork_made_this) != 0) return false;
+		if (!forks_heard()) return false;
 		bell_made();
 		watch.survives_forks = true;
 	}

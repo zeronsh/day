@@ -136,19 +136,26 @@ try() {
   ways=
   if [ -n "$static" ]; then
     ways=host-static
-    $cc -O1 -Iinclude tests/embed/host.c "$out/lib/$static" $extra -o "$work/host-static.exe"
+    $cc -O1 -DBUDGET=2000 -Iinclude tests/embed/host.c "$out/lib/$static" $extra -o "$work/host-static.exe"
   fi
   if [ -n "$shared" ]; then
     ways="$ways host-shared"
     case $1 in
-      windows-*) cp "$out/bin/$shared" "$work"; $cc -O1 -Iinclude tests/embed/host.c "$out/lib/day.lib" -o "$work/host-shared.exe" ;;
-      *) $cc -O1 -Iinclude tests/embed/host.c -L"$out/lib" -lday -Wl,-rpath,"$here/$out/lib" -o "$work/host-shared.exe" ;;
+      windows-*) cp "$out/bin/$shared" "$work"; $cc -O1 -DBUDGET=2000 -Iinclude tests/embed/host.c "$out/lib/day.lib" -o "$work/host-shared.exe" ;;
+      *) $cc -O1 -DBUDGET=2000 -Iinclude tests/embed/host.c -L"$out/lib" -lday -Wl,-rpath,"$here/$out/lib" -o "$work/host-shared.exe" ;;
     esac
   fi
   for way in $ways; do
     $run "$work/$way.exe" 2>&1 | tr -d '\r' > "$work/$way.log" || true
     cmp -s "$work/$way.log" tests/embed/host.out || { diff tests/embed/host.out "$work/$way.log" | head; echo "$1: FAILED $way"; return 1; }
   done
+  case $engine-$1 in dream-*-musl) ;; dream-*)
+    guest="$here/$out/lib/$shared"; link="-ldl -lpthread -lm"
+    case $1 in windows-*) guest=$shared link="-static -lpthread" ;; esac
+    $cc -O1 -Iinclude tests/embed/guest.c $link -o "$work/guest.exe"
+    (cd "$work" && timeout 100 $run ./guest.exe "$guest") > "$work/guest.log" 2>&1 || { tail -5 "$work/guest.log"; echo "$1: FAILED guest"; return 1; }
+    ways="$ways guest" ;;
+  esac
   echo "$1: $(tail -1 "$work/smoke.log"), $ways ok"
 }
 
