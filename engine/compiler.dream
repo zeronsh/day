@@ -20,8 +20,8 @@ use peephole.{Arrivals, HOLDS_FLOATS, TRAITS, fuse_pairs, peephole}
 use pool.{Index, Pool, Run}
 use resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
 use unit.{
-    ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL, FRESH, Function, GENERATOR, HOLE, Handler, METHOD,
-    MODULE, NONE, NO_CONSTRUCT, STRICT, ARROW, Span, UNDEFINED, USES_NEW_TARGET, Unit, Upvalue,
+    ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL, FRESH, Function, GENERATOR, HOLE, Handler, Kind,
+    METHOD, MODULE, NONE, NO_CONSTRUCT, STRICT, ARROW, Span, UNDEFINED, USES_NEW_TARGET, Unit, Upvalue,
     UPVALUE_LAST
 }
 
@@ -371,18 +371,20 @@ impl Compiler {
     @noinline
     pub fn is_index_name(self, name: Name) -> bool { is_index(self.r.tree.name_bytes(name)) }
 
-    fn fresh_text(mut self, text: Text) -> Constant
+    @noinline
+    fn fresh_text(mut self, text: Text, kind: Kind) -> Constant
         needs Alloc
+        requires kind as u64 >= 4
     {
         self.unit.texts.push(text)
-        Constant.of(String, FRESH + self.unit.texts.len as u32 - 1)
+        Constant.of(kind, FRESH + self.unit.texts.len as u32 - 1)
     }
     pub fn text_value(mut self, text: Text) -> Constant
         needs Alloc
     {
-        if text.len as usize > MOST_INTERNED { return self.fresh_text(text) }
+        if text.len as usize > MOST_INTERNED { return self.fresh_text(text, Kind.String) }
         let name = self.r.tree.names.intern_text(text)
-        if self.is_index_name(name) { self.digits(name) } else { Constant.of(Atom, name.at) }
+        self.name_value(name)
     }
     pub fn listed_text(mut self, text: Text) -> Constant
         needs Alloc
@@ -391,8 +393,7 @@ impl Compiler {
         if bytes.len < 2 || bytes.len > MOST_INTERNED || bytes[0] -% 48 <= 9 {
             return self.text_value(text)
         }
-        self.unit.texts.push(text)
-        Constant.of(Atom, FRESH + self.unit.texts.len as u32 - 1)
+        self.fresh_text(text, Kind.Atom)
     }
     pub fn spelled(mut self, name: Name) -> Name
         needs Alloc
@@ -411,15 +412,14 @@ impl Compiler {
         needs Alloc
     {
         if self.r.tree.name_bytes(name).len <= MOST_INTERNED { return self.name_value(name) }
-        let text = self.r.tree.names.text_of(name)
-        self.fresh_text(text)
+        self.digits(name)
     }
     fn digits(mut self, name: Name) -> Constant
         needs Alloc
     {
         if self.r.tree.name_bytes(name).len == 1 { return Constant.of(String, name.at) }
         let text = self.r.tree.names.text_of(name)
-        self.fresh_text(text)
+        self.fresh_text(text, Kind.String)
     }
     @noinline
     pub fn name_k(mut self, name: Name) -> u32

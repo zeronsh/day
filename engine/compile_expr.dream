@@ -128,11 +128,10 @@ impl Compiler {
                 let text = self.text_at(self.r.tree.item(parts, 0))
                 Some(self.text_value(text))
             }
-            Unary { .. } => {
+            Unary { .. } | Binary { .. } => {
                 if self.is_undefined(x) { return Some(UNDEFINED) }
                 Some(Constant.number(self.r.const_number(x)?))
             }
-            Binary { .. } => Some(Constant.number(self.r.const_number(x)?))
             _ => None
         }
     }
@@ -1738,8 +1737,7 @@ impl Compiler {
         match what {
             Num { .. } | Str { .. } | Undefined | Null | True | False => true
             Ident { .. } => self.is_undefined(x) || self.r.known_literal(x).is_some()
-            Unary { .. } => self.is_undefined(x) || self.r.const_number(x) is Some(_)
-            Binary { .. } => self.r.const_number(x) is Some(_)
+            Unary { .. } | Binary { .. } => self.is_undefined(x) || self.r.const_number(x) is Some(_)
             _ => false
         }
     }
@@ -1948,15 +1946,6 @@ impl Compiler {
         self.emit_bc(TemplateObj, dst, k)
     }
 
-    @noinline
-    fn is_plain_literal(self, x: Id) -> bool {
-        x.is_none() ||
-            self.what(x) is Str { .. } ||
-            !(self.what(x) is Paren { .. }) && self.is_const_expr(x) ||
-            self.is_undefined(x) ||
-            self.r.const_number(x) is Some(_)
-    }
-
     fn is_spread(self, x: Id) -> bool { self.what(x) is Spread { .. } }
 
     pub fn gen_array(mut self, items: List, dst: u32)
@@ -1965,7 +1954,11 @@ impl Compiler {
         let n = self.r.tree.count(items)
         if n >= 4 && self.g.k.len + n < MOST_LITERAL_K {
             var i = 0usize
-            while i < n && self.is_plain_literal(self.r.tree.item(items, i)) { i += 1 }
+            while i < n {
+                let item = self.r.tree.item(items, i)
+                if item.is_some() && !self.is_const_expr(item) { break }
+                i += 1
+            }
             if i == n {
                 let k = self.g.k.len as u32
                 for i in 0..n {
