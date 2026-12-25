@@ -152,13 +152,18 @@ pub fn iterator_step(mut vm: Vm, iter: Value, next: Value) -> Value
     outcome_open(mut vm, r)?
 }
 
+@inline
+pub fn is_outcome(vm: Vm, o: Gc<Object>) -> bool {
+    vm.shapes.outcome.get() is Some(s) && o.cell.shape == vm.shape_id(s)
+}
+
 pub fn outcome_open(mut vm: Vm, r: Value) -> Value
     fails Thrown
 {
     let Some(o) = r.object() else {
         fail type_error(mut vm, "Iterator result %v is not an object", r)
     }
-    if vm.shapes.outcome.get() is Some(s) && o.cell.shape == vm.shape_id(s) {
+    if is_outcome(vm, o) {
         let it: Gc<Outcome> = o.to()
         return if it.done.truthy() { DONE } else { it.value }
     }

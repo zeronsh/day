@@ -6,7 +6,7 @@ use calls.{
     STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_instead,
     op_unwind, place_of, stack_low, too_deep
 }
-use cursor.outcome
+use cursor.{is_outcome, outcome}
 use elements.nothing
 use frame.{Pc, Regs, table_of}
 use gc.{alloc_headed, barrier_cell, keep_no_more}
@@ -46,6 +46,7 @@ pub const RETURNS: u8 = 3
 pub const DRAINS: u8 = 4
 const RETURNED: u8 = 5
 const THREW: u8 = 6
+const HANDS_ON: u8 = 7
 
 pub const NEXT: u8 = 0
 pub const THROW: u8 = 1
@@ -296,6 +297,7 @@ fn op_gen_delegate() {
 
 fn leaf_of(mut vm: Vm, root: Gc<Generator>) -> Gc<Generator>? {
     var leaf = root
+    if root.wait == HANDS_ON { return None }
     if vm.delegation.root.bits == root.bits && vm.delegation.leaf.get() is Some(known) {
         if known.state <= SUSPENDED { leaf = known }
     }
@@ -328,14 +330,16 @@ fn delegate_enter(
     true
 }
 
-fn delegate_settle(mut vm: Vm, r: Regs, v: Value, thrown: bool) {
+fn delegate_settle(mut vm: Vm, r: Regs, v: Value, wait: u8) {
     let leaf = owner_of(r)
     let root: Gc<Generator> = Gc.at(r.link(8).bits)
-    leaf.now().state = ENDED
-    leaf.now().wait = if thrown { THREW } else { RETURNED }
-    leaf.now().n_regs = 1
-    leaf.registers().set(0, v)
-    barrier_cell(mut vm, leaf.cell())
+    leaf.now().wait = wait
+    if wait != HANDS_ON {
+        leaf.now().state = ENDED
+        leaf.now().n_regs = 1
+        leaf.registers().set(0, v)
+        barrier_cell(mut vm, leaf.cell())
+    }
     let parent: Gc<Generator> = Gc.at(leaf.next.bits)
     leaf.now().next = Link.none()
     vm.delegation = Delegation { root: root.link(), leaf: parent.link() }
@@ -384,6 +388,10 @@ pub fn generator_resume(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Val
     fails Thrown
 {
     if is_running(vm, g) { fail type_error(mut vm, "Generator is already running") }
+    if g.wait == HANDS_ON {
+        g.now().wait = NO_WAIT
+        return g.registers().get(g.pc.site().b())
+    }
     if g.state == START && kind != NEXT { g.end() }
     if g.state != ENDED { return generator_run(mut vm, g, kind, v)? }
     let (held, wait) = (g.registers().get(0), g.wait)
@@ -539,7 +547,12 @@ fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
     g.now().state = SUSPENDED
     g.now().raw = i.has_x()
     if place < ENTRIES_END { return exit_with(mut vm, r, v) }
-    if place == DELEGATE { root_rests(r) }
+    if place == DELEGATE {
+        if i.has_x() && v.object() is Some(o) && !is_outcome(vm, o) {
+            return delegate_settle(mut vm, r, v, HANDS_ON)
+        }
+        root_rests(r)
+    }
     deliver(mut vm, r, v, false, i.has_x())?
 }
 
@@ -629,7 +642,7 @@ fn finish(mut vm: Vm, r: Regs, v: Value)
         promise_resolve(mut vm, Gc.at(g.owner.bits), v)?
         return leave(mut vm, r)
     }
-    if is_at(r, DELEGATE) { return delegate_settle(mut vm, r, v, false) }
+    if is_at(r, DELEGATE) { return delegate_settle(mut vm, r, v, RETURNED) }
     g.end()
     if is_at(r, INLINE) { return deliver(mut vm, r, v, true, false)? }
     exit_with(mut vm, r, v)
@@ -694,7 +707,7 @@ fn give_up(mut vm: Vm, r: Regs, is_async: bool, generates: bool) -> bool
     }
     if is_at(r, DELEGATE) {
         let reason = exception_take(mut vm)
-        delegate_settle(mut vm, r, reason, true)
+        delegate_settle(mut vm, r, reason, THREW)
         return true
     }
     g.end()
