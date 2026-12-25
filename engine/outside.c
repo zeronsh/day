@@ -363,6 +363,3 @@ static bool fits(void) { return true; }
 #define UNFIT NULL
 #endif
 __attribute__((visibility("default"))) const char *day_new_error(void) { return fits() ? "a VM could not be created" : UNFIT; }
-
-int own_quiet(void) { return 0; }
-int own_quietly(void) { return 0; }

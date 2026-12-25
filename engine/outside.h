@@ -27,5 +27,3 @@ void own_uncalm(uint64_t was);
 void own_end(void);
 void own_registers(void *into);
 uint64_t own_blank(void);
-int own_quiet(void);
-int own_quietly(void);

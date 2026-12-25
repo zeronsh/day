@@ -8,7 +8,7 @@ first() { for tool in "$@"; do ! command -v "$tool" || return 0; done; echo "eng
 ar=$(first ar llvm-ar)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-c() { $cc -O2 -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
+c() { $cc -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
 shared() { case $target in *-macos) $cc -dynamiclib "$@" ;; *) $cc -shared "$@" ;; esac; }
 compiled() {
   "$dream" build -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} "--target=$target" "--library-path=$work" "$1" -o "$work/made.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
@@ -29,7 +29,8 @@ settled() {
   case $target in
     *-macos)
       grep -q ownsync "$work/older.o" || return 0
-      renamed 's/\0_os_sync_(?=wa)/\0_ownsync_/g; s/(\x32\0\0\0\x18\0\0\0\x01\0\0\0)\0\0\x0e\0/$1\0\0\x0b\0/' ;;
+      renamed 's/\0_os_sync_(?=wa)/\0_ownsync_/g == 4 or die "the runtime waits and wakes in another way\n"'
+      renamed 's/(\x32\0\0\0\x18\0\0\0\x01\0\0\0)\0\0\x0e\0/$1\0\0\x0b\0/g == 1 or die "the object asks for another macOS\n"' ;;
     *) renamed 's/\0__cxa_thread_atexit_impl\0/\0own_called_at_thread_end\0/ == 1 or die "the runtime hears the end of a thread in another way\n"' ;;
   esac
 }
@@ -55,13 +56,9 @@ case $kind in
     case $target in *-macos) stub=libday_own.dylib ;; *) stub=libday_own.so ;; esac
     shared -O2 -fPIC outside.c older.c -o "$work/$stub"
     compiled library.dream
-    case $target in
-      *-macos) renamed 's/\0_sigaction\0/\0_own_quiet\0/g; s/\0_sigaltstack\0/\0_own_quietly\0/g'; shorter; settled ;;
-      *)
-        shorter
-        settled
-        case $target in x86_64-*) renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' ;; esac ;;
-    esac
+    shorter
+    settled
+    case $target in x86_64-*) renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' ;; esac
     case $target in
       *-macos) cp "$work/dream.o" "$out/lib.o"; cp "$work/own.o" "$work/older.o" "$out" ;;
       *)

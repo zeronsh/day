@@ -8,13 +8,13 @@ void day_program(int, size_t);
 #include <dlfcn.h>
 
 #define EACH(X) \
-	X(__error) X(_exit) X(_tlv_atexit) X(abort) X(alarm) X(clock_gettime_nsec_np) X(close) X(dup2) X(fork) \
-	X(getcwd) X(getentropy) X(getenv) X(getrlimit) X(lseek) X(madvise) X(mmap) X(mprotect) X(munmap) \
+	X(__error) X(_exit) X(_tlv_atexit) X(abort) X(clock_gettime_nsec_np) X(close) X(dup2) X(fork) \
+	X(getcwd) X(getentropy) X(getenv) X(getrlimit) X(lseek) X(mach_task_self) X(madvise) X(mmap) X(mprotect) X(munmap) \
 	X(nanosleep) X(openat) X(os_sync_wait_on_address) X(os_sync_wait_on_address_with_timeout) \
 	X(os_sync_wake_by_address_all) X(os_sync_wake_by_address_any) X(pread) X(pthread_attr_destroy) \
 	X(pthread_attr_init) X(pthread_attr_setstack) X(pthread_create) X(pthread_get_stackaddr_np) \
 	X(pthread_get_stacksize_np) X(pthread_join) X(pthread_key_create) X(pthread_key_delete) \
-	X(pthread_self) X(pthread_setspecific) X(read) X(sigaction) X(sigaltstack) X(strlen) X(wait4) X(write) \
+	X(pthread_self) X(pthread_setspecific) X(read) X(setitimer) X(sigaction) X(sigaltstack) X(vm_region_64) X(wait4) X(write) \
 	X(__ulock_wait2) X(__ulock_wake)
 #define TEXT(name) #name "\0"
 #define ONE(name) + 1
@@ -26,11 +26,11 @@ __asm__(".section __TEXT,__text,regular,pure_instructions\n.p2align 3\n_late_ent
 	"Llate_go: adr x16, Llate_entries\nsub x17, x17, x16\n"
 	"adrp x16, _late_places@PAGE\nadd x16, x16, _late_places@PAGEOFF\nadd x16, x16, x17\n"
 	"ldr x17, [x16]\ncbz x17, 1f\nbr x17\n"
-	"1: stp x29, x30, [sp, #-64]!\nmov x29, sp\n"
-	"stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\n"
+	"1: stp x29, x30, [sp, #-80]!\nmov x29, sp\n"
+	"stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\nstp x6, x7, [sp, #64]\n"
 	"mov x0, x16\nbl _late_find\nmov x17, x0\n"
-	"ldp x0, x1, [sp, #16]\nldp x2, x3, [sp, #32]\nldp x4, x5, [sp, #48]\n"
-	"ldp x29, x30, [sp], #64\nbr x17\n");
+	"ldp x0, x1, [sp, #16]\nldp x2, x3, [sp, #32]\nldp x4, x5, [sp, #48]\nldp x6, x7, [sp, #64]\n"
+	"ldp x29, x30, [sp], #80\nbr x17\n");
 
 __attribute__((used, visibility("hidden"))) void *late_find(void **place) {
 	const volatile char *name = EACH(TEXT);

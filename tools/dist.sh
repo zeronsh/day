@@ -124,7 +124,7 @@ try() {
   out=$dist/day-$1; work=$dist/work/$1; run=
   case $1 in
     linux-arm64*) [ "$(uname -m)" = aarch64 ] || run="qemu-aarch64-static -L ${DAY_SYSROOT:-/usr/aarch64-linux-gnu}" ;;
-    windows-*) run=wine; export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$HOME/.cache/day-engines/wine}"; wineboot -u > /dev/null 2>&1 || true; wineserver -w || true; wineserver -p300 || true ;;
+    windows-*) run=wine; export WINEDEBUG=-all WINEPREFIX="${WINEPREFIX:-$HOME/.cache/day-engines/wine}"; mkdir -p "$WINEPREFIX"; wineboot -u > /dev/null 2>&1 || true; wineserver -w || true; wineserver -p300 || true ;;
     macos-*) [ "$(uname)" = Darwin ] || { echo "$1: built, not run"; return 0; } ;;
   esac
   [ -z "$run" ] || export SMOKE_SECONDS="${SMOKE_SECONDS:-90}"
