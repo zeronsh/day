@@ -1,7 +1,7 @@
 use platform.on_arm
 use regexp_code.{
-    TEXT_WORDS, PAGED, PAGE_WORDS, RANGED, RANGES_TELL, SET_WORDS, WIDE_BIT, Words, high_half,
-    low_half
+    TEXT_WORDS, PAGED, PAGE_WORDS, FAR_COUNT, FAR_LANES, RANGED, RANGES_TELL, SET_WORDS, WIDE_BIT,
+    Words, far_place, high_half, low_half
 }
 use near.ahead
 use raw.{load, load_lanes, load_nth}
@@ -65,13 +65,6 @@ pub fn in_wide(set: Words, c: u32) -> bool {
 }
 
 @inline
-pub fn edge_words(head: u64) -> usize {
-    let count = (head >> 16) as usize % 0x1_0000
-    let edges = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { (count + 7) / 8 * 2 }
-    edges + if head & RANGED != 0 { 1 } else { 0 }
-}
-
-@inline
 pub fn in_set(set: Words, c: u32) -> bool {
     if c < 256 { in_low(set, c) } else { in_wide(set, c) }
 }
@@ -80,18 +73,23 @@ pub fn in_set(set: Words, c: u32) -> bool {
 pub fn in_points(set: Words, c: u32) -> bool {
     if c < 0x1_0000 { return in_set(set, c) }
     let head = set.word(4)
-    let table = set.on(SET_WORDS + edge_words(head))
-    var (low, left) = (0u64, head >> 32)
+    let table = set.on(far_place(head))
+    var (low, left) = (0u64, head >> FAR_COUNT)
     if left == 0 { return false }
-    while left > 1
+    while left > FAR_LANES as u64
         decreases left
     {
         let half = left / 2
         low +%= if whole_word(table, low +% half -% 1) <= c { half } else { 0 }
         left -%= half
     }
-    low +%= (whole_word(table, low) <= c) as u64
-    low % 2 == 1
+    let next = table.at +% low *% 4
+    let (near, far): (Simd<i32, 4>, Simd<i32, 4>) = (load_lanes(next), load_lanes(next +% 16))
+    let past: Simd<i32, 4> = Simd.splat(c as i32 +% 1)
+    let near: Simd<u8, 16> = near.lanes_lt(past).view_as()
+    let far: Simd<u8, 16> = far.lanes_lt(past).view_as()
+    let below = Hits.of(near.evens(far)).run(0) / 2
+    (low as usize +% below) % 2 == 1
 }
 
 @inline

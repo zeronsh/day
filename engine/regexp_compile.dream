@@ -3,10 +3,10 @@ use raw.{items_at, place, put_new, room_at}
 use std.intrinsics.size_of
 use regexp_code.{
     ANY_COUNT, BOUNDARY_FOLDED, Direct, END_BIT, LEADING, LEAD_STOPS, MARKS_BODY, OPENS_BODY,
-    MOST_CODE, NOT_BOUNDARY, Op, ALL_WIDE, PAGED, RANGED, RANGES_TELL, HEADER, Header, PEEK_BEHIND,
-    PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED, REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE,
-    RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT, WORD_BITS, MOST_REGISTERS, UNSET, apart,
-    both, ins, register
+    MOST_CODE, FAR_COUNT, FAR_LANES, FAR_LAST, NOT_BOUNDARY, Op, ALL_WIDE, PAGED, RANGED,
+    RANGES_TELL, HEADER, Header, PEEK_BEHIND, PEEK_NOT, POINTS, REFER_BEHIND, REFER_FOLDED,
+    REFER_POINTS, REFER_WIDE, RUN_EXCLUSIVE, RUN_GREEDY, RUN_GREEDY_POINTS, RUN_LAZY, WIDE_BIT,
+    WORD_BITS, MOST_REGISTERS, UNSET, apart, both, ins, register
 }
 use regexp_parse.{
     BEHIND, CLOSED, ENDLESS, FOLD, GREEDY, Kind, LINES, NEGATED, NONE, Node, Tree, more
@@ -794,7 +794,7 @@ impl Builder {
         }
         let far = far.view()
         var words: Vec<u64> = [bits.low[0], bits.low[1], bits.low[2], bits.low[3], 0, 0]
-        var head = bits.edge | RANGED | (far.len as u64) << 32
+        var head = bits.edge | RANGED | (far.len as u64) << FAR_COUNT
         if tells { head |= RANGES_TELL }
         if near.len > 16 {
             let blocks = add_pages(mut words, edges)
@@ -815,8 +815,9 @@ impl Builder {
                 words.push(word)
             }
         }
-        words[4] = head
+        words[4] = head | (words.len as u64) << 32
         for pair in far.chunks(2) { if pair is [low, end] { words.push(both(low, end)) } }
+        if far.len > 0 { words.extend([both(FAR_LAST, FAR_LAST); FAR_LANES / 2 - 1]) }
         self.keep(words)
     }
     @cold

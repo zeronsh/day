@@ -1,10 +1,10 @@
 use regexp.compiled
 use regexp_code.{
-    ANY_COUNT, HEADER, LEAD_STOPS, MARKS_BODY, OPENS_BODY, Op, PAGED, Program, REGISTERS,
-    RUN_EXCLUSIVE, RUN_LAZY, SET_WORDS, TEXT_WORDS, field_a, high_half, low_half
+    ANY_COUNT, HEADER, LEAD_STOPS, MARKS_BODY, OPENS_BODY, Op, PAGED, PAGE_WORDS, RANGED, Program,
+    REGISTERS, RUN_EXCLUSIVE, RUN_LAZY, SET_WORDS, TEXT_WORDS, FAR_COUNT, FAR_LANES, far_place,
+    field_a, high_half, low_half
 }
 use regexp_compile.CAPTURES
-use regexp_scan.edge_words
 
 const DISPATCHED: usize = 258
 const PAIR: usize = 3
@@ -56,7 +56,10 @@ impl Walk {
         self.has(x, SET_WORDS)
         let head = self.word(x + 4)
         let count = (head >> 16) as usize % 0x1_0000
-        self.has(x, SET_WORDS + edge_words(head) + (high_half(head) + 1) / 2)
+        let near = if head & PAGED != 0 { PAGE_WORDS + count * 4 } else { count.div_ceil(8) * 2 }
+        self.has(x, SET_WORDS + near + if head & RANGED != 0 { 1 } else { 0 })
+        let far = (head >> FAR_COUNT) as usize
+        if far > 0 { self.has(x, far_place(head) + far.div_ceil(2) + FAR_LANES / 2 - 1) }
         if head & PAGED != 0 {
             for page in 0..256usize {
                 let entry = self.word(x + SET_WORDS + page / 8) >> (page % 8 * 8) as u32 & 255
