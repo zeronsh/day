@@ -103,6 +103,7 @@ bool model_ended(uint32_t i) { return atomic_load_explicit(&boxes[i].ended, memo
 #define pthread_join(t, r) joined_with(t)
 #define sched_yield() bridge.aside()
 #define pthread_atfork(before, parent, child) ((void)(before), (void)(parent), (void)(child), 0)
+#define __register_atfork never_registered
 #define clock_gettime(c, t) clock_told(t)
 #define syscall(n, at, ...) bridge.wake((uint64_t)(at), INT_MAX)
 
