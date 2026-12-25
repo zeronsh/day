@@ -12,7 +12,7 @@ use scratch.{rooms_drop, rooms_keep_one}
 use sharing.{HOME, Lent}
 use spare_rooms.{blank, spare_rooms}
 use layout.Thrown
-use platform.{Bounds, Registers, on_windows, stack_bounds}
+use platform.{Bounds, Registers, on_windows, stack_bounds, stack_wipe}
 use raw
 use roots.ran_out
 use mark.mark_range
@@ -101,10 +101,12 @@ pub fn embed_new() -> usize {
     let mine = own_words()
     if raw.load_nth<u64>(mine, OWN_HIGH) == 0 && thread_bounds(mine).high == 0 { return 0 }
     let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
+    stack_wipe<2048>()
     let home = vm_home(more, sharing, registers_told)
     if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
 }
 
+@noinline
 fn set_up(mut vm: Vm) -> bool {
     let home = place_of(vm) as usize
     stop_open(mut vm)
@@ -297,7 +299,7 @@ fn turn_far(mut vm: Vm, mine: u64) -> usize {
 }
 
 pub fn host_forgotten(mut vm: Vm) {
-    if vm.embed.depth == 1 { vm.heap.stack_base = here() as u64 / 16 * 16 }
+    if vm.embed.depth == 1 { vm.heap.stack_base = 0 }
 }
 
 @noinline

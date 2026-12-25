@@ -474,7 +474,7 @@ fn a_waiting_function_keeps_only_its_own() {
             vm.collect();
             vm.memory_used()
         });
-        assert!(used.iter().filter(|used| **used >= 1 << 20).count() <= 1, "{used:?} bytes are kept by {start}");
+        assert!(used.iter().all(|used| *used < 1 << 20), "{used:?} bytes are kept by {start}");
     }
 }
 

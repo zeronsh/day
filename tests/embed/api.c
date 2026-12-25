@@ -577,6 +577,20 @@ static void frozen(day_vm *vm) {
 	day_free(traps);
 }
 
+__attribute__((noinline)) static void paint(int byte) {
+	char area[200000];
+	memset(area, byte, sizeof area);
+	__asm__ volatile("" : : "r"(area) : "memory");
+}
+
+static void nothing_old(void) {
+	paint(0xa5);
+	day_vm *vm = day_new();
+	const unsigned char *bytes = (const unsigned char *)vm;
+	for (size_t at = 0; at < 0x8000; at++) CHECK(bytes[at] != 0xa5 || bytes[at + 1] != 0xa5 || bytes[at + 2] != 0xa5);
+	day_free(vm);
+}
+
 int main(int count, char **arguments) {
 	void (*tests[])(day_vm *) = {values, properties, running, functions, host_objects, scopes, promises, modules, buffers, visits, exchange, crowds, limits, frozen, idle, quiet};
 	size_t total = sizeof tests / sizeof *tests;
@@ -586,6 +600,7 @@ int main(int count, char **arguments) {
 		day_free(vm);
 		CHECK(points == 0);
 	} else {
+		nothing_old();
 		day_vm *shared = day_new();
 		CHECK(shared);
 		for (size_t i = 0; i < total; i++) tests[i](shared);
