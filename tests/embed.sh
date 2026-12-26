@@ -35,7 +35,7 @@ for v in $variants; do
   [ "$v" != shared ] || echo shared-guest
   for t in api misuse threads together host interrupt saved edges rest hostile; do echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
-  for i in 0 1 2 3 4 5 6; do echo "$v-nested $i"; done
+  for i in 0 1 2 3 4 5 6 7; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; echo "$v-damaged ${i}0000000 10000"; echo "$v-damaged +${i}0000000 10000"; done
   for i in 1 2; do echo "$v-chaos $i 5000"; echo "$v-sequence $i 10000"; done
   i=0; while [ $i -lt $shards ]; do echo "$v-interrupt $i $shards"; i=$((i + 1)); done

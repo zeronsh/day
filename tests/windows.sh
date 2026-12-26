@@ -29,7 +29,7 @@ echo 'const all = []; for (let i = 0; i < 300000; i++) all.push({ x: i });' > "$
   echo "-|guest.exe"
   for t in api misuse threads together interrupt saved hostile; do echo "-|$t.exe"; echo "-|static-$t.exe"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "-|api.exe $i"; done
-  for i in 0 1 2 3 4 5; do echo "-|nested.exe $i"; echo "-|static-nested.exe $i"; done
+  for i in 0 1 2 3 4 5 6 7; do echo "-|nested.exe $i"; echo "-|static-nested.exe $i"; done
   for i in 1 2; do echo "-|chaos.exe $i 5000"; echo "-|sequence.exe $i 10000"; done
   for i in 0 1 2 3 4 5 6 7; do echo "-|interrupt.exe $i 8"; done
   for shard in 0 1 2 3; do

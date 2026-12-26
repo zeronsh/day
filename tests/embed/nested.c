@@ -124,7 +124,9 @@ static day_value load(day_vm *vm, void *data, const char *name, const char *type
 	return day_string(vm, text, strlen(text));
 }
 static void loaders(void) {
+	char top;
 	day_vm *vm = day_new();
+	if (SMALL_STACKS && LOAD > 1) day_set_stack(vm, &top - (1 << 20), &top);
 	day_set_modules(vm, resolve, load, NULL);
 	day_value v = day_import(vm, "endless");
 	CHECK(day_typeof(vm, v) == DAY_EXCEPTION && is_text(vm, day_get(vm, day_take_exception(vm), "name"), "RangeError"));
@@ -182,13 +184,51 @@ static void narrowed(void) {
 #endif
 }
 
+enum { PAINTED = 24 << 10, OWN = 1 << 10, SHALLOW = 8 << 10, QUESTIONS = 12 };
+static void ask(day_vm *vm, const day_value *v, int question) {
+	static const day_class none;
+	double number;
+	switch (question) {
+		case 0: CHECK(day_typeof(vm, v[0]) == DAY_NUMBER); break;
+		case 1: CHECK(day_is_array(vm, v[1])); break;
+		case 2: CHECK(day_to_boolean(vm, v[0])); break;
+		case 3: CHECK(!day_is_interrupt(vm, v[1])); break;
+		case 4: CHECK(day_host_data(vm, v[1], &none) == NULL); break;
+		case 5: CHECK(day_promise_status(vm, v[2]) == DAY_FULFILLED); break;
+		case 6: CHECK(day_typeof(vm, day_promise_result(vm, v[2])) == DAY_NUMBER); break;
+		case 7: CHECK(day_to_number(vm, v[0], &number) && number == 7); break;
+		case 8: CHECK(day_set_time_limit(vm, 0)); break;
+		case 9: CHECK(day_heap_size(vm) > 0); break;
+		case 10: CHECK(!day_has_jobs(vm)); break;
+		case 11: day_close_scope(vm, day_open_scope(vm), day_undefined()); break;
+	}
+}
+__attribute__((noinline)) static long stack_asked(day_vm *vm, const day_value *v, int question) {
+	volatile unsigned char *top = __builtin_frame_address(0);
+	for (long i = OWN; i < PAINTED; i++) top[-i] = 0xa5;
+	ask(vm, v, question);
+	long used = PAINTED - 1;
+	while (used >= OWN && top[-used] == 0xa5) used--;
+	return used;
+}
+static void shallow(void) {
+	day_vm *vm = day_new();
+	day_value v[] = {day_number(7), eval(vm, "[1]"), eval(vm, "Promise.resolve(5)")};
+	for (int i = 0; i < 2 * QUESTIONS; i++) {
+		long used = stack_asked(vm, v, i % QUESTIONS);
+		if (used >= SHALLOW) fprintf(stderr, "question %d uses %ld bytes of stack\n", i % QUESTIONS, used);
+		CHECK(i < QUESTIONS || used < SHALLOW);
+	}
+	day_free(vm);
+}
+
 static void bounded(void) {
 	char top;
 	if (SMALL_STACKS) bounds(&top);
 }
 
 int main(int count, char **arguments) {
-	void (*tests[])(void) = {rounding, bounded, crossed, renewal, loaders, discarded, narrowed};
+	void (*tests[])(void) = {rounding, bounded, crossed, renewal, loaders, discarded, narrowed, shallow};
 	int total = sizeof tests / sizeof *tests;
 	for (int i = 0; i < total; i++) if (count < 2 || atoi(arguments[1]) == i) tests[i]();
 	puts("nested ok");
