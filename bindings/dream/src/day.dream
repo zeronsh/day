@@ -4,12 +4,14 @@ use std.c.{CStr, Foreign, Function, Outside}
 use std.cpu.{likely, unlikely}
 use std.intrinsics.{
     addr_of, addr_of_mut, align_of, atomic_add, dispose, foreign_closure, int_to_ptr, on_macos,
-    own_place, size_of, slice_from_raw, slice_ptr, thread_ptr
+    on_windows, own_place, size_of, slice_from_raw, slice_ptr, thread_ptr
 }
+use std.linux.{EFAULT, SYS_getpid, SYS_gettid, SYS_rt_sigprocmask, syscall}
 use std.lock.Lock
 use std.memory.{agreed, ready}
 use std.task.{OF_CORES, fiber_at, hold_still, move_again, task_here}
 use std.time.Duration
+use std.win32.GetCurrentThreadStackLimits
 
 foreign "day" {
     struct Hold { bits: u64 }
@@ -106,7 +108,7 @@ foreign "day" {
     fn day_promise_result(vm: usize, promise: Raw) -> Raw
 }
 
-foreign "System" {
+foreign "c" {
     fn bsearch(
         key: ptr<usize>,
         base: ptr<usize>,
@@ -115,6 +117,12 @@ foreign "System" {
         compare: foreign fn(ptr<usize>, ptr<usize>) -> i32
     ) -> usize
     fn pthread_self() -> usize
+    fn pthread_getattr_np(thread: usize, mut about: [u64; 8]) -> i32
+    fn pthread_attr_getstack(mut about: [u64; 8], mut from: usize, mut size: usize) -> i32
+    fn pthread_attr_destroy(mut about: [u64; 8]) -> i32
+}
+
+foreign "System" {
     fn pthread_get_stackaddr_np(thread: usize) -> usize
     fn pthread_get_stacksize_np(thread: usize) -> usize
     fn mach_task_self() -> u32
@@ -746,16 +754,64 @@ foreign fn stand(at: ptr<usize>, _: ptr<usize>) -> i32 {
 fn own_stack(moves: bool) -> Stack
     needs Foreign
 {
-    if !on_macos() { return Stack {} }
+    if !on_macos() && !moves { return Stack {} }
+    if on_windows() { return stack_of_thread() }
     var at = 0usize
     bsearch(addr_of_mut(mut at), addr_of_mut(mut at), 1, size_of<usize>(), stand)
-    let high = pthread_get_stackaddr_np(pthread_self())
-    if at < high && at >= high - pthread_get_stacksize_np(pthread_self()) { return Stack {} }
+    let given = stack_of_thread()
+    if at >= given.low && at < given.high { return Stack {} }
+    let found = if on_macos() { stack_in_region(at) } else { stack_by_pages(at) }
+    let end = if moves { at + FIRST_FRAMES } else { thread_ptr().address() }
+    Stack { low: found.low, high: if end > at && end < found.high { end } else { found.high } }
+}
+
+fn stack_of_thread() -> Stack
+    needs Foreign
+{
+    var (low, high) = (0usize, 0usize)
+    if on_macos() {
+        high = pthread_get_stackaddr_np(pthread_self())
+        low = high - pthread_get_stacksize_np(pthread_self())
+    } else if on_windows() {
+        GetCurrentThreadStackLimits(mut low, mut high)
+    } else if (syscall(SYS_gettid) catch { _ => 0 }) != (syscall(SYS_getpid) catch { _ => 0 }) {
+        var (about, size) = ([0u64; 8], 0usize)
+        pthread_getattr_np(pthread_self(), mut about)
+        pthread_attr_getstack(mut about, mut low, mut size)
+        pthread_attr_destroy(mut about)
+        high = low + size
+    }
+    Stack { low, high }
+}
+
+fn stack_by_pages(at: usize) -> Stack
+    needs Foreign
+{
+    const PAGE: usize = 4096
+    var low = at & ~(PAGE - 1)
+    let usual = low + PAGE - (8 << 20)
+    if may_read(usual) && !may_read(usual - PAGE) {
+        low = usual
+    } else {
+        while may_read(low - PAGE) { low -= PAGE }
+    }
+    Stack { low, high: usize.MAX }
+}
+
+fn may_read(at: usize) -> bool
+    needs Foreign
+{
+    syscall(SYS_rt_sigprocmask, usize.MAX, at, 0, 8) catch { e => return e.code() != EFAULT }
+    true
+}
+
+fn stack_in_region(at: usize) -> Stack
+    needs Foreign
+{
     let (low, size, may) = region_at(at)
     let (below, length, may_below) = region_at(low - 1)
     if may <= 0 || may_below != 0 || below + length != low { return Stack {} }
-    let end = if moves { at + FIRST_FRAMES } else { thread_ptr().address() }
-    Stack { low, high: if end > at && end < low + size { end } else { low + size } }
+    Stack { low, high: low + size }
 }
 
 fn region_at(at: usize) -> (usize, usize, i32)

@@ -15,6 +15,7 @@ const DEEP: [str] = [
     "(function f() \{ f() \})()",
     "(function f() \{ JSON.stringify(\{ toJSON: f \}) \})()",
     "(function f() \{ call(f) \})()",
+    "(function f(n) \{ if (n) call(() => f(n - 1)); else \{ apart(); f(1e9) \} \})(99)",
     "let a = []; for (let i = 0; i < 1e5; i++) a = [a]; a.flat(Infinity)"
 ]
 
@@ -35,6 +36,7 @@ fn made() -> Vm<App> from Alloc
 {
     var vm = Vm.new(App {}) catch { e => panic("{e}") }
     vm.function("call", move |js, args| Value(args.at(0).call(js, ())?)) catch { e => panic("{e}") }
+    vm.function("apart", move |_, _| { dig_apart(LIGHT); Nothing }) catch { e => panic("{e}") }
     vm
 }
 
@@ -100,6 +102,15 @@ fn main(given: [str])
     in_tasks(mut vm, sources)
     dig(mut vm, sources)
     on_cores(mut vm, sources)
+    threads(|mut t| {
+        t.start(|| {
+            provide Foreign = Outside {}
+            provide Alloc = SharedArena.new()
+            var vm = made()
+            on_cores(mut vm, LIGHT)
+            vm.close();
+        })
+    })
     dig(mut vm, sources)
     Out.println("{vm.close().rounds}")
 }
