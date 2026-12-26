@@ -53,6 +53,12 @@ fn turn(mut vm: Vm, full: bool) {
     if full { collect(mut vm) } else { collect_young(mut vm) }
 }
 
+@noinline
+fn laid(mut vm: Vm, hidden: u64) { put_word(vm.stack, hidden ^ HIDING) }
+
+@noinline
+fn still(vm: Vm, hidden: u64) -> bool { vm.heap.is_live(hidden ^ HIDING) }
+
 fn played(mut vm: Vm, change: usize)
     fails Thrown
 {
@@ -62,12 +68,12 @@ fn played(mut vm: Vm, change: usize)
     script_run(mut vm, b"change.js", CHANGES[change].bytes())?
     let was = vm.top
     vm.top = vm.stack + 8
-    put_word(vm.stack, hidden ^ HIDING)
+    laid(mut vm, hidden)
     turn(mut vm, true)
     put_word(vm.stack, 0)
     turn(mut vm, false)
     vm.top = was
-    expect !vm.heap.is_live(hidden ^ HIDING)
+    expect !still(vm, hidden)
     put_word((hidden ^ HIDING) + 8, Value.int(1).bits)
     script_run(mut vm, b"last.js", LAST.bytes())?
     let seen = Gc<Box>.at(global_slot(mut vm, b"seen")?).value
