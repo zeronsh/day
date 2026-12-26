@@ -1,4 +1,5 @@
 use convert.f64_to_int32
+use fuse.{Fuse, is_wide}
 use number.truncated
 use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
@@ -338,22 +339,22 @@ impl Two {
         settled(s.hi, s.lo + (self.lo + other.lo))
     }
     @inline
-    fn times(self, other: Two) -> Two {
+    fn times<const W: bool>(self, other: Two) -> Two {
         let p = self.hi * other.hi
-        Two { hi: p, lo: self.hi.mul_add(other.hi, -p) + (self.hi * other.lo + self.lo * other.hi) }
+        Two { hi: p, lo: self.hi.fuse<W>(other.hi, -p) + (self.hi * other.lo + self.lo * other.hi) }
     }
     @inline
-    fn over(self, other: Two) -> Two {
+    fn over<const W: bool>(self, other: Two) -> Two {
         let part = 1.0 / other.hi
         let q = self.hi * part
-        settled(q, ((-q).mul_add(other.hi, self.hi) + self.lo - q * other.lo) * part)
+        settled(q, ((-q).fuse<W>(other.hi, self.hi) + self.lo - q * other.lo) * part)
     }
     @inline
     fn scaled(self, by: f64) -> Two { Two { hi: self.hi * by, lo: self.lo * by } }
-    fn root(self) -> Two {
+    fn root<const W: bool>(self) -> Two {
         let r = self.hi.sqrt()
         if r == 0.0 { return Two { hi: 0.0 } }
-        settled(r, ((-r).mul_add(r, self.hi) + self.lo) / (2.0 * r))
+        settled(r, ((-r).fuse<W>(r, self.hi) + self.lo) / (2.0 * r))
     }
     @inline
     fn one(self) -> f64 { self.hi + self.lo }
@@ -383,64 +384,64 @@ struct Step {
 }
 
 @inline
-fn step(x: f64, low: f64) -> Step {
-    let shifted = x.mul_add(46.16624130844683, WHOLE)
+fn step<const W: bool>(x: f64, low: f64) -> Step {
+    let shifted = x.fuse<W>(46.16624130844683, WHOLE)
     let n = shifted - WHOLE
     let at = (shifted.to_bits() -% WHOLE.to_bits()) as i64
     Step {
         from: POWERS[(at as u64 % 32) as usize]
         twos: at >> 5
-        left: (-n).mul_add(LN2_SHORT / 32.0, x)
-        left_low: (-n).mul_add(LN2_REST / 32.0, low)
+        left: (-n).fuse<W>(LN2_SHORT / 32.0, x)
+        left_low: (-n).fuse<W>(LN2_REST / 32.0, low)
     }
 }
 
-fn power_one(x: f64, low: f64, half: i64) -> f64 {
-    let s = step(x, low)
+fn power_one<const W: bool>(x: f64, low: f64, half: i64) -> f64 {
+    let s = step<W>(x, low)
     let r = s.left + s.left_low
     let square = r * r
-    let rest = square.mul_add(
-        square.mul_add(
-            square.mul_add(
-                r.mul_add(0.00019841310767377757, 0.0013888925722394855),
-                r.mul_add(0.008333333333321178, 0.04166666666655726)
+    let rest = square.fuse<W>(
+        square.fuse<W>(
+            square.fuse<W>(
+                r.fuse<W>(0.00019841310767377757, 0.0013888925722394855),
+                r.fuse<W>(0.008333333333321178, 0.04166666666655726)
             ),
-            r.mul_add(0.16666666666666666, 0.5)
+            r.fuse<W>(0.16666666666666666, 0.5)
         ),
         s.left_low
     )
     let more = s.from.hi * s.left
     let y = settled(s.from.hi, more)
-    let lower = s.from.lo.mul_add(s.left, s.from.lo)
-    let low = y.lo + (s.from.hi.mul_add(s.left, -more) + s.from.hi.mul_add(rest, lower))
+    let lower = s.from.lo.fuse<W>(s.left, s.from.lo)
+    let low = y.lo + (s.from.hi.fuse<W>(s.left, -more) + s.from.hi.fuse<W>(rest, lower))
     let k = s.twos -% half
     if k > -1022 && k < 1024 { return (y.hi + low) * two_to(k) }
     power_far(y.hi, low, k)
 }
 
-fn power_rest(r: Two) -> Two {
+fn power_rest<const W: bool>(r: Two) -> Two {
     let square = r.hi * r.hi
-    let rest = square.mul_add(
-        square.mul_add(
+    let rest = square.fuse<W>(
+        square.fuse<W>(
             0.00019841310767377757,
-            r.hi.mul_add(0.0013888925722394855, 0.008333333333321178)
+            r.hi.fuse<W>(0.0013888925722394855, 0.008333333333321178)
         ),
-        r.hi.mul_add(0.04166666666655726, 0.16666666666666666)
+        r.hi.fuse<W>(0.04166666666655726, 0.16666666666666666)
     )
     let s = settled(r.hi, 0.5 * square)
     Two { hi: s.hi, lo: s.lo + (r.lo + r.hi * r.lo + r.hi * square * rest) }
 }
 
-fn power(x: f64) -> (Two, i64) {
-    let s = step(x, 0.0)
-    let p = s.from.times(power_rest(settled(s.left, s.left_low)))
+fn power<const W: bool>(x: f64) -> (Two, i64) {
+    let s = step<W>(x, 0.0)
+    let p = s.from.times<W>(power_rest<W>(settled(s.left, s.left_low)))
     let y = settled(s.from.hi, p.hi)
     (settled(y.hi, y.lo + (p.lo + s.from.lo)), s.twos)
 }
 
-fn power_less_one(x: f64) -> Two {
-    if x.abs() < 0.0108 { return power_rest(Two { hi: x }) }
-    let (e, k) = power(x)
+fn power_less_one<const W: bool>(x: f64) -> Two {
+    if x.abs() < 0.0108 { return power_rest<W>(Two { hi: x }) }
+    let (e, k) = power<W>(x)
     e.scaled(two_to(k)).plus(Two { hi: -1.0 })
 }
 
@@ -469,65 +470,73 @@ macro pieces(x: Tokens) -> Code {
 }
 
 @inline
-fn ln_part(c: Pieces, base: Two) -> Two {
+fn ln_part<const W: bool>(c: Pieces, base: Two) -> Two {
     let p = c.near * c.times
     let r = p - 1.0
     let square = r * r
     let s = settled(base.hi, r)
-    let part = c.near.mul_add(c.times, -p)
-    let low = (-r).mul_add(part, part) + base.lo
-    let rest = square.mul_add(
-        square.mul_add(
-            r.mul_add(-0.12500953143760254, 0.14286773333189745),
-            r.mul_add(-0.1666666664395556, 0.19999999974765473)
+    let part = c.near.fuse<W>(c.times, -p)
+    let low = (-r).fuse<W>(part, part) + base.lo
+    let rest = square.fuse<W>(
+        square.fuse<W>(
+            r.fuse<W>(-0.12500953143760254, 0.14286773333189745),
+            r.fuse<W>(-0.1666666664395556, 0.19999999974765473)
         ),
-        r.mul_add(-0.2500000000000008, 0.3333333333333342)
+        r.fuse<W>(-0.2500000000000008, 0.3333333333333342)
     )
-    Two { hi: s.hi, lo: s.lo + (low + square * r.mul_add(rest, -0.5)) }
+    Two { hi: s.hi, lo: s.lo + (low + square * r.fuse<W>(rest, -0.5)) }
+}
+
+fn ln_by<const W: bool>(x: f64) -> f64 {
+    let c = pieces! { x }
+    let base = Two {
+        hi: c.twos.fuse<W>(LN2_SHORT, c.base.hi)
+        lo: c.twos.fuse<W>(LN2_REST, c.base.lo)
+    }
+    ln_part<W>(c, base).one()
 }
 
 pub fn ln(x: f64) -> f64 {
     if !inside(x) { return log_outside(x) }
-    let c = pieces! { x }
-    let base = Two {
-        hi: c.twos.mul_add(LN2_SHORT, c.base.hi)
-        lo: c.twos.mul_add(LN2_REST, c.base.lo)
-    }
-    ln_part(c, base).one()
+    if is_wide() { ln_by<true>(x) } else { ln_by<false>(x) }
 }
 
 @noinline
-fn log_by(x: f64, per: Two) -> f64 {
-    if inside(x) { log(x, 0.0).times(per).one() } else { log_outside(x) }
+fn log_by<const W: bool>(x: f64, per: Two) -> f64 {
+    if inside(x) { log<W>(x, 0.0).times<W>(per).one() } else { log_outside(x) }
 }
 
-pub fn log2(x: f64) -> f64 { log_by(x, PER_LN2) }
+pub fn log2(x: f64) -> f64 {
+    if is_wide() { log_by<true>(x, PER_LN2) } else { log_by<false>(x, PER_LN2) }
+}
 
-pub fn log10(x: f64) -> f64 { log_by(x, PER_LN10) }
+pub fn log10(x: f64) -> f64 {
+    if is_wide() { log_by<true>(x, PER_LN10) } else { log_by<false>(x, PER_LN10) }
+}
 
-fn log(x: f64, more: f64) -> Two {
+fn log<const W: bool>(x: f64, more: f64) -> Two {
     let c = pieces! { x }
     let p = c.near * c.times
     let r = p - 1.0
     let square = r * r
-    let square_low = r.mul_add(r, -square)
-    let part = c.near.mul_add(c.times, -p) + more * p
-    let low = part.mul_add(square - r, part)
-    let first = square.mul_add(
-        r.mul_add(-0.1666666663133794, 0.20000000000000256),
-        r.mul_add(-0.25000000000000283, 0.3333333333333333)
+    let square_low = r.fuse<W>(r, -square)
+    let part = c.near.fuse<W>(c.times, -p) + more * p
+    let low = part.fuse<W>(square - r, part)
+    let first = square.fuse<W>(
+        r.fuse<W>(-0.1666666663133794, 0.20000000000000256),
+        r.fuse<W>(-0.25000000000000283, 0.3333333333333333)
     )
     let second =
-        square.mul_add(0.11112122028880414, r.mul_add(-0.1250111200841388, 0.1428571425359722))
-    let rest = (square * square).mul_add(second, first)
-    let s = settled(c.twos.mul_add(LN2_SHORT, c.base.hi), r)
+        square.fuse<W>(0.11112122028880414, r.fuse<W>(-0.1250111200841388, 0.1428571425359722))
+    let rest = (square * square).fuse<W>(second, first)
+    let s = settled(c.twos.fuse<W>(LN2_SHORT, c.base.hi), r)
     let t = settled(s.hi, -0.5 * square)
-    let small = c.twos.mul_add(LN2_REST, c.base.lo) + (low - 0.5 * square_low + r * square * rest)
+    let small = c.twos.fuse<W>(LN2_REST, c.base.lo) + (low - 0.5 * square_low + r * square * rest)
     settled(t.hi, t.lo + (s.lo + small))
 }
 
 @inline
-fn log_of(x: Two) -> Two { log(x.hi, x.lo / x.hi) }
+fn log_of(x: Two) -> Two { log<false>(x.hi, x.lo / x.hi) }
 
 @noinline
 fn log_outside(x: f64) -> f64 {
@@ -540,7 +549,7 @@ fn inside(x: f64) -> bool { x > 0.0 && x < f64.INFINITY }
 pub fn exp(x: f64) -> f64 {
     if !(x < 709.79) { return x * f64.INFINITY }
     if x < -745.2 { return 0.0 }
-    power_one(x, 0.0, 0)
+    if is_wide() { power_one<true>(x, 0.0, 0) } else { power_one<false>(x, 0.0, 0) }
 }
 
 pub fn expm1(x: f64) -> f64 {
@@ -548,7 +557,7 @@ pub fn expm1(x: f64) -> f64 {
     if x < -40.0 { return -1.0 }
     if x.abs() < 1e-17 { return x }
     if x > 700.0 { return exp(x) }
-    power_less_one(x).one()
+    power_less_one<false>(x).one()
 }
 
 pub fn log1p(x: f64) -> f64 {
@@ -556,26 +565,28 @@ pub fn log1p(x: f64) -> f64 {
     if x > -1.0 && x < f64.INFINITY { log_of(sum(1.0, x)).one() } else { log_outside(1.0 + x) }
 }
 
-fn positive_pow(x: f64, y: f64) -> f64 {
-    let l = log(x, 0.0)
+fn positive_pow<const W: bool>(x: f64, y: f64) -> f64 {
+    let l = log<W>(x, 0.0)
     let p = l.hi * y
     if p > 709.79 { return f64.INFINITY }
     if p < -745.2 { return 0.0 }
-    power_one(p, l.lo.mul_add(y, l.hi.mul_add(y, -p)), 0)
+    power_one<W>(p, l.lo.fuse<W>(y, l.hi.fuse<W>(y, -p)), 0)
 }
 
 @inline
-fn cube(x: f64) -> f64 {
+fn cube<const W: bool>(x: f64) -> f64 {
     let square = x * x
-    square.mul_add(x, x.mul_add(x, -square) * x)
+    square.fuse<W>(x, x.fuse<W>(x, -square) * x)
 }
 
 pub fn pow(x: f64, y: f64) -> f64 {
     if y == 2.0 { return x * x }
     if y - y != 0.0 || !inside(x) { return pow_outside(x, y) }
     if y == 0.5 { return x.sqrt() }
-    if y == 3.0 && x > SMALL_CUBE && x < LARGE_CUBE { return cube(x) }
-    positive_pow(x, y)
+    if y == 3.0 && x > SMALL_CUBE && x < LARGE_CUBE {
+        return if is_wide() { cube<true>(x) } else { cube<false>(x) }
+    }
+    if is_wide() { positive_pow<true>(x, y) } else { positive_pow<false>(x, y) }
 }
 
 fn pow_outside(x: f64, y: f64) -> f64 {
@@ -588,68 +599,68 @@ fn pow_outside(x: f64, y: f64) -> f64 {
     if !inside(size) || y - y != 0.0 {
         return if (size > 1.0) == (y > 0.0) { sign * f64.INFINITY } else { sign * 0.0 }
     }
-    if whole { sign * positive_pow(size, y) } else { f64.NAN }
+    if whole { sign * positive_pow<false>(size, y) } else { f64.NAN }
 }
 
 pub fn sinh(x: f64) -> f64 {
     let size = x.abs()
     if !(size > 1e-9) { return x }
     if size > 700.0 { return half_power(size).copysign(x) }
-    let e = power_less_one(size)
-    let falling = if size > 40.0 { Two { hi: 0.0 } } else { e.over(ONE.plus(e)) }
+    let e = power_less_one<false>(size)
+    let falling = if size > 40.0 { Two { hi: 0.0 } } else { e.over<false>(ONE.plus(e)) }
     (0.5 * e.plus(falling).one()).copysign(x)
 }
 
 pub fn cosh(x: f64) -> f64 {
     let size = x.abs()
     if !(size <= 700.0) { return half_power(size) }
-    let (part, twos) = power(size)
+    let (part, twos) = power<false>(size)
     let e = part.scaled(two_to(twos))
-    if size > 40.0 { 0.5 * e.one() } else { 0.5 * e.plus(ONE.over(e)).one() }
+    if size > 40.0 { 0.5 * e.one() } else { 0.5 * e.plus(ONE.over<false>(e)).one() }
 }
 
 @noinline
 fn half_power(size: f64) -> f64 {
     if !(size < 711.0) { return size * f64.INFINITY }
-    power_one(size, 0.0, 1)
+    power_one<false>(size, 0.0, 1)
 }
 
 pub fn tanh(x: f64) -> f64 {
     let size = x.abs()
     if !(size > 1e-9) { return x }
     if size > 22.0 { return 1.0.copysign(x) }
-    let e = power_less_one(2.0 * size)
-    e.over(e.plus(Two { hi: 2.0 })).one().copysign(x)
+    let e = power_less_one<false>(2.0 * size)
+    e.over<false>(e.plus(Two { hi: 2.0 })).one().copysign(x)
 }
 
 @inline
 fn square_and(x: f64, more: f64) -> Two {
     let p = x * x
     let s = sum(p, more)
-    settled(s.hi, s.lo + x.mul_add(x, -p))
+    settled(s.hi, s.lo + x.fuse<false>(x, -p))
 }
 
 @inline
-fn log_twice(x: f64) -> f64 { log(x, 0.0).plus(LN2).one() }
+fn log_twice(x: f64) -> f64 { log<false>(x, 0.0).plus(LN2).one() }
 
 pub fn asinh(x: f64) -> f64 {
     let size = x.abs()
     if !(size > 1e-9 && size < f64.INFINITY) { return x }
     if size > 1e9 { return log_twice(size).copysign(x) }
-    log_of(square_and(size, 1.0).root().plus(Two { hi: size })).one().copysign(x)
+    log_of(square_and(size, 1.0).root<false>().plus(Two { hi: size })).one().copysign(x)
 }
 
 pub fn acosh(x: f64) -> f64 {
     if !(x >= 1.0) { return f64.NAN }
     if x > 1e9 { return if x < f64.INFINITY { log_twice(x) } else { x } }
-    log_of(square_and(x, -1.0).root().plus(Two { hi: x })).one()
+    log_of(square_and(x, -1.0).root<false>().plus(Two { hi: x })).one()
 }
 
 pub fn atanh(x: f64) -> f64 {
     let size = x.abs()
     if !(size < 1.0) { return if size == 1.0 { f64.INFINITY.copysign(x) } else { f64.NAN } }
     if size < 1e-9 { return x }
-    let ratio = sum(1.0, size).over(sum(1.0, -size))
+    let ratio = sum(1.0, size).over<false>(sum(1.0, -size))
     (0.5 * log_of(ratio).one()).copysign(x)
 }
 
@@ -663,23 +674,23 @@ macro sine_of(from: Tokens) -> Code {
     quote {
         let (s, c) = (SINES[$from % 64], SINES[($from +% 16) % 64])
         let p = c.hi * $left.hi
-        let exact = c.hi.mul_add($left.hi, -p)
-        let low = c.hi.mul_add($left.lo, c.lo.mul_add($left.hi, s.lo))
+        let exact = c.hi.fuse<W>($left.hi, -p)
+        let low = c.hi.fuse<W>($left.lo, c.lo.fuse<W>($left.hi, s.lo))
         let y = s.hi + p
-        let more = exact + c.hi.mul_add($sine, s.hi.mul_add($cosine, low))
+        let more = exact + c.hi.fuse<W>($sine, s.hi.fuse<W>($cosine, low))
         Two { hi: y, lo: p - (y - s.hi) + more }
     }
 }
 
-fn sine_at(from: usize, left: Two, sine: f64, cosine: f64) -> Two {
+fn sine_at<const W: bool>(from: usize, left: Two, sine: f64, cosine: f64) -> Two {
     let y = sine_of! { from }
     settled(y.hi, y.lo)
 }
 
 macro sine_rest(z: Tokens) -> Code {
     quote {
-        $z * $z.mul_add(
-            $z.mul_add(-0.00019840273746299071, 0.00833333332433189),
+        $z * $z.fuse<W>(
+            $z.fuse<W>(-0.00019840273746299071, 0.00833333332433189),
             -0.16666666666666546
         )
     }
@@ -687,20 +698,22 @@ macro sine_rest(z: Tokens) -> Code {
 
 macro cosine_rest(z: Tokens) -> Code {
     quote {
-        $z * ($z * $z).mul_add(
-            $z.mul_add(2.4800591202524947e-05, -0.0013888888879887396),
-            $z.mul_add(0.041666666666666546, -0.5)
+        $z * ($z * $z).fuse<W>(
+            $z.fuse<W>(2.4800591202524947e-05, -0.0013888888879887396),
+            $z.fuse<W>(0.041666666666666546, -0.5)
         )
     }
 }
 
-macro turn_near(x: Tokens) -> Code {
+macro turn_near(input: Tokens) -> Code {
+    let parts = input.parts(",")
+    let (x, wide) = (parts[0], parts[1])
     quote {
-        let shifted = $x.mul_add(10.185916357881302, WHOLE)
+        let shifted = $x.fuse<$wide>(10.185916357881302, WHOLE)
         let n = shifted - WHOLE
-        let a = (-n).mul_add(HALF_PI.hi / 16.0, $x)
+        let a = (-n).fuse<$wide>(HALF_PI.hi / 16.0, $x)
         let p = n * (HALF_PI.lo / 16.0)
-        let e = n.mul_add(HALF_PI.lo / 16.0, -p)
+        let e = n.fuse<$wide>(HALF_PI.lo / 16.0, -p)
         let hi = a - p
         let back = hi - a
         let low = (a - (hi - back)) + (-p - back)
@@ -717,7 +730,7 @@ fn turn_far(x: f64) -> Turn {
     if x - x != 0.0 { return Turn { from: 0, left: Two { hi: f64.NAN, lo: f64.NAN } } }
     let (r, q) = quarter_far(x.abs())
     let near = r.hi
-    let t = turn_near! { near }
+    let t = turn_near! { near, false }
     let from = (q *% 16 +% t.from as u64) % 64
     let left = settled(t.left.hi, t.left.lo + r.lo)
     if x < 0.0 {
@@ -756,13 +769,13 @@ fn quarter_far(x: f64) -> (Two, u64)
     let a = (hi >> 11) as f64
     let b = ((hi % 2048) << 42 | lo >> 22) as f64 * 1.1102230246251565e-16
     let unit = two_to(-53 - n as i64) * (if negative { -1.0 } else { 1.0 })
-    let r = Two { hi: a, lo: b }.times(HALF_PI)
+    let r = Two { hi: a, lo: b }.times<false>(HALF_PI)
     (settled(r.hi, r.lo).scaled(unit), (top / 0x4000_0000_0000_0000 + negative as u64) % 4)
 }
 
 @noinline
-fn turn(x: f64, more: usize) -> f64 {
-    let t = if likely(x.abs() < NEAR_MOST) { turn_near! { x } } else { turn_far(x) }
+fn turn<const W: bool>(x: f64, more: usize) -> f64 {
+    let t = if likely(x.abs() < NEAR_MOST) { turn_near! { x, W } } else { turn_far(x) }
     let left = t.left
     let z = left.hi * left.hi
     let (sine, cosine) = (left.hi * sine_rest! { z }, cosine_rest! { z })
@@ -771,37 +784,42 @@ fn turn(x: f64, more: usize) -> f64 {
     y.hi + y.lo
 }
 
-pub fn sin(x: f64) -> f64 { if x.abs() < 1e-8 { x } else { turn(x, 0) } }
+pub fn sin(x: f64) -> f64 {
+    if x.abs() < 1e-8 { x } else if is_wide() { turn<true>(x, 0) } else { turn<false>(x, 0) }
+}
 
-pub fn cos(x: f64) -> f64 { turn(x, 16) }
+pub fn cos(x: f64) -> f64 { if is_wide() { turn<true>(x, 16) } else { turn<false>(x, 16) } }
 
-pub fn tan(x: f64) -> f64 {
-    if x.abs() < 1e-9 { return x }
-    let t = if x.abs() < NEAR_MOST { turn_near! { x } } else { turn_far(x) }
+fn tan_by<const W: bool>(x: f64) -> f64 {
+    let t = if x.abs() < NEAR_MOST { turn_near! { x, W } } else { turn_far(x) }
     let left = t.left
     let z = left.hi * left.hi
     let (sine, cosine) = (left.hi * sine_rest! { z }, cosine_rest! { z })
-    let s = sine_at(t.from, left, sine, cosine)
-    s.over(sine_at(t.from +% 16, left, sine, cosine)).one()
+    let s = sine_at<W>(t.from, left, sine, cosine)
+    s.over<W>(sine_at<W>(t.from +% 16, left, sine, cosine)).one()
 }
 
-fn bent(q: f64, q_low: f64, turns: f64, sign: f64) -> f64 {
+pub fn tan(x: f64) -> f64 {
+    if x.abs() < 1e-9 { x } else if is_wide() { tan_by<true>(x) } else { tan_by<false>(x) }
+}
+
+fn bent<const W: bool>(q: f64, q_low: f64, turns: f64, sign: f64) -> f64 {
     let near = q + WHOLE / 16.0
     let h = q - (near - WHOLE / 16.0)
     let at = min(near.to_bits() % 32, 16) as usize
     let (known, bend) = (ATANS[at], ATAN_BENDS[at])
     let p = bend[0] * h
-    let slope = (2.0 * h).mul_add(bend[2], bend[0])
-    let low = bend[0].mul_add(h, -p) + slope.mul_add(q_low, bend[1] * h)
+    let slope = (2.0 * h).fuse<W>(bend[2], bend[0])
+    let low = bend[0].fuse<W>(h, -p) + slope.fuse<W>(q_low, bend[1] * h)
     let square = h * h
     let fourth = square * square
-    let first = square.mul_add(h.mul_add(bend[5], bend[4]), h.mul_add(bend[3], bend[2]))
-    let second = square.mul_add(h.mul_add(bend[9], bend[8]), h.mul_add(bend[7], bend[6]))
-    let third = h.mul_add(bend[11], bend[10])
-    let rest = fourth.mul_add(fourth.mul_add(third, second), first)
+    let first = square.fuse<W>(h.fuse<W>(bend[5], bend[4]), h.fuse<W>(bend[3], bend[2]))
+    let second = square.fuse<W>(h.fuse<W>(bend[9], bend[8]), h.fuse<W>(bend[7], bend[6]))
+    let third = h.fuse<W>(bend[11], bend[10])
+    let rest = fourth.fuse<W>(fourth.fuse<W>(third, second), first)
     let from = settled(turns * HALF_PI.hi, sign * known.hi)
     let s = settled(from.hi, sign * p)
-    let small = sign.mul_add(known.lo + square.mul_add(rest, low), turns * HALF_PI.lo)
+    let small = sign.fuse<W>(known.lo + square.fuse<W>(rest, low), turns * HALF_PI.lo)
     s.hi + (s.lo + (from.lo + small))
 }
 
@@ -820,7 +838,7 @@ fn slant(size: f64) -> Slant {
     let square = square_and(size, -1.0).scaled(-1.0)
     let root = square.hi.sqrt()
     let inverse = root / square.hi
-    let low = 0.5 * inverse * ((-root).mul_add(root, square.hi) + square.lo)
+    let low = 0.5 * inverse * ((-root).fuse<false>(root, square.hi) + square.lo)
     Slant { side: Two { hi: root, lo: low }, inverse }
 }
 
@@ -829,16 +847,16 @@ fn angle(up: Two, up_inverse: f64, across: Two, across_inverse: f64, back: bool)
     let (n, d) = if steep { (across, up) } else { (up, across) }
     let part = if steep { up_inverse } else { across_inverse }
     let q = n.hi * part
-    let q_low = ((-q).mul_add(d.hi, n.hi) + (n.lo - q * d.lo)) * part
-    bent(q, q_low, turns_for(steep, back), sign_for(steep, back))
+    let q_low = ((-q).fuse<false>(d.hi, n.hi) + (n.lo - q * d.lo)) * part
+    bent<false>(q, q_low, turns_for(steep, back), sign_for(steep, back))
 }
 
-fn angle_plain(up: f64, across: f64, back: bool) -> f64 {
+fn angle_plain<const W: bool>(up: f64, across: f64, back: bool) -> f64 {
     let steep = up > across
     let (n, d) = (min(up, across), max(up, across))
     let part = 1.0 / d
     let q = n * part
-    bent(q, (-q).mul_add(d, n) * part, turns_for(steep, back), sign_for(steep, back))
+    bent<W>(q, (-q).fuse<W>(d, n) * part, turns_for(steep, back), sign_for(steep, back))
 }
 
 @cold
@@ -854,7 +872,7 @@ fn atan2_outside(y: f64, x: f64) -> f64 {
     if most == 0.0 { return (if back { 2.0 * HALF_PI.hi } else { 0.0 }).copysign(y) }
     let scale = if most > GREAT { SMALL } else if most < SMALL { GREAT } else { 1.0 }
     if !back && up < across * 1e-9 { return (up / across).copysign(y) }
-    angle_plain(up * scale, across * scale, back).copysign(y)
+    angle_plain<false>(up * scale, across * scale, back).copysign(y)
 }
 
 pub fn atan2(y: f64, x: f64) -> f64 {
@@ -862,22 +880,29 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     if unlikely(!(up < GREAT && across < GREAT && max(up, across) > SMALL && up >= across * 1e-9)) {
         return atan2_outside(y, x)
     }
-    angle_plain(up, across, x < 0.0).copysign(y)
+    let turned = if is_wide() {
+        angle_plain<true>(up, across, x < 0.0)
+    } else {
+        angle_plain<false>(up, across, x < 0.0)
+    }
+    turned.copysign(y)
 }
 
-pub fn atan(x: f64) -> f64 {
+fn atan_by<const W: bool>(x: f64) -> f64 {
     let size = x.abs()
     if !(size > 1e-9) { return x }
     let part = 1.0 / size
     let a = if size <= 1.0 {
-        bent(size, 0.0, 0.0, 1.0)
+        bent<W>(size, 0.0, 0.0, 1.0)
     } else if size < 1e17 {
-        bent(part, (-part).mul_add(size, 1.0) * part, 1.0, -1.0)
+        bent<W>(part, (-part).fuse<W>(size, 1.0) * part, 1.0, -1.0)
     } else {
         HALF_PI.hi
     }
     a.copysign(x)
 }
+
+pub fn atan(x: f64) -> f64 { if is_wide() { atan_by<true>(x) } else { atan_by<false>(x) } }
 
 pub fn asin(x: f64) -> f64 {
     let size = x.abs()
@@ -894,14 +919,59 @@ pub fn acos(x: f64) -> f64 {
     angle(s.side, s.inverse, Two { hi: size }, 1.0 / size, x < 0.0)
 }
 
-pub fn cbrt(x: f64) -> f64 { x.cbrt() }
+@noinline
+fn cube_root_wide(a: f64) -> f64 {
+    let guess = f64.from_bits(0x553e_e800_0000_0000 -% a.to_bits() / 3)
+    let h = (-(a * guess)).fuse<true>(guess * guess, 1.0)
+    let bend = (h * h).fuse<true>(
+        h.fuse<true>(0.17493059073948036, 0.22373571539718498),
+        h.fuse<true>(0.33332649828283334, 0.9999980216198079)
+    )
+    let r = guess * bend
+    let square = r * r
+    let near = a * square
+    let left = (-near).fuse<true>(r, 1.0)
+    let t = (near * left).fuse<true>(left.fuse<true>(0.5555555555555556, 0.6666666666666666), near)
+    let p = t * t
+    let over = p.fuse<true>(t, -a) + t.fuse<true>(t, -p) * t
+    t + over * (square * -0.3333333333333333)
+}
+
+pub fn cbrt(x: f64) -> f64 {
+    let size = x.abs()
+    if is_wide() && size > 1e-270 && size < f64.INFINITY {
+        cube_root_wide(size).copysign(x)
+    } else {
+        x.cbrt()
+    }
+}
+
+@noinline
+fn hypot_wide(a: f64, b: f64) -> f64 {
+    let (p, q) = (a * a, b * b)
+    let s = p + q
+    let h = s.sqrt()
+    let low = a.fuse<true>(a, -p) + b.fuse<true>(b, -q)
+    ((-h).fuse<true>(h, s) + (p - s + q + low)).fuse<true>(h * (0.5 / s), h)
+}
+
+@inline
+fn hypot_of(x: f64, y: f64) -> f64 {
+    let (a, b) = (x.abs(), y.abs())
+    let big = max(a, b)
+    if is_wide() && big > 1e-130 && big < 1e150 && b == b && a == a {
+        hypot_wide(big, min(a, b))
+    } else {
+        x.hypot(y)
+    }
+}
 
 @inline
 fn held(v: Value) -> f64 { if v.is_int() { v.to_int() as f64 } else { v.to_double() } }
 
 pub fn hypot(values: [Value]) -> f64 {
     if values is [a, b] {
-        let size = held(a).hypot(held(b))
+        let size = hypot_of(held(a), held(b))
         if likely(size == size) { return size }
     }
     var (peak, other) = (0.0, false)
@@ -919,9 +989,9 @@ pub fn hypot(values: [Value]) -> f64 {
     for v in values {
         let part = held(v) * unit
         let square = part * part
-        total = total.plus(Two { hi: square, lo: part.mul_add(part, -square) })
+        total = total.plus(Two { hi: square, lo: part.fuse<false>(part, -square) })
     }
-    total.root().one() * f64.from_bits(size << 52)
+    total.root<false>().one() * f64.from_bits(size << 52)
 }
 
 @inline

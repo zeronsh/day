@@ -3,6 +3,7 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$root/build/windows}
 case $out in /*) ;; *) out=$PWD/$out ;; esac
+target=x86_64-windows
 . "$root/tools/dream.sh"
 for tools in /opt/homebrew/opt/lld /opt/homebrew/opt/llvm /opt/homebrew/opt/lld@22 /opt/homebrew/opt/llvm@22; do PATH=$PATH:$tools/bin; done
 export PATH
@@ -17,7 +18,7 @@ image_version "$work/engine"
 perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
 flags="/nologo /machine:x64 /nodefaultlib /dynamicbase /nxcompat /opt:noref /Brepro"
 
-compiled() { "$dream" build -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} --target=x86_64-windows "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
+compiled() { "$dream" build -O --small $cpu --target=$target "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
 object() {
   python3 "$root/tools/settle-elf.py" "$1/day.elf" "$1/day.elf" || echo "the object stays as the compiler made it" >&2
   python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
@@ -44,8 +45,7 @@ program() {
   lld-link $flags /highentropyva:no /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
 }
 
-case ${DAY_CPU:-} in x86-64-v2) base=-DDAY_V2 ;; *) base= ;; esac
-outside() { clang $base --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
+outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
 library() {
   cp -R "$work"/engine/* "$work/outside"
   cd "$work/outside"

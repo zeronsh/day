@@ -10,11 +10,10 @@ ar=$(first ar llvm-ar)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case $target in *-macos) export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;; esac
-case ${DAY_CPU:-} in x86-64-v2) base=-DDAY_V2 ;; *) base= ;; esac
-c() { $cc $base -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
+c() { $cc -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
 shared() { case $target in *-macos) $cc -dynamiclib "$@" ;; *) $cc -shared "$@" ;; esac; }
 compiled() {
-  "$dream" build -O --small ${DAY_CPU:+"--cpu=$DAY_CPU"} "--target=$target" "--library-path=$work" "$1" -o "$work/made.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+  "$dream" build -O --small $cpu "--target=$target" "--library-path=$work" "$1" -o "$work/made.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
   (cd "$work" && "$ar" x made.a)
   chmod u+rw "$work/dream.o"
 }
@@ -58,7 +57,7 @@ case $kind in
   lib|lib-stress)
     c outside.c "$work/own.o"
     case $target in *-macos) stub=libday_own.dylib ;; *) stub=libday_own.so ;; esac
-    shared $base -O2 -fPIC outside.c older.c -o "$work/$stub"
+    shared -O2 -fPIC outside.c older.c -o "$work/$stub"
     compiled library.dream
     shorter
     settled
