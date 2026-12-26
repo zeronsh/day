@@ -4,6 +4,8 @@ cd "$(git rev-parse --show-toplevel)"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "commit or discard these first:" >&2; git status --short --untracked-files=no >&2; exit 1
 fi
+still=$(git ls-files -s 'tests/*.sh' | awk '$1 != 100755 {print $4}')
+[ -z "$still" ] || { echo "nobody can start these, use chmod +x:" $still >&2; exit 1; }
 mkdir -p build
 attempt=0
 while [ $attempt -lt 6 ]; do
