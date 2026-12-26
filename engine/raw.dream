@@ -7,7 +7,7 @@ use std.intrinsics.{
     slice_from_raw, slice_ptr, watch_table, addr_of_mut
 }
 use layout.Cell
-use std.memory.{alone, inside, ready}
+use std.memory.{Keeps, alone, inside, ready}
 use value.Value
 
 const PASSED_BY_VALUE: usize = 48
@@ -379,4 +379,16 @@ test "raw words are found where they were put"(words: [u64], shift: u8, value: u
     move_bytes(place(room) + 1, place(room), 24)
     clear_bytes(place(room), 5)
     expect items_at<u8>(place(room), 5) == [0u8; 5]
+}
+
+pub struct Flag {
+    at: u64
+    keeps: Keeps<view [u32]>
+}
+
+impl Flag {
+    pub fn none() -> Flag { Flag { at: 0, keeps: Keeps {} } }
+    pub fn on(flag: [u32]) -> Flag from flag { Flag { at: place(flag), keeps: Keeps {} } }
+    @inline
+    pub fn is_set(self) -> bool { self.at != 0 && atom_load<u32>(self.at) != 0 }
 }

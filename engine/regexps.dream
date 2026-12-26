@@ -1,3 +1,5 @@
+use std.alloc.Fixed
+use whole.Whole
 use bounds.{Bounds, HEAD}
 use gc.WORK_SHARE
 use scratch.{laid, scratch_open}
@@ -154,7 +156,7 @@ pub fn prepare(mut vm: Vm, p: Gc<Pattern>, wanted: u8?)
     let mark = scratch_open(mut vm, max(text.len() *% 8, least))?
     defer vm.scratch.close(text.len() > 0x400)
     let _ = laid(mut vm, mark, text.len() * (WORK_PER_LETTER / 32) as usize, 0)
-    provide Alloc = Fixed { buffer: mut mark.place()[HEAD..] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[HEAD..] } }
     let bounds = Bounds { floor: vm.native_limit, ground: mark.start() }
     let tree = if tree_kept(p) is Some(kept) { kept } else { tree_read(mut vm, p, text, bounds)? }
     if p.marks & READ == 0 { facts_keep(mut vm, p, tree)? }

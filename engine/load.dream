@@ -1,3 +1,5 @@
+use std.alloc.Fixed
+use whole.Whole
 use cache.CODE_BYTES
 use calls.{CODE_ENTRY_CLASS, entry_word}
 use scratch.scratch_open
@@ -25,8 +27,9 @@ use join.LATIN
 use string.{new_narrow, new_wide, slice_of, text_of_bytes}
 use throw.syntax_error
 use unit.{
-    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE, FREE_SOON,
-    FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span, Unit, Upvalue
+    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE,
+    FREE_SOON, FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span,
+    Unit, Upvalue
 }
 use value.{EMPTY, UNDEFINED, Value}
 use vm.{Vm, vm_new}
@@ -210,7 +213,9 @@ fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
             if as_name { unique(mut vm, text)? } else { text.value() }
         }
         Made(made, memo, covered) => {
-            if covered != ALL && at >= covered { return word_new(mut vm, l.source, made, at, as_name)? }
+            if covered != ALL && at >= covered {
+                return word_new(mut vm, l.source, made, at, as_name)?
+            }
             let i = if at < FRESH {
                 at as u64
             } else {
@@ -733,7 +738,7 @@ pub fn body_stored(mut vm: Vm, c: Gc<Code>)
     let source: Gc<Source> = Gc.at(c.source.bits)
     let mark = scratch_open(mut vm, source.image_bytes as usize)?
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
     let image = open(source.stored(), true) else { fail damaged(mut vm) }
     let image = Image { ..image, trusted: source.trusted }
     var unit = Unit {}
@@ -779,7 +784,7 @@ pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
 {
     let mark = scratch_open(mut vm, bytes.len)?
     defer vm.scratch.close(bytes.len > 0x1000)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
     let image = open(bytes, trusted) catch {
         e => {
             fail syntax_error(mut vm, match e {

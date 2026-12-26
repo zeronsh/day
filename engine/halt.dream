@@ -1,13 +1,11 @@
-use raw.{atom_load, place}
+use raw.Flag
 
-pub struct Halt { at: u64 }
+pub struct Halt { flag: Flag }
 
-pub const NEVER: Halt = Halt { at: 0 }
+pub const NEVER: Halt = Halt { flag: Flag.none() }
 
 impl Halt {
-    pub fn on(flag: [u32]) -> Halt from flag { Halt { at: place(flag) } }
+    pub fn on(flag: [u32]) -> Halt from flag { Halt { flag: Flag.on(flag) } }
     @inline
-    pub fn wanted(self) -> bool {
-        self.at != 0 && atom_load<u32>(self.at) != 0
-    }
+    pub fn wanted(self) -> bool { self.flag.is_set() }
 }

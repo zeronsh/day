@@ -1,3 +1,4 @@
+use whole.Whole
 use chars.Chars
 use layout.Gc
 use platform.{pages_map, pages_unmap}
@@ -23,7 +24,9 @@ impl KeptForms {
         }
         let half = self.at + if compatible { ROOM } else { USED }
         if forms_at(self.at).now().is_ready(compatible) { return true }
-        provide Alloc = Fixed { buffer: mut held_at<[u8; ROOM - USED]>(half as u64) }
+        provide Alloc = Whole {
+            room: Fixed { buffer: mut held_at<[u8; ROOM - USED]>(half as u64) }
+        }
         forms_at(self.at).now().prepare(compatible)
         true
     }

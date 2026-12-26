@@ -1,3 +1,5 @@
+use std.alloc.Fixed
+use whole.Whole
 use compile_eval.{is_hidden, is_pseudo}
 use scratch.{Mark, PLACE, laid, scratch_for_source}
 use bounds.Ground
@@ -204,7 +206,7 @@ fn compile_within(
 ) -> Gc<Code>
     fails Thrown
 {
-    provide Alloc = Fixed { buffer: mut space }
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
     let stack = room(vm)
     let made = made_of(mut vm, source, Options {
         ..options,
@@ -273,7 +275,7 @@ fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
 fn compile_more(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, f: u32)
     fails Thrown
 {
-    provide Alloc = Fixed { buffer: mut space }
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
     let below: Vec<u8> = Vec.with_capacity(vm.later.used)
     below.leak()
     let (memo, covered) = (vm.later.memo, vm.later.covered)
@@ -366,7 +368,7 @@ fn compile_again(mut vm: Vm, c: Gc<Code>)
 fn compile_alone(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, own: u32)
     fails Thrown
 {
-    provide Alloc = Fixed { buffer: mut space }
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
     let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
     let source: Gc<Source> = Gc.at(c.source.bits)
     var told = Told {}
@@ -542,7 +544,7 @@ fn eval_within(
 ) -> Gc<Code>
     fails Thrown
 {
-    provide Alloc = Fixed { buffer: mut space }
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
     let from: Gc<Source> = Gc.at(caller.source.bits)
     let source = source_of(mut vm, b"eval", text)?
     source.now().module = from.module
@@ -821,7 +823,7 @@ fn image_within(
 ) -> Value
     fails Thrown
 {
-    provide Alloc = Fixed { buffer: mut space }
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
     let source = source_new(mut vm, name, text, [])?
     let stack = room(vm)
     let options = Options { ..given, stack, ground: vm.scratch.ground }

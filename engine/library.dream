@@ -1,5 +1,6 @@
 @trusted
 
+use whole.Whole
 use bigint.{bigint_from_i64, bigint_of_limbs, bigint_to_u64}
 use buffer.{DETACHED, IMMUTABLE, MOST_BYTES, buffer_detach, buffer_new, buffer_sync}
 use builtin_atomics.{waits_due, waits_settle}
@@ -367,7 +368,7 @@ fn saved(mut vm: Vm, function: u64, flags: u32) -> Value
     let name = vm.chars(source.name)?
     let mark = scratch_open(mut vm, source.bytes as usize)?
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
     var path: Vec<u8> = [0; name.utf8_len()]
     name.utf8_into(mut path)
     compile_image(mut vm, path, source.told(), options, keep, buffer_of)?

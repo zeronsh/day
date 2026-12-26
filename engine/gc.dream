@@ -2,7 +2,7 @@ use atom.Atoms
 use cache.caches_worn
 use first_load.load_stays
 use heap.{
-    ALONE, BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, LATE, MAJOR_CALM,
+    Block, ALONE, BUSY_BYTES, Final, LIMIT_LEAST, FREE_BLOCK, Heap, IDLE, LARGE, LATE, MAJOR_CALM,
     MAJOR_MIN, MARK, MIXED, MIXED_HEAD, NURSERY_CALM, NURSERY_MIN, PURGE, Release, SMALL, STALE,
     STEP_BYTES, SWEEP, Span, Tables
 }
@@ -454,7 +454,7 @@ fn sweep_blocks(mut h: Heap, most: u32) {
     var b = h.cycle.sweep_at
     while b < end && left > 0 {
         left -= 1
-        let info = h.block(b)
+        let info: Block = h.block(b)
         let free = info.state == FREE_BLOCK
         var n = 1u32
         if info.state == SMALL {

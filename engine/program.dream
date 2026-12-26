@@ -1,5 +1,7 @@
 @trusted
 
+use std.alloc.Fixed
+use whole.Whole
 use cli.program
 use platform.pages_reserve
 use raw.{held_at, load_nth, room}
@@ -16,7 +18,9 @@ pub foreign fn day_program(count: i32, words: usize) {
     var few = [0u8; FEW * WORD]
     let at = if count <= FEW { room(mut few) as usize } else { pages_reserve(count * WORD) }
     if at == 0 { return leave(1) }
-    provide Alloc = Fixed { buffer: mut held_at<[u8; MOST]>(at as u64)[..max(count, FEW) * WORD] }
+    provide Alloc = Whole {
+        room: Fixed { buffer: mut held_at<[u8; MOST]>(at as u64)[..max(count, FEW) * WORD] }
+    }
     var args: Vec<str> = Vec.with_capacity(count)
     for i in 0..count {
         args.push(

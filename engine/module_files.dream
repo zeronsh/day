@@ -1,3 +1,5 @@
+use std.alloc.Fixed
+use whole.Whole
 use scratch.scratch_open
 use compile.bytes_of
 use gc.barrier_apart as barrier_cell
@@ -171,7 +173,7 @@ fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
 {
     let mark = scratch_open(mut vm, name.len as usize)?
     defer vm.scratch.close(false)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
     let path = bytes_of(mut vm, name)?
     read_at(mut vm, name, path, kind)?
 }
@@ -185,7 +187,7 @@ fn read_at(mut vm: Vm, name: Gc<Text>, path: [u8], kind: Value) -> Loaded
 {
     let mark = scratch_open(mut vm, to_hold(vm, path))?
     defer vm.scratch.close(true)
-    provide Alloc = Fixed { buffer: mut mark.place()[..mark.room()] }
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
     let Some(text) = file_read(path) else { return Absent }
     if kind.is_string() || !is_image(text) {
         return Read(source_new(mut vm, path, text, [])?)
@@ -224,12 +226,7 @@ fn tell(mut vm: Vm, name: Gc<Text>, meta: Gc<Object>)
     let shown = if on_windows() { made.text(from) } else { path }
     let root = if has_drive(path) { 3usize } else { 1 }
     put(mut vm, meta, b"filename", shown)?
-    put(
-        mut vm,
-        meta,
-        b"dirname",
-        shown[..min(max(after_folder(shown) -| 1, root), shown.len)]
-    )?
+    put(mut vm, meta, b"dirname", shown[..min(max(after_folder(shown) -| 1, root), shown.len)])?
 }
 
 pub fn module_finish(mut vm: Vm, done: Link<Promise>, reports: bool)
