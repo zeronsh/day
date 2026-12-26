@@ -1,0 +1,49 @@
+use day.{JsError, Vm}
+use std.c.Foreign
+use std.io.OsOut
+use std.process.{OsProc, Proc}
+
+struct App { calls: usize = 0 }
+
+fn run(mut vm: Vm<App>, source: str)
+    needs Foreign, Alloc
+    fails JsError
+{
+    vm.enter(|js| { js.eval("ends.js", source)?; })?
+}
+
+fn main(given: [str])
+    needs Out, Foreign, Alloc
+    fails JsError
+{
+    var vm = Vm.new(App {})?
+    defer { vm.close(); }
+    vm.console(move |js, is_error, text| {
+        provide Out = OsOut {}
+        Out.print(text)
+    })
+    vm.function("fall", move |js, args| {
+        let none: Vec<f64> = []
+        Number(none[args.len])
+    })?
+    vm.function("leave", move |js, args| {
+        provide Proc = OsProc {}
+        Proc.exit(args.number(0)? as i32)
+        Nothing
+    })?
+    vm.function("lend", move |js, args| {
+        js.host(|mut app| app.calls += 1)
+        Nothing
+    })?
+    Out.println("one")
+    Out.flush()
+    match given[1] {
+        "panic" => run(mut vm, "console.log('two'); fall()")?
+        "exit" => run(mut vm, "console.log('two'); leave(7)")?
+        "fail" => run(mut vm, "console.log('two'); throw new TypeError('three')")?
+        "lent" => vm.enter(|js| js.host(|mut app| { js.eval("ends.js", "lend()")?; })?)?
+        "nested" => vm.enter(|js| js.nested(|inner| { js.eval("ends.js", "1")?; })?)?
+        _ => run(mut vm, "console.log('two')")?
+    }
+    Out.println("three")
+}

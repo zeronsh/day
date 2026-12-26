@@ -1,0 +1,491 @@
+use day.{Deferred, Held, JsError, Stopper, Type, Vm}
+use std.c.{Foreign, Outside}
+use std.thread.threads
+use std.task.Io
+use std.time.millis
+
+struct App {
+    log: Vec<String> = []
+    total: f64 = 0.0
+    kept: Vec<Held> = []
+    waiting: Vec<Deferred> = []
+}
+
+fn with_vm(work: once fn(mut Vm<App>) fails JsError) -> App
+    needs Foreign, Alloc
+{
+    var vm = Vm.new(App {}) else { panic("no VM") }
+    vm.set_memory_limit(64 << 20)
+    work(mut vm) catch { e => panic("{e:?}") }
+    vm.close()
+}
+
+fn failure(mut vm: Vm<App>, source: str) -> JsError
+    needs Foreign, Alloc
+{
+    match try vm.enter(|js| js.eval("test.js", source)?.inspect()) {
+        Ok(text) => panic("no error but {text}")
+        Err(e) => e
+    }
+}
+
+fn number(mut vm: Vm<App>, source: str) -> f64
+    needs Foreign, Alloc
+    fails JsError
+{
+    vm.enter(|js| js.eval("test.js", source)?.number()?)?
+}
+
+fn text(mut vm: Vm<App>, source: str) -> String
+    needs Foreign, Alloc
+    fails JsError
+{
+    vm.enter(|js| js.eval("test.js", source)?.text()?)?
+}
+
+test "values go in and come back" {
+    with_vm(
+        |mut vm| vm.enter(|js| {
+            expect js.eval("a.js", "1 + 1")?.number()? == 2.0
+            for t in ["", "text", "\0", "a\0b", "żółw 🐢", "{"long ".repeat(200)}"] {
+                expect js.value(t)?.text()? == t
+            }
+            expect js.value(true)?.boolean()?
+            expect js.value(Some(3i32))?.number()? == 3.0
+            let none: i32? = None
+            expect js.value(none)?.kind() == Undefined
+            expect js.undefined().is_nullish() && js.null().is_nullish()
+            expect js.eval("a.js", "'\\ud800x\\udc00\\ud800'")?.text()? ==
+                "\u{fffd}x\u{fffd}\u{fffd}"
+            expect js.eval("a.js", "'퟿í'")?.text()? == "퟿í"
+            for (source, kind) in [
+                ("undefined", Type.Undefined),
+                ("null", Null),
+                ("true", Boolean),
+                ("1", Number),
+                ("''", Text),
+                ("Symbol()", Symbol),
+                ("1n", BigInt),
+                ("(\{\})", Object),
+                ("(() => 1)", Function)
+            ] {
+                expect js.eval("a.js", source)?.kind() == kind
+            }
+            expect js.eval("a.js", "[1, 'a']")?.inspect() == "[ 1, 'a' ]"
+            expect js.eval("a.js", "(\{toString: () => 'own'\})")?.to_text()? == "own"
+        })?
+    )
+}
+
+test "what is not the wanted kind says so" {
+    with_vm(
+        |mut vm| vm.enter(|js| {
+            let n = js.value(1.0)?
+            expect (n.text() catch { e => e.to_string() }) ==
+                "TypeError: expected a string, got a number"
+            let o = js.object()?
+            expect (try o.number()) is Err(e) && e.message == "expected a number, got an object"
+            expect (try o.boolean()) is Err(e) && e.message == "expected a boolean, got an object"
+            expect (try js.undefined().get(js, "x")) is Err(e) && e.name == "TypeError"
+            expect (try o.call(js, ())) is Err(e) && e.name == "TypeError"
+        })?
+    )
+}
+
+test "objects and arrays" {
+    with_vm(
+        |mut vm| vm.enter(|js| {
+            let o = js.object()?
+            o.set(js, "a", 1.0)?
+            o.set(js, "b", "two")?
+            o.set(js, "c\0d", js.array([1.0, 2.0, 3.0])?)?
+            o.set(js, "żółw", true)?
+            expect o.keys(js)? == ["a", "b", "c\0d", "żółw"]
+            let list = o.get(js, "c\0d")?
+            expect list.is_array() && !o.is_array()
+            expect list.at(js, 2)?.number()? == 3.0 && list.at(js, 9)?.is_nullish()
+            list.set_at(js, 3, "x")?
+            expect list.get(js, "length")?.number()? == 4.0
+            expect o.inspect() == "\{ a: 1, b: 'two', 'c\\x00d': [ 1, 2, 3, 'x' ], 'żółw': true \}"
+            expect o.equals(o) && !o.equals(js.object()?)
+            let frozen = js.eval(
+                "a.js",
+                "'use strict'; Object.defineProperty(\{\}, 'x', \{ set() \{ throw new RangeError('no') \} \})"
+            )?
+            expect (try frozen.set(js, "x", 1.0)) is Err(e) && e.name == "RangeError"
+            let empty: [f64] = []
+            expect js.array(empty)?.get(js, "length")?.number()? == 0.0
+        })?
+    )
+}
+
+test "calling JavaScript" {
+    with_vm(
+        |mut vm| vm.enter(|js| {
+            let f = js.eval(
+                "a.js",
+                "(function (...a) \{ return a.length + ':' + a.join() + ':' + (this?.x ?? '') \})"
+            )?
+            expect f.call(js, ())?.text()? == "0::"
+            expect f.call(js, (1.0,))?.text()? == "1:1:"
+            expect f.call(js, (1.0, "b"))?.text()? == "2:1,b:"
+            expect f.call(js, (1.0, "b", true))?.text()? == "3:1,b,true:"
+            expect f.call(js, (1.0, "b", true, 4i32))?.text()? == "4:1,b,true,4:"
+            expect f.call(js, (1.0, "b", true, 4i32, 5u32))?.text()? == "5:1,b,true,4,5:"
+            expect f.call(js, (1.0, "b", true, 4i32, 5u32, 6usize))?.text()? == "6:1,b,true,4,5,6:"
+            let o = js.object()?
+            o.set(js, "x", "me")?
+            o.set(js, "f", f)?
+            expect o.method(js, "f", ())?.text()? == "0::me" &&
+                f.call_on(js, o, ())?.text()? == "0::me"
+            let map = js.global().get(js, "Map")?.construct(js, ())?
+            map.method(js, "set", ("k", 5.0))?
+            expect map.method(js, "get", ("k",))?.number()? == 5.0
+        })?
+    )
+}
+
+test "errors of JavaScript" {
+    with_vm(|mut vm| {
+        let e = failure(mut vm, "function f() \{ null.x \}\nf()")
+        expect e.kind == Thrown && e.name == "TypeError"
+        expect e.stack.contains("test.js:1") && e.stack.contains("test.js:2")
+        expect failure(mut vm, "throw 'text'").to_string() == "text"
+        expect failure(mut vm, "throw \{ code: 5 \}").to_string() == "\{ code: 5 \}"
+        expect failure(mut vm, "throw \{ get message() \{ throw 1 \} \}").kind == Thrown
+        expect failure(mut vm, "throw null").to_string() == "null"
+        expect failure(mut vm, "let = = 1").name == "SyntaxError"
+        expect failure(mut vm, "class E extends Error \{ name = 'Own' \}; throw new E('m')")
+            .to_string() == "Own: m"
+        expect failure(mut vm, "(function f() \{ f() \})()").name == "RangeError"
+        expect number(mut vm, "1")? == 1.0
+    })
+}
+
+test "a host function keeps its state" {
+    let step = 10.0
+    let name = "count".to_string()
+    let app = with_vm(|mut vm| {
+        vm.function("count", move |js, args| {
+            let n = args.number(0)? * step
+            Number(js.host(|mut app| {
+                app.total += n
+                app.log.push("{name} {n}".to_string())
+                app.total
+            }))
+        })?
+        expect number(mut vm, "count(1); count(2)")? == 30.0
+        expect failure(mut vm, "count('x')").to_string() ==
+            "TypeError: argument 1: expected a number, got a string"
+        expect failure(mut vm, "count()").message == "argument 1: expected a number, got undefined"
+        vm.host(|mut app| app.total = 1.0)
+        expect number(mut vm, "count(1)")? == 11.0
+    })
+    expect app.log == ["count 10", "count 20", "count 10"] && app.total == 11.0
+}
+
+test "errors go through the host and back" {
+    with_vm(|mut vm| {
+        vm.function("again", move |js, args| Value(args.at(0).call(js, ())?))?
+        vm.function("own", move |js, args| { fail JsError.new("a\0b"); Nothing })?
+        vm.function("range", move |js, args| {
+            var e = JsError.new("far")
+            e.name = "RangeError".to_string()
+            fail e
+            Nothing
+        })?
+        expect text(
+            mut vm,
+            "const e = \{\}; try \{ again(() => \{ throw e \}) \} catch (x) \{ x === e ? 'same' : 'other' \}"
+        )? == "same"
+        expect text(mut vm, "try \{ own() \} catch (x) \{ x.name + x.message \}")? ==
+            "Errora\u{fffd}b"
+        expect text(mut vm, "try \{ range() \} catch (x) \{ '' + (x instanceof RangeError) \}")? ==
+            "true"
+    })
+}
+
+test "functions as values" {
+    with_vm(|mut vm| {
+        let get =
+            vm.make_function("get", move |js, args| Number(args.number(0)? + args.number(1)?))?
+        vm.enter(|js| {
+            let bound = get.get(js)?.method(js, "bind", (js.null(), 40.0))?
+            let row = js.object()?
+            row.set(js, "get", bound)?
+            js.global().set(js, "row", row)?
+            get.drop(js)?
+        })?
+        vm.collect()
+        expect number(mut vm, "row.get(2)")? == 42.0
+        vm.function("me", move |js, args| Value(args.this()))?
+        expect text(mut vm, "me.call('it') + ''")? == "it"
+    })
+}
+
+test "a function that is gone gives back what it kept" {
+    with_vm(|mut vm| {
+        for i in 0..2000 {
+            let big = "x".repeat(1000)
+            let made = vm.make_function("f", move |js, args| Number(big.len as f64))?
+            vm.enter(|js| {
+                expect made.get(js)?.call(js, ())?.number()? == 1000.0;
+                made.drop(js)?
+            })?
+        }
+        vm.collect()
+    })
+}
+
+test "nested scopes free their values" {
+    with_vm(|mut vm| {
+        vm.set_memory_limit(16 << 20)
+        vm.enter(|js| {
+            let kept = js.array([1.0])?
+            for i in 0..2000 {
+                let n = js.nested(
+                    |js| js.eval("a.js", "'x'.repeat(100000).split('').length")?.number()?
+                )?
+                expect n == 100000.0
+            }
+            expect kept.at(js, 0)?.number()? == 1.0
+            for i in 0..50 {
+                let _ = js.nested(
+                    |js| js.nested(|js| js.eval("a.js", "throw 1")?.number()?)?
+                ) catch { _ => 0.0 }
+            }
+            expect kept.at(js, 0)?.number()? == 1.0
+        })?
+    })
+}
+
+test "held values outlive their scope" {
+    let app = with_vm(|mut vm| {
+        vm.enter(|js| {
+            let held = js.hold(js.eval("a.js", "(\{ n: 7 \})")?)?
+            js.host(|mut app| app.kept.push(move held))
+        })?
+        vm.collect()
+        vm.enter(|js| {
+            let held = js.host(|mut app| app.kept.pop()) else { panic("nothing") }
+            expect held.get(js)?.get(js, "n")?.number()? == 7.0
+            held.drop(js)?
+        })?
+        vm.enter(
+            |js| js.host(|mut app| app.kept.push(js.hold(js.undefined()) catch { _ => panic("") }))
+        )
+    })
+    with_vm(
+        |mut vm| vm.enter(|js| {
+            let held = app.kept[0]
+            expect (try held.get(js)) is Err(e) && e.message == "a held value belongs to another VM"
+        })
+    )
+}
+
+test "values of two VMs stay apart" {
+    with_vm(|mut a| {
+        with_vm(
+            |mut b| a.enter(
+                |ja| b.enter(|jb| {
+                    let (x, y) = (ja.object()?, jb.object()?)
+                    expect (try x.set(ja, "y", y)) is Err(e) &&
+                        e.message == "a value belongs to another VM"
+                    expect (try y.get(ja, "y")) is Err(e) &&
+                        e.message == "a value belongs to another VM"
+                    expect (try ja.hold(y)) is Err(e) &&
+                        e.message == "a value belongs to another VM"
+                    expect (try ja.array([x, y])) is Err(_)
+                    expect !x.equals(y)
+                    expect ja.eval("a.js", "1")?.number()? + jb.eval("b.js", "2")?.number()? == 3.0
+                })?
+            )?
+        )
+    })
+}
+
+test "the console" {
+    let app = with_vm(|mut vm| {
+        vm.console(
+            move |js, is_error, text| js.host(
+                |mut app| app.log.push("{is_error} {text}".to_string())
+            )
+        )
+        vm.enter(
+            |js| js.nested(|js| { js.eval("a.js", "console.log('a', [1]); console.error('b')")?; })?
+        )?
+    })
+    expect app.log == ["false a [ 1 ]\n", "true b\n"]
+}
+
+test "modules" {
+    let app = with_vm(|mut vm| {
+        vm.enter(|js| { expect (try js.eval_module("m.js", "import './a.js'")) is Err(_) })
+        vm.modules(move |js, name| {
+            js.host(|mut app| app.log.push(name.to_string()))
+            match name {
+                "lib/a.js" =>
+                    Some("import \{ b \} from '../b.js'; export const a = b + 1".to_string())
+                "b.js" => Some("export const b = 1".to_string())
+                "bad.js" => { fail JsError.new("unreadable"); None }
+                _ => None
+            }
+        })
+        vm.enter(|js| {
+            let m = js.settle(js.eval_module(
+                "lib/main.js",
+                "import \{ a \} from './a.js'; export default a"
+            )?)?
+            expect js.settle(js.import("lib/a.js")?)?.get(js, "a")?.number()? == 2.0
+            expect (try js.import("bad.js")) is Err(e) && e.message == "unreadable"
+            expect (try js.import("none.js")) is Err(e) && e.message.contains("none.js")
+        })?
+    })
+    expect app.log == ["lib/a.js", "b.js", "bad.js", "none.js"]
+}
+
+test "promises" {
+    with_vm(|mut vm| {
+        vm.function("later", move |js, args| {
+            let (promise, end) = js.promise()?
+            js.host(|mut app| app.waiting.push(move end))
+            Value(promise)
+        })?
+        vm.enter(|js| {
+            expect js.settle(js.value(5.0)?)?.number()? == 5.0
+            expect js.settle(js.eval("a.js", "(async () => \{ await 1; return 2 \})()")?)?
+                .number()? == 2.0
+            expect (try js.settle(js.eval(
+                "a.js",
+                "(async () => \{ throw new TypeError('t') \})()"
+            )?)) is Err(e) && e.to_string() == "TypeError: t"
+            let sum = js.eval("a.js", "(async () => await later() + await later())()")?
+            expect (try js.settle(sum)) is Err(e) && e.kind == Stalled
+            for n in [1.0, 2.0] {
+                let Some(end) = js.host(|mut app| app.waiting.pop()) else { panic("nobody waits") }
+                end.resolve(js, n)?
+                js.run_jobs()?
+            }
+            expect js.settle(sum)?.number()? == 3.0
+            let bad = js.eval("a.js", "later()")?
+            let Some(end) = js.host(|mut app| app.waiting.pop()) else { panic("nobody waits") }
+            end.reject(js, JsError.type_error("no"))?
+            expect bad.promised(js) is Rejected(_)
+            expect (try js.settle(bad)) is Err(e) && e.name == "TypeError"
+            js.eval("a.js", "Promise.reject(new Error('lost')); 0")?
+            js.run_jobs()?
+            expect js.next_rejection() is Some(e) && e.message == "lost"
+        })?
+    })
+}
+
+test "memory and time are limited" {
+    with_vm(|mut vm| {
+        vm.set_memory_limit(8 << 20)
+        expect failure(mut vm, "const all = []; for (;;) all.push(new Array(100).fill(0))").name ==
+            "RangeError"
+        expect number(mut vm, "1")? == 1.0 && vm.memory_used() < 9 << 20
+        vm.set_time_limit(millis(30))?
+        let e =
+            failure(mut vm, "for (;;) \{ try \{ for (;;); \} catch \{\} finally \{ continue \} \}")
+        expect e.kind == TimeLimit && e.is_stop() && e.to_string() == "Error: Time limit exceeded"
+        vm.function("again", move |js, args| Value(args.at(0).call(js, ())?))?
+        expect failure(mut vm, "try \{ again(() => \{ for (;;); \}) \} catch \{\}").kind ==
+            TimeLimit
+        vm.set_time_limit(millis(0))?
+        expect number(mut vm, "let n = 0; for (let i = 0; i < 1e6; i++) n++; n")? == 1e6
+    })
+}
+
+test "another thread stops a VM" {
+    let stopper = Stopper.new()
+    expect !stopper.stop()
+    with_vm(|mut vm| {
+        vm.stopped_by(stopper)
+        for _ in 0..20 {
+            threads(|mut t| {
+                t.start(|| { expect stopper.stop() })
+                expect failure(mut vm, "for (;;);").kind == Interrupted
+            })
+        }
+        expect number(mut vm, "1")? == 1.0
+    })
+    expect !stopper.stop()
+}
+
+test "what a host function answers" {
+    with_vm(|mut vm| {
+        vm.function("text", move |js, args| Text("a\0{args.len}".to_string()))?
+        vm.function("yes", move |js, args| Boolean(args.boolean(0)?))?
+        vm.function("nothing", move |js, args| Nothing)?
+        expect text(mut vm, "text(1, 2)")? == "a\02"
+        expect text(mut vm, "[yes(true), yes(false), nothing()].map(String).join()")? ==
+            "true,false,undefined"
+    })
+}
+
+test "all memory is given back" {
+    provide Alloc = Heap {}
+    let end = "end".to_string()
+    let app = with_vm(|mut vm| {
+        vm.function("log", move |js, args| {
+            let text = args.text(0)?
+            js.host(|mut app| app.log.push(move text))
+            Text(end.clone())
+        })?
+        vm.modules(move |js, name| Some("export default '{name}'".to_string()))
+        vm.console(move |js, is_error, text| js.host(|mut app| app.log.push(text.to_string())))
+        expect text(mut vm, "console.log(1); log('x'.repeat(100))")? == "end"
+        expect failure(mut vm, "log()").name == "TypeError"
+        vm.enter(|js| {
+            let m = js.settle(js.import("m.js")?)?
+            expect m.get(js, "default")?.text()? == "m.js"
+            expect js.object()?.keys(js)?.len == 0
+        })?
+    })
+    expect app.log.len == 2
+}
+
+fn depth_apart() -> f64 {
+    provide Foreign = Outside {}
+    provide Alloc = Heap {}
+    var depth = 0.0
+    with_vm(|mut vm| {
+        expect failure(mut vm, "(function f() \{ f() \})()").name == "RangeError"
+        depth =
+            number(mut vm, "let n = 0; try \{ (function f() \{ n++; f() \})() \} catch \{\}; n")?
+    })
+    depth
+}
+
+test "every thread has its own VMs" {
+    threads(|mut t| {
+        for _ in 0..4 { t.start(|| { expect depth_apart() > 1000.0 }) }
+        expect depth_apart() > 1000.0
+    })
+}
+
+fn waits_within()
+    needs Io, Foreign, Alloc
+{
+    with_vm(|mut vm| {
+        for round in 0..3 {
+            vm.enter(|js| {
+                let list = js.eval("a.js", "globalThis.all ??= []")?
+                for i in 0..20 {
+                    let one = js.array([i])?
+                    let _ = list.method(js, "push", (one,))?
+                    Io.yield() catch { _ => {} }
+                    let _ = js.eval("a.js", "'x'.repeat(1000).split('')")?
+                }
+            })?
+        }
+        expect number(mut vm, "all.flat().reduce((s, x) => s + x)")? == 570.0
+    })
+}
+
+test "tasks may wait while they are in a VM" {
+    Io.scope(|mut tasks| { for _ in 0..4 { tasks.spawn(|| waits_within()) } })
+}
+
+fn main() {}

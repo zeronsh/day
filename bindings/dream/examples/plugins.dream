@@ -1,0 +1,59 @@
+use day.{JsError, Vm}
+use std.c.Foreign
+use std.time.millis
+
+struct App {
+    notes: Map<String, String> = Map.new()
+    log: Vec<String> = []
+}
+
+fn load(mut plugin: Vm<App>)
+    needs Foreign, Alloc
+    fails JsError
+{
+    plugin.set_memory_limit(16 << 20)
+    plugin.set_time_limit(millis(100))?
+    plugin.function("read", move |js, args| {
+        let name = args.text(0)?
+        let note = js.host(|mut app| app.notes.get(name).map(|text| text.clone())) else {
+            fail JsError.new("there is no note `{name}`")
+        }
+        Text(move note)
+    })?
+    plugin.function("log", move |js, args| {
+        let text = args.text(0)?
+        js.host(|mut app| app.log.push(move text))
+        Nothing
+    })?
+    plugin.enter(|js| { js.eval("plugin.js", file_text! { "plugin.js" })?; })?
+}
+
+fn ask(mut plugin: Vm<App>, name: str, argument: str) -> String
+    needs Foreign, Alloc
+    fails JsError
+{
+    plugin.enter(|js| js.global().get(js, name)?.call(js, (argument,))?.text()?)?
+}
+
+fn main()
+    needs Out, Foreign, Alloc
+    fails JsError
+{
+    var plugin = Vm.new(App {})?
+    defer { plugin.close(); }
+    plugin.host(|mut app| app.notes.insert("motto".to_string(), "Good day".to_string()))
+    load(mut plugin)?
+    for (name, argument) in [
+        ("greet", "Ada"),
+        ("peek", "secret"),
+        ("spin", ""),
+        ("hoard", ""),
+        ("greet", "Grace")
+    ] {
+        match try ask(mut plugin, name, argument) {
+            Ok(text) => Out.println("{name}: {text}")
+            Err(e) => Out.println("{name} failed, {e}")
+        }
+    }
+    Out.println("log: {plugin.host.log:?}")
+}

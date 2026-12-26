@@ -1,0 +1,54 @@
+use day.{JsError, Stopper, Value, Vm}
+use std.c.Foreign
+use std.thread.threads
+
+struct App {
+    log: Vec<String> = []
+    calls: usize = 0
+}
+
+struct Keep { last: Value? = None }
+
+fn accepted(given: [str], mut vm: Vm<App>) needs Foreign, Alloc fails JsError {
+    vm.enter(|js| { js.eval("a.js", "1")?; })?
+    let own = "own".to_string()
+    vm.function("f", move |js, args| Number(own.len as f64))?
+}
+
+fn e0504_js_leaves_enter(mut vm: Vm<App>) needs Foreign, Alloc { let js = vm.enter(|js| js) }
+
+fn e0504_value_leaves_enter(mut vm: Vm<App>) needs Foreign, Alloc { let v = vm.enter(|js| js.undefined()) }
+
+fn e0502_value_is_kept_outside(mut vm: Vm<App>) needs Foreign, Alloc { var kept: Value? = None; vm.enter(|js| { kept = Some(js.undefined()) }); if kept is Some(v) { v.is_true(); } }
+
+fn e0504_value_leaves_nested(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { js.nested(|js| js.undefined()).is_true(); }) }
+
+fn e0240_state_keeps_values() needs Foreign, Alloc fails JsError { let vm = Vm.new(Keep {})?; vm.close(); }
+
+fn e0240_state_borrows(text: str) needs Foreign, Alloc fails JsError { let vm = Vm.new(text)?; vm.close(); }
+
+fn e0505_function_borrows_what_ends(mut vm: Vm<App>) needs Foreign, Alloc { { let own = "own".to_string(); let part = own[..]; vm.function("f", move |js, args| Number(part.len as f64)) catch { e => {} } }; vm.collect() }
+
+fn e0103_value_is_forged(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { let v = Value { raw: 5u64, core: js.core } }) }
+
+fn e0103_value_is_changed(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { var v = js.undefined(); v.raw = 5u64 }) }
+
+fn e0103_vm_is_changed(mut vm: Vm<App>) needs Foreign, Alloc { vm.core = 5usize }
+
+fn e0503_enter_within_enter(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { vm.enter(|js| {}) }) }
+
+fn e0503_state_changes_within_enter(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { vm.host(|mut app| app.calls = 1) }) }
+
+fn e0506_state_leaves(mut vm: Vm<App>) needs Foreign, Alloc { vm.enter(|js| { let app = js.host(|mut app| app); }) }
+
+fn e0518_vm_on_another_thread(mut vm: Vm<App>) needs Foreign, Alloc { threads(|mut t| { t.start(|| { vm.host(|mut app| app.calls = 1) }) }) }
+
+fn e0505_another_alloc(mut vm: Vm<App>) needs Foreign, Alloc { provide Alloc = Heap {}; vm.enter(|js| js.host(|mut app| app.log.push("{app.calls}".to_string()))) }
+
+fn e0500_vm_after_close(move vm: Vm<App>) needs Foreign, Alloc { vm.close(); vm.enter(|js| {}) }
+
+fn e0508_vm_is_forgotten() needs Foreign, Alloc fails JsError { let vm = Vm.new(App {})? }
+
+fn e0505_stopper_ends_first(mut vm: Vm<App>) needs Foreign, Alloc { { let stopper = Stopper.new(); vm.stopped_by(stopper) }; vm.collect() }
+
+fn main() {}

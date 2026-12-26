@@ -1,0 +1,1495 @@
+@trusted
+
+use std.c.{CStr, Foreign, Function, Outside}
+use std.cpu.{likely, unlikely}
+use std.intrinsics.{
+    addr_of, addr_of_mut, align_of, atomic_add, dispose, foreign_closure, int_to_ptr, on_macos,
+    own_place, size_of, slice_from_raw, slice_ptr
+}
+use std.lock.Lock
+use std.memory.{agreed, ready}
+use std.time.Duration
+
+foreign "day" {
+    struct Hold { bits: u64 }
+    struct Frame { bits: u64 }
+    enum Kind: i32 {
+        EXCEPTION = 0
+        UNDEFINED = 1
+        NULL = 2
+        BOOLEAN = 3
+        NUMBER = 4
+        STRING = 5
+        SYMBOL = 6
+        BIGINT = 7
+        OBJECT = 8
+        FUNCTION = 9
+    }
+    enum Fault: i32 { ERROR = 0, TYPE = 1, RANGE = 2, SYNTAX = 3, REFERENCE = 4 }
+    enum State: i32 { NO_PROMISE = 0, PENDING = 1, FULFILLED = 2, REJECTED = 3 }
+    struct Arguments {
+        data: usize
+        this: Raw
+        target: Raw
+        values: usize
+        count: usize
+    }
+    struct Hosted { serving: usize }
+    fn day_new() -> usize
+    fn day_new_error() -> CStr
+    fn day_free(vm: usize)
+    fn day_set_heap_limit(vm: usize, bytes: usize)
+    fn day_heap_size(vm: usize) -> usize
+    fn day_collect(vm: usize)
+    fn day_enter(vm: usize) -> usize
+    fn day_leave(vm: usize, outer: usize)
+    fn day_set_console(vm: usize, console: foreign fn(usize, bool, ptr<u8>, usize), data: usize)
+    fn day_set_modules(
+        vm: usize,
+        resolve: foreign fn(usize, usize, CStr, CStr) -> Raw,
+        load: foreign fn(usize, usize, CStr, CStr) -> Raw,
+        data: usize
+    )
+    fn day_set_time_limit(vm: usize, milliseconds: u64) -> bool
+    fn day_interrupt(vm: usize)
+    fn day_is_interrupt(vm: usize, error: Raw) -> bool
+    fn day_set_stack(vm: usize, low: usize, high: usize)
+    fn day_open_scope(vm: usize) -> Frame
+    fn day_close_scope(vm: usize, frame: Frame, keep: Raw) -> Raw
+    fn day_hold(vm: usize, value: Raw) -> Hold
+    fn day_held(vm: usize, hold: Hold) -> Raw
+    fn day_drop(vm: usize, hold: Hold)
+    fn day_eval(vm: usize, name: CStr, source: [u8], length: usize) -> Raw
+    fn day_eval_module(vm: usize, name: CStr, source: [u8], length: usize) -> Raw
+    fn day_import(vm: usize, specifier: CStr) -> Raw
+    fn day_call(vm: usize, function: Raw, this: Raw, values: [Raw], count: usize) -> Raw
+    fn day_construct(vm: usize, constructor: Raw, values: [Raw], count: usize) -> Raw
+    fn day_run_jobs(vm: usize) -> bool
+    fn day_has_jobs(vm: usize) -> bool
+    fn day_next_rejection(vm: usize, out reason: Raw) -> bool
+    fn day_throw(vm: usize, error: Raw) -> Raw
+    fn day_throw_error(vm: usize, kind: Fault, message: CStr) -> Raw
+    fn day_take_exception(vm: usize) -> Raw
+    fn day_undefined() -> Raw
+    fn day_null() -> Raw
+    fn day_boolean(value: bool) -> Raw
+    fn day_number(value: f64) -> Raw
+    fn day_string(vm: usize, text: [u8], length: usize) -> Raw
+    fn day_object(vm: usize) -> Raw
+    fn day_array(vm: usize, values: [Raw], count: usize) -> Raw
+    fn day_global(vm: usize) -> Raw
+    fn day_typeof(vm: usize, value: Raw) -> Kind
+    fn day_is_array(vm: usize, value: Raw) -> bool
+    fn day_equal(vm: usize, a: Raw, b: Raw) -> bool
+    fn day_to_boolean(vm: usize, value: Raw) -> bool
+    fn day_to_number(vm: usize, value: Raw, out number: f64) -> bool
+    fn day_utf8(vm: usize, value: Raw, mut buffer: [u8], room: usize) -> usize
+    fn day_to_string(vm: usize, value: Raw, out length: usize) -> usize
+    fn day_inspect(vm: usize, value: Raw, out length: usize) -> usize
+    fn day_get(vm: usize, object: Raw, name: CStr) -> Raw
+    fn day_get_key(vm: usize, object: Raw, key: Raw) -> Raw
+    fn day_keys(vm: usize, object: Raw) -> Raw
+    fn day_set(vm: usize, object: Raw, name: CStr, value: Raw) -> bool
+    fn day_set_key(vm: usize, object: Raw, key: Raw, value: Raw) -> bool
+    fn day_function(
+        vm: usize,
+        name: CStr,
+        length: i32,
+        call: foreign fn(usize, ptr<Arguments>) -> Raw,
+        data: usize,
+        release: foreign fn(usize)
+    ) -> Raw
+    fn day_promise(vm: usize, out resolve: Raw, out reject: Raw) -> Raw
+    fn day_promise_status(vm: usize, promise: Raw) -> State
+    fn day_promise_result(vm: usize, promise: Raw) -> Raw
+}
+
+foreign "System" {
+    fn bsearch(
+        key: ptr<usize>,
+        base: ptr<usize>,
+        count: usize,
+        width: usize,
+        compare: foreign fn(ptr<usize>, ptr<usize>) -> i32
+    ) -> usize
+    fn pthread_create(
+        out thread: usize,
+        how: usize,
+        run: foreign fn(ptr<usize>) -> usize,
+        into: ptr<usize>
+    ) -> i32
+    fn pthread_join(thread: usize, result: usize) -> i32
+    fn pthread_self() -> usize
+    fn pthread_get_stackaddr_np(thread: usize) -> usize
+    fn pthread_get_stacksize_np(thread: usize) -> usize
+    fn mach_task_self() -> u32
+    fn mach_vm_region(
+        task: u32,
+        mut address: u64,
+        mut size: u64,
+        flavor: i32,
+        mut info: [i32; 9],
+        mut count: u32,
+        mut object: u32
+    ) -> i32
+}
+
+const SHORT_TEXT: usize = 64
+const NO_TEXT: usize = usize.MAX
+
+@derive(Eq, Debug)
+pub enum ErrorKind {
+    Thrown
+    Host
+    TimeLimit
+    Interrupted
+    Stalled
+    Create
+}
+
+@derive(Clone, Debug)
+pub struct JsError {
+    pub kind: ErrorKind = Host
+    pub name: String
+    pub message: String
+    pub stack: String
+    number: u64 = 0
+}
+
+@derive(Eq, Debug)
+pub enum Type {
+    Undefined
+    Null
+    Boolean
+    Number
+    Text
+    Symbol
+    BigInt
+    Object
+    Function
+}
+
+enum Order {
+    Call
+    Release
+    Print
+    Resolve
+    Load
+}
+
+@ordered
+struct Serving {
+    code: usize = 0
+    env: usize = 0
+}
+
+type Raw = u64
+
+pub type HostFunction<S: Owned> = move fn(js: Js<S>, args: Args) -> Answer from (js, args) needs Foreign, Alloc fails JsError
+
+pub type Loader<S: Owned> = move fn(js: Js<S>, name: str) -> Option<String> needs Foreign, Alloc fails JsError
+
+pub type Console<S: Owned> = move fn(js: Js<S>, is_error: bool, text: str) needs Foreign, Alloc
+
+struct Asked {
+    order: Order
+    hosted: usize
+    first: usize = 0
+    second: usize = 0
+    answer: u64 = 0
+}
+
+@ordered
+struct Host<S: Owned> {
+    head: Hosted
+    run: HostFunction<S>
+}
+
+@ordered
+struct Core {
+    head: Hosted
+    serving: Serving = Serving {}
+    at: usize
+    vm: usize
+    number: u64
+    depth: usize = 0
+    is_lent: bool = false
+    caught: Hold = Hold { bits: 0 }
+    errors: u64 = 0
+}
+
+@exclusive
+@sealed
+pub linear struct Vm<S: Owned> {
+    pub host: S
+    core: usize
+    loader: Loader<S>? = None
+    console: Console<S>? = None
+    let_go: (move fn())? = None
+    next: HostFunction<S>? = None
+}
+
+@sealed
+pub struct Js<S: Owned> {
+    core: usize
+    depth: usize
+    host: usize
+    of: [[u8]; 0] = []
+}
+
+@sealed
+pub struct Value {
+    raw: Raw
+    core: usize
+    of: [[u8]; 0] = []
+}
+
+@sealed
+pub struct Args {
+    core: usize
+    first: usize
+    receiver: Raw
+    pub len: usize
+    of: [[u8]; 0] = []
+}
+
+@sealed
+pub struct Held {
+    hold: Hold
+    number: u64
+}
+
+@sealed
+pub struct Deferred {
+    resolve: Held
+    reject: Held
+}
+
+@sealed
+@shared
+pub struct Stopper { vm: Lock<usize> }
+
+pub enum Promised {
+    NotAPromise
+    Pending
+    Fulfilled(Value)
+    Rejected(Value)
+}
+
+impl Copy for Value {}
+impl Copy for Args {}
+
+pub enum Answer {
+    Nothing
+    Boolean(bool)
+    Number(f64)
+    Text(String)
+    Value(Value)
+}
+
+pub trait ToJs {
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+}
+
+impl ToJs for f64 {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_number(self)
+    }
+}
+
+impl ToJs for i32 {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_number(self as f64)
+    }
+}
+
+impl ToJs for u32 {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_number(self as f64)
+    }
+}
+
+impl ToJs for i64 {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_number(self as f64)
+    }
+}
+
+impl ToJs for usize {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_number(self as f64)
+    }
+}
+
+impl ToJs for bool {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_boolean(self)
+    }
+}
+
+impl ToJs for () {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_undefined()
+    }
+}
+
+impl ToJs for str {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        day_string(core.vm, self.bytes(), self.len)
+    }
+}
+
+impl ToJs for String {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        self.as_str().to_js(core)
+    }
+}
+
+impl ToJs for Value {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        if likely(self.core == core.at) { self.raw } else { foreign_value(core) }
+    }
+}
+
+impl ToJs for Answer {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        match self {
+            Nothing => day_undefined()
+            Boolean(b) => day_boolean(b)
+            Number(n) => day_number(n)
+            Text(text) => text.to_js(core)
+            Value(v) => v.to_js(core)
+        }
+    }
+}
+
+impl<T: ToJs> ToJs for Option<T> {
+    @inline
+    fn to_js(self, core: view Core) -> Raw
+        needs Foreign
+    {
+        match self { Some(x) => x.to_js(core), None => day_undefined() }
+    }
+}
+
+@cold
+fn foreign_value(core: view Core) -> Raw
+    needs Foreign
+{
+    day_throw_error(core.vm, Fault.TYPE, "a value belongs to another VM")
+}
+
+pub trait ToArgs {
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+}
+
+impl ToArgs for () {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([])
+    }
+}
+
+impl<A: ToJs> ToArgs for (A,) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([self.0.to_js(core)])
+    }
+}
+
+impl<A: ToJs, B: ToJs> ToArgs for (A, B) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([self.0.to_js(core), self.1.to_js(core)])
+    }
+}
+
+impl<A: ToJs, B: ToJs, C: ToJs> ToArgs for (A, B, C) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([self.0.to_js(core), self.1.to_js(core), self.2.to_js(core)])
+    }
+}
+
+impl<A: ToJs, B: ToJs, C: ToJs, D: ToJs> ToArgs for (A, B, C, D) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([self.0.to_js(core), self.1.to_js(core), self.2.to_js(core), self.3.to_js(core)])
+    }
+}
+
+impl<A: ToJs, B: ToJs, C: ToJs, D: ToJs, E: ToJs> ToArgs for (A, B, C, D, E) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([
+            self.0.to_js(core),
+            self.1.to_js(core),
+            self.2.to_js(core),
+            self.3.to_js(core),
+            self.4.to_js(core)
+        ])
+    }
+}
+
+impl<A: ToJs, B: ToJs, C: ToJs, D: ToJs, E: ToJs, F: ToJs> ToArgs for (A, B, C, D, E, F) {
+    @inline
+    fn with_raws(self, core: view Core, run: once fn([Raw]) -> Raw) -> Raw
+        needs Foreign
+    {
+        run([
+            self.0.to_js(core),
+            self.1.to_js(core),
+            self.2.to_js(core),
+            self.3.to_js(core),
+            self.4.to_js(core),
+            self.5.to_js(core)
+        ])
+    }
+}
+
+impl JsError {
+    pub fn new(message: str) -> JsError from Alloc
+        needs Alloc
+    {
+        JsError.of(Host, "Error", message)
+    }
+    pub fn type_error(message: str) -> JsError from Alloc
+        needs Alloc
+    {
+        JsError.of(Host, "TypeError", message)
+    }
+    fn of(kind: ErrorKind, name: str, message: str) -> JsError from Alloc
+        needs Alloc
+    {
+        JsError {
+            kind,
+            name: name.to_string(),
+            message: message.to_string(),
+            stack: "".to_string()
+        }
+    }
+    pub fn is_stop(self) -> bool { self.kind == TimeLimit || self.kind == Interrupted }
+}
+
+impl Display for JsError {
+    fn fmt(self, mut out: Fmt) {
+        out.write(self.name)
+        if self.name.len > 0 && self.message.len > 0 { out.write(": ") }
+        out.write(self.message)
+    }
+}
+
+impl Type {
+    pub fn name(self) -> str {
+        match self {
+            Undefined => "undefined"
+            Null => "null"
+            Boolean => "a boolean"
+            Number => "a number"
+            Text => "a string"
+            Symbol => "a symbol"
+            BigInt => "a bigint"
+            Object => "an object"
+            Function => "a function"
+        }
+    }
+}
+
+fn type_of(vm: usize, raw: Raw) -> Type
+    needs Foreign
+{
+    match day_typeof(vm, raw) {
+        Kind.NULL => Null
+        Kind.BOOLEAN => Boolean
+        Kind.NUMBER => Number
+        Kind.STRING => Text
+        Kind.SYMBOL => Symbol
+        Kind.BIGINT => BigInt
+        Kind.OBJECT => Object
+        Kind.FUNCTION => Function
+        _ => Undefined
+    }
+}
+
+fn has_zero(text: str) -> bool {
+    var found = false
+    for b in text.bytes() { found = found | (b == 0) }
+    found
+}
+
+fn without_zeros(text: str) -> String from Alloc
+    needs Alloc
+{
+    text.replace("\0", "\u{fffd}")
+}
+
+fn bytes_at(at: usize, length: usize) -> [u8] {
+    let start = int_to_ptr<u8>(at)
+    assume ready(start, length)
+    slice_from_raw(start, length)
+}
+
+fn told(at: usize, length: usize) -> String from Alloc
+    needs Alloc
+{
+    if at == 0 { "".to_string() } else { mended(bytes_at(at, length).to_vec()) }
+}
+
+fn mended(move bytes: Vec<u8>) -> String from Alloc
+    needs Alloc
+{
+    var is_suspect = false
+    for b in bytes { is_suspect = is_suspect | (b == 0xed) }
+    if !is_suspect { return String.from_utf8_lossy(move bytes) }
+    var bytes = move bytes
+    for i in 2..bytes.len {
+        if bytes[i - 2] == 0xed && bytes[i - 1] >= 0xa0 {
+            bytes[i - 2] = 0xef
+            bytes[i - 1] = 0xbf
+            bytes[i] = 0xbd
+        }
+    }
+    String.from_utf8_lossy(move bytes)
+}
+
+fn text_of(vm: usize, raw: Raw) -> String? from Alloc
+    needs Foreign, Alloc
+{
+    var bytes: Vec<u8> = Vec.with_capacity(SHORT_TEXT)
+    let length = day_utf8(vm, raw, mut bytes.spare_slice(), SHORT_TEXT)
+    if length == NO_TEXT { return None }
+    if length > SHORT_TEXT {
+        bytes.reserve(length)
+        day_utf8(vm, raw, mut bytes.spare_slice(), length)
+    }
+    assume length <= bytes.cap
+    bytes.set_len(length)
+    Some(mended(move bytes))
+}
+
+fn framed<R, E>(vm: usize, work: once fn() -> R fails E) -> R
+    needs Foreign
+    fails E
+{
+    let frame = day_open_scope(vm)
+    defer day_close_scope(vm, frame, day_undefined())
+    work()?
+}
+
+fn seen_at<T>(at: usize) -> view T { int_to_ptr<T>(at).peek() }
+
+fn changed_at<T>(at: usize) -> mut T { int_to_ptr<T>(at).place() }
+
+fn core_at(at: usize) -> view Core { seen_at(at) }
+
+impl Core {
+    @inline
+    fn checked(self, raw: Raw) -> Raw
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        if unlikely(day_typeof(self.vm, raw) == Kind.EXCEPTION) { fail self.taken() }
+        raw
+    }
+    @inline
+    fn done(self, ok: bool)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        if unlikely(!ok) { fail self.taken() }
+    }
+    @cold
+    @noinline
+    fn taken(self) -> JsError from Alloc
+        needs Foreign, Alloc
+    {
+        framed(self.vm, || self.described(day_take_exception(self.vm)))
+    }
+    fn described(self, raw: Raw) -> JsError from Alloc
+        needs Foreign, Alloc
+    {
+        let vm = self.vm
+        if self.caught.bits != 0 { day_drop(vm, self.caught) }
+        let me = mut changed_at<Core>(self.at)
+        me.caught = day_hold(vm, raw)
+        me.errors += 1
+        let number = me.errors
+        let whole = { let (start, length) = day_inspect(vm, raw); told(start, length) }
+        if day_is_interrupt(vm, raw) {
+            let is_timed = whole.contains("Time limit")
+            var e = JsError.of(
+                if is_timed { TimeLimit } else { Interrupted },
+                "Error",
+                if is_timed { "Time limit exceeded" } else { "Interrupted" }
+            )
+            e.number = number
+            return e
+        }
+        let (name, message, stack) = match type_of(vm, raw) {
+            Object => (self.part(raw, "name"), self.part(raw, "message"), self.part(raw, "stack"))
+            Function => (self.part(raw, "name"), self.part(raw, "message"), self.part(raw, "stack"))
+            Text => (None, text_of(vm, raw), None)
+            _ => (None, None, None)
+        }
+        JsError {
+            kind: Thrown
+            name: name.or("".to_string())
+            message: message.or(move whole)
+            stack: stack.or("".to_string())
+            number
+        }
+    }
+    fn part(self, raw: Raw, name: CStr) -> String? from Alloc
+        needs Foreign, Alloc
+    {
+        let found = day_get(self.vm, raw, name)
+        if day_typeof(self.vm, found) == Kind.EXCEPTION {
+            day_take_exception(self.vm)
+            return None
+        }
+        text_of(self.vm, found)
+    }
+    @cold
+    @noinline
+    fn thrown(self, move e: JsError) -> Raw
+        needs Foreign, Alloc
+    {
+        if e.number != 0 && e.number == self.errors && self.caught.bits != 0 {
+            return day_throw(self.vm, day_held(self.vm, self.caught))
+        }
+        let kind = match e.name.as_str() {
+            "TypeError" => Fault.TYPE
+            "RangeError" => Fault.RANGE
+            "SyntaxError" => Fault.SYNTAX
+            "ReferenceError" => Fault.REFERENCE
+            _ => Fault.ERROR
+        }
+        day_throw_error(self.vm, kind, "{without_zeros(e.message)}")
+    }
+}
+
+@inline
+fn ask(mut asked: Asked) -> Raw
+    needs Foreign
+{
+    let serving = seen_at<Serving>(seen_at<Hosted>(asked.hosted).serving)
+    if serving.code == 0 { panic("Day called the program outside of a VM's own calls") }
+    let serve: Function<(ptr<Asked>, ptr<u8>), ()> = Function.at(int_to_ptr<u8>(serving.code))
+    serve.call((addr_of_mut(mut asked), int_to_ptr<u8>(serving.env)))
+    asked.answer
+}
+
+foreign fn call_host(vm: usize, given: ptr<Arguments>) -> Raw
+    needs Foreign
+{
+    var asked = Asked { order: Call, hosted: given.peek().data, first: given.address() }
+    ask(mut asked)
+}
+
+foreign fn release_host(hosted: usize)
+    needs Foreign
+{
+    var asked = Asked { order: Release, hosted }
+    ask(mut asked)
+}
+
+foreign fn print(hosted: usize, is_error: bool, text: ptr<u8>, length: usize)
+    needs Foreign
+{
+    var asked = Asked {
+        order: Print
+        hosted
+        first: text.address()
+        second: length
+        answer: is_error as u64
+    }
+    ask(mut asked)
+}
+
+foreign fn resolve(vm: usize, hosted: usize, name: CStr, from: CStr) -> Raw
+    needs Foreign
+{
+    var asked = Asked {
+        order: Resolve,
+        hosted,
+        first: name.address(),
+        second: from.address()
+    }
+    ask(mut asked)
+}
+
+foreign fn load(vm: usize, hosted: usize, name: CStr, kind: CStr) -> Raw
+    needs Foreign
+{
+    var asked = Asked { order: Load, hosted, first: name.address() }
+    ask(mut asked)
+}
+
+fn relative(name: str, from: str) -> String from Alloc
+    needs Alloc
+{
+    if !name.starts_with("./") && !name.starts_with("../") { return name.to_string() }
+    var parts: Vec<str> = from.split('/').collect()
+    parts.pop()
+    for part in name.split('/') {
+        if part == ".." &&
+            parts.len > 0 &&
+            parts[parts.len - 1] != ".." &&
+            parts[parts.len - 1] != ""
+        {
+            parts.pop()
+        } else if part != "." && part != "" {
+            parts.push(part)
+        }
+    }
+    parts.join("/")
+}
+
+fn serving_with<R, E>(core: usize, serve: fn(mut Asked), work: once fn() -> R fails E) -> R
+    fails E
+{
+    let outer = core_at(core).serving
+    changed_at<Core>(core).serving = Serving {
+        code: foreign_closure(serve, 1).address(),
+        env: addr_of(serve).address()
+    }
+    defer changed_at<Core>(core).serving = outer
+    work()?
+}
+
+foreign fn stand(at: ptr<usize>, _: ptr<usize>) -> i32 {
+    at.store(addr_of(at).address())
+    0
+}
+
+foreign fn made_apart(into: ptr<usize>) -> usize
+    needs Foreign
+{
+    into.store(day_new())
+    0
+}
+
+fn engine_new() -> usize
+    needs Foreign
+{
+    if !on_macos() { return day_new() }
+    var at = 0usize
+    bsearch(addr_of_mut(mut at), addr_of_mut(mut at), 1, size_of<usize>(), stand)
+    let high = pthread_get_stackaddr_np(pthread_self())
+    if at < high && high - at < pthread_get_stacksize_np(pthread_self()) { return day_new() }
+    const BASIC: i32 = 9
+    var (from, size, about, count, object) = (at as u64, 0u64, [0i32; 9], 9u32, 0u32)
+    let is_found = mach_vm_region(
+        mach_task_self(),
+        mut from,
+        mut size,
+        BASIC,
+        mut about,
+        mut count,
+        mut object
+    ) == 0
+    if !is_found { return 0 }
+    var made = 0usize
+    let (failed, thread) = pthread_create(0, made_apart, addr_of_mut(mut made))
+    if failed != 0 { return 0 }
+    pthread_join(thread, 0)
+    if made != 0 { day_set_stack(made, from as usize, (from + size) as usize) }
+    made
+}
+
+fn next_number() -> u64 { atomic_add(own_place<u64>("|day_vms||||", 0), 1) + 1 }
+
+fn function_of(vm: usize, name: str, hosted: usize) -> Raw
+    needs Foreign
+{
+    day_function(vm, "{name}", 0, call_host, hosted, release_host)
+}
+
+fn make_host<S: Owned>(move host: Host<S>) -> usize
+    needs Alloc
+{
+    let at = Alloc.alloc(size_of<Host<S>>(), align_of<Host<S>>()).cast<Host<S>>()
+    at.store(move host)
+    at.address()
+}
+
+fn drop_host<S: Owned>(hosted: usize)
+    needs Alloc
+{
+    let at = int_to_ptr<Host<S>>(hosted)
+    dispose(at.peek().run)
+    Alloc.free(at.cast<u8>(), size_of<Host<S>>(), align_of<Host<S>>())
+}
+
+impl<S: Owned> Vm<S> {
+    pub fn new(move host: S) -> Vm<S>
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let vm = engine_new()
+        if vm == 0 { fail JsError.of(Create, "Error", "{day_new_error()}") }
+        let core = Alloc.alloc(size_of<Core>(), align_of<Core>()).cast<Core>()
+        let at = core.address()
+        core.store(Core { head: Hosted { serving: 0 }, at, vm, number: next_number() })
+        core.place().head.serving = addr_of(core.place().serving).address()
+        Vm { host: move host, core: at }
+    }
+    pub fn close(move self) -> S
+        needs Foreign, Alloc
+    {
+        var me = move self
+        if me.let_go is Some(f) { f() }
+        me.within(|js| day_free(core_at(js.core).vm))
+        let Vm { host, core, loader: _, console: _, let_go: _, next: _ } = move me
+        Alloc.free(int_to_ptr<u8>(core), size_of<Core>(), align_of<Core>())
+        host
+    }
+    fn within<R, E>(mut self, work: once fn(Js<S>) -> R fails E) -> R
+        needs Foreign, Alloc
+        fails E
+    {
+        let (core, host) = (self.core, addr_of_mut(mut self.host).address())
+        let (loader, console) = (addr_of(self.loader).address(), addr_of(self.console).address())
+        let serve = |mut asked: Asked| {
+            let js: Js<S> = Js { core, depth: core_at(core).depth, host }
+            asked.answer = js.answer(asked, loader, console)
+        }
+        let js: Js<S> = Js { core, depth: core_at(core).depth, host }
+        serving_with(core, serve, || work(js)?)?
+    }
+}
+
+impl<S: Owned> Vm<S> {
+    pub fn host<R, E>(mut self, work: once fn(mut S) -> R fails E) -> R
+        fails E
+    {
+        work(mut self.host)?
+    }
+    pub fn enter<R, E>(mut self, work: once fn(Js<S>) -> R fails E) -> R
+        needs Foreign, Alloc
+        fails E
+    {
+        self.within(|js| {
+            let vm = core_at(js.core).vm
+            let outer = day_enter(vm)
+            let is_visited = outer == 0
+            if !is_visited { day_leave(vm, outer) }
+            defer if is_visited { day_leave(vm, 0) }
+            framed(vm, || work(js)?)?
+        })?
+    }
+    pub fn function(mut self from (f, Alloc), name: str, move f: HostFunction<S>)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let made = self.make_function(name, move f)?
+        self.enter(|js| {
+            js.global().set(js, name, made.get(js)?)?
+            made.drop(js)?
+        })?
+    }
+    pub fn make_function(mut self from (f, Alloc), name: str, move f: HostFunction<S>) -> Held
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let clean = without_zeros(name)
+        self.next = Some(move f)
+        let Some(run) = self.next.take() else { panic("a function that was just stored") }
+        self.enter(|js| {
+            let core = js.here()
+            let hosted = make_host(Host {
+                head: Hosted { serving: core.head.serving }
+                run: move run
+            })
+            let made = function_of(core.vm, clean, hosted)
+            js.hold(js.made(made)?)?
+        })?
+    }
+    pub fn modules(mut self from (f, Alloc), move f: Loader<S>)
+        needs Foreign, Alloc
+    {
+        self.loader = Some(move f)
+        self.within(|js| day_set_modules(core_at(js.core).vm, resolve, load, js.core))
+    }
+    pub fn console(mut self from (f, Alloc), move f: Console<S>)
+        needs Foreign, Alloc
+    {
+        self.console = Some(move f)
+        self.within(|js| day_set_console(core_at(js.core).vm, print, js.core))
+    }
+    pub fn set_memory_limit(mut self, bytes: usize)
+        needs Foreign, Alloc
+    {
+        self.within(|js| day_set_heap_limit(core_at(js.core).vm, bytes))
+    }
+    pub fn set_time_limit(self, limit: Duration)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let milliseconds = if limit.nanos <= 0 {
+            0
+        } else {
+            (limit.nanos - 1) as u64 / 1_000_000 + 1
+        }
+        if !day_set_time_limit(core_at(self.core).vm, milliseconds) {
+            fail JsError.of(
+                Create,
+                "Error",
+                "the thread that watches the time limit could not be started"
+            )
+        }
+    }
+    pub fn stopped_by(mut self from stopper, stopper: Stopper)
+        needs Alloc
+    {
+        let vm = core_at(self.core).vm
+        stopper.vm.change(|mut at| {
+            if at != 0 { panic("this `Stopper` stops another VM already") }
+            at = vm
+        })
+        let seen: view Stopper = stopper
+        self.let_go = Some(move || seen.vm.change(|mut at| { at = 0 }))
+    }
+    pub fn memory_used(self) -> usize
+        needs Foreign
+    {
+        day_heap_size(core_at(self.core).vm)
+    }
+    pub fn collect(mut self)
+        needs Foreign, Alloc
+    {
+        self.within(|js| day_collect(core_at(js.core).vm))
+    }
+}
+
+impl Stopper {
+    pub fn new() -> Stopper
+        needs Alloc
+    {
+        Stopper { vm: Lock.new(0) }
+    }
+    pub fn stop(self) -> bool {
+        provide Foreign = Outside {}
+        self.vm.read(|at| {
+            if at != 0 { day_interrupt(at) }
+            at != 0
+        })
+    }
+}
+
+impl<S: Owned> Js<S> {
+    @inline
+    fn here(self) -> view Core {
+        let core = core_at(self.core)
+        if unlikely(core.depth != self.depth) {
+            panic("a `js` was used while a nested one is open")
+        }
+        core
+    }
+    @inline
+    fn made(self, raw: Raw) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        Value { raw: core_at(self.core).checked(raw)?, core: self.core }
+    }
+    pub fn host<R, E>(self, work: once fn(mut S) -> R fails E) -> R
+        fails E
+    {
+        let core = self.core
+        if core_at(core).is_lent { panic("the host's state is lent to a function that still runs") }
+        changed_at<Core>(core).is_lent = true
+        defer changed_at<Core>(core).is_lent = false
+        work(mut changed_at<S>(self.host))?
+    }
+    pub fn nested<R, E>(self, work: once fn(Js<S>) -> R fails E) -> R
+        needs Foreign
+        fails E
+    {
+        let core = self.here()
+        changed_at<Core>(self.core).depth = self.depth + 1
+        defer changed_at<Core>(self.core).depth = self.depth
+        framed(core.vm, || work(Js { core: self.core, depth: self.depth + 1, host: self.host })?)?
+    }
+    pub fn eval(self, name: str, source: str) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let vm = self.here().vm
+        self.made(if has_zero(name) {
+            day_eval(vm, "{without_zeros(name)}", source.bytes(), source.len)
+        } else {
+            day_eval(vm, "{name}", source.bytes(), source.len)
+        })?
+    }
+    pub fn eval_module(self, name: str, source: str) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let vm = self.here().vm
+        self.made(day_eval_module(vm, "{without_zeros(name)}", source.bytes(), source.len))?
+    }
+    pub fn import(self, name: str) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.made(day_import(self.here().vm, "{without_zeros(name)}"))?
+    }
+    pub fn global(self) -> Value from self
+        needs Foreign
+    {
+        Value { raw: day_global(self.here().vm), core: self.core }
+    }
+    pub fn undefined(self) -> Value from self
+        needs Foreign
+    {
+        Value { raw: day_undefined(), core: self.core }
+    }
+    pub fn null(self) -> Value from self
+        needs Foreign
+    {
+        Value { raw: day_null(), core: self.core }
+    }
+    pub fn value<T: ToJs>(self, value: T) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.made(value.to_js(self.here()))?
+    }
+    pub fn object(self) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.made(day_object(self.here().vm))?
+    }
+    pub fn array<T: ToJs>(self, values: [T]) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = self.here()
+        var raws: Vec<Raw> = Vec.with_capacity(values.len)
+        for x in values { raws.push(x.to_js(core)) }
+        self.made(day_array(core.vm, raws, raws.len))?
+    }
+    pub fn hold(self, value: Value) -> Held
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = self.here()
+        Held { hold: day_hold(core.vm, core.checked(value.to_js(core))?), number: core.number }
+    }
+    pub fn promise(self) -> (Value, Deferred) from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = self.here()
+        let (promise, resolve, reject) = day_promise(core.vm)
+        let promise = self.made(promise)?
+        let kept = |raw: Raw| Held { hold: day_hold(core.vm, raw), number: core.number }
+        (promise, Deferred { resolve: kept(resolve), reject: kept(reject) })
+    }
+    pub fn run_jobs(self)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = self.here()
+        core.done(day_run_jobs(core.vm))?
+    }
+    pub fn settle(self, value: Value) -> Value from self
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = self.here()
+        loop {
+            match value.promised(self) {
+                NotAPromise => return self.value(value)?
+                Fulfilled(v) => return v
+                Rejected(v) => fail framed(core.vm, || core.described(v.raw))
+                Pending => {}
+            }
+            if !day_has_jobs(core.vm) {
+                fail JsError.of(
+                    Stalled,
+                    "Error",
+                    "the promise is pending and nothing is left to run"
+                )
+            }
+            self.run_jobs()?
+        }
+    }
+    pub fn next_rejection(self) -> JsError? from Alloc
+        needs Foreign, Alloc
+    {
+        let core = self.here()
+        let (is_one, reason) = day_next_rejection(core.vm)
+        if is_one { Some(framed(core.vm, || core.described(reason))) } else { None }
+    }
+    fn answer(self, asked: Asked, loader: usize, console: usize) -> u64
+        needs Foreign, Alloc
+    {
+        let core = core_at(self.core)
+        match asked.order {
+            Call => {
+                let given = seen_at<Arguments>(asked.first)
+                let args = Args {
+                    core: self.core,
+                    first: given.values,
+                    receiver: given.this,
+                    len: given.count
+                }
+                match try (seen_at<Host<S>>(asked.hosted).run)(self, args) {
+                    Ok(answer) => answer.to_js(core)
+                    Err(e) => core_at(self.core).thrown(move e)
+                }
+            }
+            Release => {
+                drop_host<S>(asked.hosted)
+                0
+            }
+            Print => {
+                let text = mended(bytes_at(asked.first, asked.second).to_vec())
+                if seen_at<Console<S>?>(console) is Some(f) { f(self, asked.answer != 0, text) }
+                0
+            }
+            Resolve => {
+                let (name, from) = (cstr_at(asked.first), cstr_at(asked.second))
+                relative(name.to_string(), from.to_string()).to_js(core)
+            }
+            Load => {
+                let Some(f) = seen_at<Loader<S>?>(loader) else { return day_undefined() }
+                let name = cstr_at(asked.first).to_string()
+                let made = try f(self, name)
+                match move made {
+                    Ok(source) => source.to_js(core)
+                    Err(e) => core_at(self.core).thrown(move e)
+                }
+            }
+        }
+    }
+}
+
+impl Value {
+    pub fn kind(self) -> Type
+        needs Foreign
+    {
+        type_of(core_at(self.core).vm, self.raw)
+    }
+    pub fn is_nullish(self) -> bool
+        needs Foreign
+    {
+        self.kind() == Undefined || self.kind() == Null
+    }
+    pub fn is_function(self) -> bool
+        needs Foreign
+    {
+        self.kind() == Function
+    }
+    pub fn is_array(self) -> bool
+        needs Foreign
+    {
+        day_is_array(core_at(self.core).vm, self.raw)
+    }
+    pub fn is_true(self) -> bool
+        needs Foreign
+    {
+        day_to_boolean(core_at(self.core).vm, self.raw)
+    }
+    @inline
+    pub fn number(self) -> f64
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let vm = core_at(self.core).vm
+        if unlikely(day_typeof(vm, self.raw) != Kind.NUMBER) { fail self.unlike("a number") }
+        let (_, number) = day_to_number(vm, self.raw)
+        number
+    }
+    pub fn boolean(self) -> bool
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        if self.kind() != Boolean { fail self.unlike("a boolean") }
+        self.is_true()
+    }
+    pub fn text(self) -> String from Alloc
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        text_of(core_at(self.core).vm, self.raw) else { fail self.unlike("a string") }
+    }
+    pub fn to_text(self) -> String from Alloc
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = core_at(self.core)
+        framed(core.vm, || {
+            let (start, length) = day_to_string(core.vm, self.raw)
+            core.done(start != 0)?
+            told(start, length)
+        })?
+    }
+    pub fn inspect(self) -> String from Alloc
+        needs Foreign, Alloc
+    {
+        let vm = core_at(self.core).vm
+        framed(vm, || { let (start, length) = day_inspect(vm, self.raw); told(start, length) })
+    }
+    @cold
+    @noinline
+    fn unlike(self, wanted: str) -> JsError from Alloc
+        needs Foreign, Alloc
+    {
+        JsError.type_error("expected {wanted}, got {self.kind().name()}")
+    }
+    pub fn equals(self, other: Value) -> bool
+        needs Foreign
+    {
+        self.core == other.core && day_equal(core_at(self.core).vm, self.raw, other.raw)
+    }
+    @inline
+    pub fn get<S: Owned>(self, js: Js<S>, name: str) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        let me = self.to_js(core)
+        js.made(if unlikely(has_zero(name)) {
+            day_get_key(core.vm, me, name.to_js(core))
+        } else {
+            day_get(core.vm, me, "{name}")
+        })?
+    }
+    pub fn at<S: Owned>(self, js: Js<S>, index: usize) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        js.made(day_get_key(core.vm, self.to_js(core), index.to_js(core)))?
+    }
+    @inline
+    pub fn set<S: Owned, T: ToJs>(self, js: Js<S>, name: str, value: T)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        let (me, value) = (self.to_js(core), value.to_js(core))
+        core.done(if unlikely(has_zero(name)) {
+            day_set_key(core.vm, me, name.to_js(core), value)
+        } else {
+            day_set(core.vm, me, "{name}", value)
+        })?
+    }
+    pub fn set_at<S: Owned, T: ToJs>(self, js: Js<S>, index: usize, value: T)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        core.done(day_set_key(core.vm, self.to_js(core), index.to_js(core), value.to_js(core)))?
+    }
+    pub fn keys<S: Owned>(self, js: Js<S>) -> Vec<String> from Alloc
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        js.nested(|js| {
+            let core = js.here()
+            let keys = js.made(day_keys(core.vm, self.to_js(core)))?
+            var all: Vec<String> = []
+            for i in 0..keys.get(js, "length")?.number()? as usize {
+                all.push(keys.at(js, i)?.text()?)
+            }
+            all
+        })?
+    }
+    @inline
+    pub fn call<S: Owned, A: ToArgs>(self, js: Js<S>, args: A) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.call_on(js, js.undefined(), args)?
+    }
+    @inline
+    pub fn call_on<S: Owned, A: ToArgs>(self, js: Js<S>, this: Value, args: A) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        let (me, this) = (self.to_js(core), this.to_js(core))
+        js.made(args.with_raws(core, |raws| day_call(core.vm, me, this, raws, raws.len)))?
+    }
+    pub fn method<S: Owned, A: ToArgs>(self, js: Js<S>, name: str, args: A) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.get(js, name)?.call_on(js, self, args)?
+    }
+    pub fn construct<S: Owned, A: ToArgs>(self, js: Js<S>, args: A) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        let me = self.to_js(core)
+        js.made(args.with_raws(core, |raws| day_construct(core.vm, me, raws, raws.len)))?
+    }
+    pub fn promised<S: Owned>(self, js: Js<S>) -> Promised from js
+        needs Foreign
+    {
+        let core = js.here()
+        let me = self.to_js(core)
+        let result = || Value { raw: day_promise_result(core.vm, me), core: js.core }
+        match day_promise_status(core.vm, me) {
+            State.PENDING => Pending
+            State.FULFILLED => Fulfilled(result())
+            State.REJECTED => Rejected(result())
+            _ => NotAPromise
+        }
+    }
+}
+
+impl Args {
+    @inline
+    pub fn at(self, index: usize) -> Value from self
+        needs Foreign
+    {
+        Value {
+            raw: if index < self.len {
+                seen_at<Raw>(self.first + index * size_of<Raw>())
+            } else {
+                day_undefined()
+            },
+            core: self.core
+        }
+    }
+    pub fn this(self) -> Value from self { Value { raw: self.receiver, core: self.core } }
+    @inline
+    pub fn number(self, index: usize) -> f64
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.at(index).number() catch { e => fail nth(index, e) }
+    }
+    pub fn text(self, index: usize) -> String from Alloc
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.at(index).text() catch { e => fail nth(index, e) }
+    }
+    pub fn boolean(self, index: usize) -> bool
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.at(index).boolean() catch { e => fail nth(index, e) }
+    }
+}
+
+@cold
+fn nth(index: usize, e: JsError) -> JsError from Alloc
+    needs Alloc
+{
+    JsError.type_error("argument {index + 1}: {e.message}")
+}
+
+impl Held {
+    pub fn get<S: Owned>(self, js: Js<S>) -> Value from js
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        if self.number != core.number {
+            fail JsError.type_error("a held value belongs to another VM")
+        }
+        js.made(day_held(core.vm, self.hold))?
+    }
+    pub fn drop<S: Owned>(move self, js: Js<S>)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        if self.number != core.number {
+            fail JsError.type_error("a held value belongs to another VM")
+        }
+        day_drop(core.vm, self.hold)
+    }
+}
+
+impl Deferred {
+    pub fn resolve<S: Owned, T: ToJs>(move self, js: Js<S>, value: T)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        self.end(js, true, value.to_js(js.here()))?
+    }
+    pub fn reject<S: Owned>(move self, js: Js<S>, move error: JsError)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let core = js.here()
+        core.thrown(move error)
+        self.end(js, false, day_take_exception(core.vm))?
+    }
+    fn end<S: Owned>(move self, js: Js<S>, is_good: bool, raw: Raw)
+        needs Foreign, Alloc
+        fails JsError from Alloc
+    {
+        let Deferred { resolve, reject } = move self
+        js.nested(|js| {
+            let _ = (if is_good { resolve } else { reject }).get(js)?.call(js, (Value {
+                raw,
+                core: js.core
+            },))?
+        })?
+        resolve.drop(js)?
+        reject.drop(js)?
+    }
+}
+
+fn cstr_at(place: usize) -> CStr {
+    assume agreed()
+    CStr.at(int_to_ptr<u8>(place))
+}
