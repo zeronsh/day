@@ -46,11 +46,12 @@ perl "$from/tests/orders/told.pl"
 printf '#!/bin/sh\nexec "%s" "$@" --accept-assume\n' "$(command -v "$dream")" > ../dream; chmod +x ../dream
 told="-include $from/tests/orders/told.h"
 DREAM=$at/dream CC="clang $told" sh ../build.sh lib "$at/lib" > ../log 2>&1 || { cat ../log; exit 1; }
-status=1
-for host in $hosts; do
-  clang -g -O1 -DLOAD=300 -DSLACK=20000 -DBUDGET=2000 -DSMALL_STACKS=0 -DCROWD=4 -DNO_THREADS_AFTER_FORK $told -I"$from/include" "$from/tests/embed/$host.c" "$at/lib/libday.a" -lm -ldl -lpthread -o "$at/$host"
+status=1; first=; tries=$hosts
+[ -z "$file" ] || { first=--exit-on-first-error=yes; tries="$hosts $hosts $hosts $hosts $hosts $hosts $hosts $hosts"; }
+for host in $tries; do
+  [ -x "$at/$host" ] || clang -g -O1 -DLOAD=300 -DSLACK=20000 -DBUDGET=2000 -DSMALL_STACKS=0 -DCROWD=4 -DNO_THREADS_AFTER_FORK $told -I"$from/include" "$from/tests/embed/$host.c" "$at/lib/libday.a" -lm -ldl -lpthread -o "$at/$host"
   found=0
-  timeout 170 valgrind -q --tool=helgrind --fair-sched=yes --history-level=approx --error-exitcode=9 "$at/$host" > "$at/$host.log" 2>&1 || found=$?
+  timeout 170 valgrind -q --tool=helgrind --fair-sched=yes --history-level=approx --error-exitcode=9 "--suppressions=$work/quiet" $first "$at/$host" > "$at/$host.log" 2>&1 || found=$?
   if [ -n "$file" ]; then ! grep -q "Possible data race" "$at/$host.log" || { status=0; break; }
   elif [ $found -eq 0 ]; then echo "ok $host has no race"; [ $status -eq 2 ] || status=0
   else echo "FAILED $host ($found)"; grep -v "Announcement\|created" "$at/$host.log" | head -60; status=2; fi
@@ -74,6 +75,7 @@ echo "== ${name}"; cat "$at/log"; rm -rf "$at"
 R
 
 fed() { while IFS='|' read -r file name test change; do printf '%s\0%s\0%s\0%s\0' "${file:--}" "$name" "${test:--}" "${change:--}"; done < "$1"; }
+for kind in Misc Dubious; do printf '{\n glibc_signals_again_in_its_own_wait\n Helgrind:%s\n ...\n fun:__pthread_cond_wait_common\n ...\n}\n' $kind; done > "$work/quiet"
 told() { xargs -0 -P 1 -n 4 sh "$work/told.sh"; }
 run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
