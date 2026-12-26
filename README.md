@@ -107,7 +107,7 @@ Are We Fast Yet is the geometric mean of its 14 programs. V8-v7 runs for a fixed
 
 - **Where Day doesn't win:** both QuickJS versions use less memory on most programs, and quickjs-ng is smaller. In Octane's CodeLoad, Day peaks at 552 MB against 144 MB for quickjs-ng. Some very small built-in calls are slower than in other engines.
 - **Bias:** we ran these ourselves, and tuned Day using these benchmarks. Hermes and Ibex ran precompiled bytecode, so they skip parsing.
-- **Method:** Apple M4 Pro, macOS 27, December 2026, built with Dream 0.2.0. The release is built with 0.2.2, which runs these programs within 0.2% of the same time. Median of 3 rounds, geometric mean across programs. Binaries are stripped. Startup is the median of 60 runs of an empty script.
+- **Method:** Apple M4 Pro, macOS 27, December 2026, built with Dream 0.2.0. The release is built with 0.2.2, which runs these programs within 0.2% of the same time on average. Median of 3 rounds, geometric mean across programs. Binaries are stripped. Startup is the median of 60 runs of an empty script.
 - **Versions:** Ibex `df9e718`, Node 22.20 `--jitless`, Hermes `d741d1a`, Brimstone `3688945`, the system JavaScriptCore, QuickJS `6daaa0f`, quickjs-ng `664effe`.
 - **Raw data:** [engines-m4pro.jsonl](bench/results/engines-m4pro.jsonl)
 
