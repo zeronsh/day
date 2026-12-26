@@ -1,0 +1,69 @@
+const HALF: u64 = 1 << 32
+
+ghost fn second_there(b: u64, c: u64, e: u64)
+    ensures b * c + b * e / HALF >= 0
+{}
+
+ghost fn third_there(a: u64, e: u64, left: u64)
+    ensures a * e + left >= 0
+{}
+
+@folded
+ghost fn second_part(x: u64, d: u64) -> u64
+    ensures result >= 0
+{
+    let sum = x % HALF * (d / HALF) + x % HALF * (d % HALF) / HALF
+    assert sum >= 0 by second_there(x % HALF, d / HALF, d % HALF)
+    sum
+}
+
+@folded
+ghost fn third_part(x: u64, d: u64) -> u64
+    ensures result >= 0
+{
+    let sum = x / HALF * (d % HALF) + second_part(x, d) % HALF
+    assert sum >= 0 by third_there(x / HALF, d % HALF, second_part(x, d) % HALF)
+    sum
+}
+
+@folded
+pub ghost fn low_word(x: u64, d: u64) -> u64
+    ensures result >= 0
+    ensures result <= u64.MAX
+{
+    third_part(x, d) % HALF * HALF + x % HALF * (d % HALF) % HALF
+}
+
+@folded
+pub ghost fn high_word(x: u64, d: u64) -> u64
+    ensures result >= 0
+    ensures result <= u64.MAX
+{
+    x / HALF * (d / HALF) + second_part(x, d) / HALF + third_part(x, d) / HALF
+}
+
+ghost fn four_parts(x: u64, d: u64, a: u64, b: u64, c: u64, e: u64)
+    requires x == a * HALF + b && d == c * HALF + e
+    ensures x * d == a * c * (HALF * HALF) + (a * e + b * c) * HALF + b * e
+{}
+
+pub ghost fn words_say(x: u64, d: u64, l: u64, h: u64)
+    requires l == low_word(x, d) && h == high_word(x, d)
+    ensures h * (HALF * HALF) + l == x * d
+{
+    let (a, b, c, e) = (x / HALF, x % HALF, d / HALF, d % HALF)
+    assert x == a * HALF + b && d == c * HALF + e
+    assert x * d == a * c * (HALF * HALF) + (a * e + b * c) * HALF + b * e by four_parts(
+        x,
+        d,
+        a,
+        b,
+        c,
+        e
+    )
+    let first = b * e
+    let (second, third) = (second_part(x, d), third_part(x, d))
+    assert first == first / HALF * HALF + first % HALF
+    assert second == second / HALF * HALF + second % HALF
+    assert third == third / HALF * HALF + third % HALF
+}

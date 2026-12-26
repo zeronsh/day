@@ -1694,18 +1694,63 @@ ghost fn one_up(h: u64, d: u64)
     ensures (h + 1) * d == h * d + d
 {}
 
-ghost fn fused(x: u64, d: u64, y: u64) -> (u64, u64)
-    ensures result.0 + result.1 * (HALF * HALF) == x * d + y
-{
-    let (p, over) = x.mul_full(d)
-    let (l, c) = p.carrying_add(y, false)
-    assert !c || over < u64.MAX by no_third_word(x, d, y, p, over, l, c)
-    (l, over + c as u64)
+ghost fn carried(l: u64, h: u64, y: u64, high: u64, low: u64) -> bool {
+    if l > u64.MAX - y {
+        high > 0 && high - 1 == h && low == l - (u64.MAX - y) - 1
+    } else {
+        high == h && low == l + y
+    }
 }
 
-ghost fn no_third_word(x: u64, d: u64, y: u64, p: u64, over: u64, l: u64, c: bool)
-    requires p + HALF * HALF * over == x * d && l + c as u64 * (HALF * HALF) == p + y
-    ensures !c || over < u64.MAX
+@folded
+ghost fn adds_up(x: u64, d: u64, y: u64, high: u64, low: u64) -> bool {
+    carried(low_word(x, d), high_word(x, d), y, high, low)
+}
+
+ghost fn carried_says(l: u64, h: u64, y: u64, high: u64, low: u64)
+    requires carried(l, h, y, high, low)
+    ensures h * (HALF * HALF) + l + y == high * (HALF * HALF) + low
+{}
+
+ghost fn carried_is(l: u64, h: u64, y: u64, high: u64, low: u64)
+    requires h * (HALF * HALF) + l + y == high * (HALF * HALF) + low
+    ensures carried(l, h, y, high, low)
+{
+    if l > u64.MAX - y {
+        let left = l - (u64.MAX - y) - 1
+        assert h + 1 == high && left == low by words_apart_up(h, left, high, low)
+    } else {
+        assert h == high && l + y == low by words_apart(h, l + y, high, low)
+    }
+}
+
+ghost fn words_apart_up(h: u64, left: u64, high: u64, low: u64)
+    requires (h + 1) * (HALF * HALF) + left == high * (HALF * HALF) + low
+    ensures h + 1 == high && left == low
+{
+    assert high > 0
+    assert h * (HALF * HALF) + left == (high - 1) * (HALF * HALF) + low
+    assert h == high - 1 && left == low by words_apart(h, left, high - 1, low)
+}
+
+ghost fn fused_says(x: u64, d: u64, y: u64, high: u64, low: u64)
+    requires adds_up(x, d, y, high, low)
+    ensures x * d + y == high * (HALF * HALF) + low
+{
+    let (l, h) = (low_word(x, d), high_word(x, d))
+    assert h * (HALF * HALF) + l == x * d by words_say(x, d, l, h)
+    assert h * (HALF * HALF) + l + y == high * (HALF * HALF) + low by carried_says(
+        l,
+        h,
+        y,
+        high,
+        low
+    )
+}
+
+ghost fn never_full(x: u64, d: u64, l: u64, h: u64)
+    requires h * (HALF * HALF) + l == x * d
+    ensures h < u64.MAX
 {
     assert x * d <= (HALF * HALF - 1) * d by largest_product(x, d)
 }
@@ -1716,10 +1761,11 @@ ghost fn largest_product(x: u64, d: u64)
 
 ghost fn fused_is(x: u64, d: u64, y: u64, high: u64, low: u64)
     requires x * d + y == high * (HALF * HALF) + low
-    ensures fused(x, d, y) == (low, high)
+    ensures adds_up(x, d, y, high, low)
 {
-    let (l, h) = fused(x, d, y)
-    assert h == high && l == low by words_apart(h, l, high, low)
+    let (l, h) = (low_word(x, d), high_word(x, d))
+    assert h * (HALF * HALF) + l == x * d by words_say(x, d, l, h)
+    assert carried(l, h, y, high, low) by carried_is(l, h, y, high, low)
 }
 
 ghost fn highs_agree(a: u64, b: u64, high: u64, low: u64)
@@ -1737,10 +1783,11 @@ ghost fn words_apart(a: u64, b: u64, high: u64, low: u64)
 
 ghost fn one_more_kept(high: u64, low: u64, q: u64, r: u64, d: u64)
     requires r >= d && q + 1 < HALF * HALF && q * d + r == high * (HALF * HALF) + low
-    ensures fused(q + 1, d, r - d) == (low, high)
+    ensures adds_up(q + 1, d, r - d, high, low)
+    ensures (q + 1) * d + (r - d) == high * (HALF * HALF) + low
 {
     assert (q + 1) * d == q * d + d by one_up(q, d)
-    assert fused(q + 1, d, r - d) == (low, high) by fused_is(q + 1, d, r - d, high, low)
+    assert adds_up(q + 1, d, r - d, high, low) by fused_is(q + 1, d, r - d, high, low)
 }
 
 ghost fn near_enough(t: u64, w: u64, d: u64, l: u64) -> bool {
@@ -1769,7 +1816,8 @@ ghost fn nearest_kept(
     requires up == (r <= l)
     requires up implies y == r && (h + 1 < HALF * HALF implies x == h + 1)
     requires !up implies x == h && y == w
-    ensures fused(x, d, y) == (low, high)
+    ensures adds_up(x, d, y, high, low)
+    ensures x * d + y == high * (HALF * HALF) + low
 {
     assert x * d + y == high * (HALF * HALF) + low by nearest_sum(
         high,
@@ -1784,7 +1832,7 @@ ghost fn nearest_kept(
         y,
         up
     )
-    assert fused(x, d, y) == (low, high) by fused_is(x, d, y, high, low)
+    assert adds_up(x, d, y, high, low) by fused_is(x, d, y, high, low)
 }
 
 ghost fn nearest_sum(
@@ -1823,7 +1871,7 @@ ghost fn fills_gap(v: u64, w: u64) -> bool
     requires w > 0
 {
     let g = u64.MAX - w + 1
-    let (low, high) = fused(v, w, 0)
+    let (low, high) = (low_word(v, w), high_word(v, w))
     let (_, c) = low.carrying_add(w, false)
     high < g && high + c as u64 >= g
 }
@@ -1833,7 +1881,8 @@ ghost fn gap_says(v: u64, w: u64)
     ensures v * w < HALF * HALF * (HALF * HALF - w)
     ensures v * w + w >= HALF * HALF * (HALF * HALF - w)
 {
-    let (low, high) = fused(v, w, 0)
+    let (low, high) = (low_word(v, w), high_word(v, w))
+    assert high * (HALF * HALF) + low == v * w by words_say(v, w, low, high)
     let (t, c) = low.carrying_add(w, false)
     assert v * w < HALF * HALF * (HALF * HALF - w) &&
         v * w + w >= HALF * HALF * (HALF * HALF - w) by gap_there(
@@ -1852,7 +1901,8 @@ ghost fn gap_fits(v: u64, w: u64, g: u64)
     requires v * w < HALF * HALF * g && v * w + w >= HALF * HALF * g
     ensures fills_gap(v, w)
 {
-    let (low, high) = fused(v, w, 0)
+    let (low, high) = (low_word(v, w), high_word(v, w))
+    assert high * (HALF * HALF) + low == v * w by words_say(v, w, low, high)
     let (t, c) = low.carrying_add(w, false)
     if high >= g || high + c as u64 < g {
         assert v * w >= HALF * HALF * g || v * w + w < HALF * HALF * g by gap_missing(
@@ -1922,12 +1972,13 @@ ghost fn scale_kept(
         high == r * f + hi &&
         w == d * f
     requires q * w + rest == high * (HALF * HALF) + lo && rest < w
-    ensures left * f == rest && fused(q, d, left) == (x, r)
+    ensures left * f == rest && adds_up(q, d, left, r, x)
+    ensures q * d + left == r * (HALF * HALF) + x
 {
     assert q * w == q * d * f by thrice(q, d, f, w)
     assert high * (HALF * HALF) == r * f * (HALF * HALF) + hi * (HALF * HALF)
     assert (r * (HALF * HALF) + x - q * d) * f == rest
-    assert left * f == rest && left < d && fused(q, d, left) == (x, r) by scale_left(
+    assert left * f == rest && left < d && adds_up(q, d, left, r, x) by scale_left(
         r,
         x,
         f,
@@ -1941,12 +1992,13 @@ ghost fn scale_kept(
 ghost fn scale_left(r: u64, x: u64, f: u64, d: u64, q: u64, rest: u64, left: u64)
     requires f > 0 && left == rest / f && rest < d * f
     requires (r * (HALF * HALF) + x - q * d) * f == rest
-    ensures left * f == rest && left < d && fused(q, d, left) == (x, r)
+    ensures left * f == rest && left < d && adds_up(q, d, left, r, x)
+    ensures q * d + left == r * (HALF * HALF) + x
 {
     let e = r * (HALF * HALF) + x - q * d
     assert e >= 0 && e < d by scale_small(r, x, f, d, q, rest)
     assert left == e by quotient_of(e, f, rest)
-    assert fused(q, d, left) == (x, r) by fused_is(q, d, left, r, x)
+    assert adds_up(q, d, left, r, x) by fused_is(q, d, left, r, x)
 }
 
 ghost fn quotient_of(e: u64, f: u64, rest: u64)
@@ -3026,9 +3078,13 @@ ghost fn parts_read(z: [u64], x: [u64], s: [u8], cut: usize, radix: u64)
             reading(s[cut..], radix) by read_joined(s, cut, radix)
 }
 
+ghost fn in_places(x: u64, radix: u64, n: usize) -> u64 {
+    if x == 0 { 0 } else { x * places(radix, n) }
+}
+
 ghost fn at_no_place(x: u64, radix: u64, n: usize)
     requires n == 0
-    ensures x * places(radix, n) == x
+    ensures in_places(x, radix, n) == x
 {
     assert places(radix, n) == 1
 }
@@ -3042,8 +3098,8 @@ ghost fn read_one(s: [u8], radix: u64)
 
 ghost fn digit_ahead(s: [u8], b: [u8], rest: u64, q: u64, d: u64, radix: u64)
     requires s.len > 0 && s[1..] == b && digit_value(s[0]) == d && rest == q * radix + d
-    ensures reading(s, radix) + q * places(radix, s.len) ==
-        reading(b, radix) + rest * places(radix, s.len - 1)
+    ensures reading(s, radix) + in_places(q, radix, s.len) ==
+        reading(b, radix) + in_places(rest, radix, s.len - 1)
 {
     let n = s.len - 1
     assert reading(s, radix) ==
@@ -3073,11 +3129,6 @@ ghost fn zeros_read(s: [u8], radix: u64)
         assert reading(s[..n], radix) == 0 by zeros_read(s[..n], radix)
     }
 }
-
-ghost fn none_left(x: u64, radix: u64, n: usize)
-    requires x == 0
-    ensures x * places(radix, n) == 0
-{}
 
 ghost fn no_value(a: [u64], f: u64)
     requires value(a) == 0
@@ -3599,11 +3650,11 @@ ghost fn one_higher(
     requires up implies h + b as u64 < HALF * HALF - w && high == h + b as u64 && low == m
     requires v == x + up as u64
     requires !up implies low == l && high == h
-    ensures fused(v, w, 0) == (low, high)
+    ensures adds_up(v, w, 0, high, low)
 {
     assert (x + 1) * w == x * w + w
     assert v * w + 0 == high * (HALF * HALF) + low
-    assert fused(v, w, 0) == (low, high) by fused_is(v, w, 0, high, low)
+    assert adds_up(v, w, 0, high, low) by fused_is(v, w, 0, high, low)
 }
 
 ghost fn not_last(x: u64, w: u64, l: u64, h: u64, m: u64, b: bool, up: bool)

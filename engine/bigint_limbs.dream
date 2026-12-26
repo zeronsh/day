@@ -1,4 +1,5 @@
 use halt.{Halt, NEVER}
+use word_product.{high_word, low_word, words_say}
 
 const HALF: u64 = 1 << 32
 
@@ -1463,7 +1464,7 @@ fn one_more(high: u64, low: u64, q: u64, r: u64, d: u64) -> (u64, u64)
 {
     assert q < u64.MAX by in_word(q, d, high, low, 1)
     let x = q + 1
-    assert fused(x, d, r - d) == (low, high) by one_more_kept(high, low, q, r, d)
+    assert adds_up(x, d, r - d, high, low) by one_more_kept(high, low, q, r, d)
     (x, r - d)
 }
 
@@ -1477,7 +1478,7 @@ fn nearest(high: u64, low: u64, h: u64, d: u64, w: u64, l: u64, t: u64) -> (u64,
     let (r, _) = w.borrowing_sub(d, false)
     let up = r <= l
     let (x, y) = if up { (h +% 1, r) } else { (h, w) }
-    assert fused(x, d, y) == (low, high) by nearest_kept(high, low, h, d, w, l, t, r, x, y, up)
+    assert adds_up(x, d, y, high, low) by nearest_kept(high, low, h, d, w, l, t, r, x, y, up)
     if y >= d { return one_more(high, low, x, y, d) }
     (x, y)
 }
@@ -1562,7 +1563,7 @@ fn reciprocal(w: u64) -> u64
     let high = if up { h +% b as u64 } else { h }
     let (t, c) = low.carrying_add(w, false)
     if high < g && high +% c as u64 >= g {
-        assert fused(v, w, 0) == (low, high) by one_higher(x, w, l, h, m, b, v, low, high, up)
+        assert adds_up(v, w, 0, high, low) by one_higher(x, w, l, h, m, b, v, low, high, up)
         assert fills_gap(v, w) by gap_checked(v, w, low, high, c, t, g)
         return v
     }
@@ -1589,7 +1590,7 @@ fn divide_next(near: u64, x: u64, by: Divisor) -> (u64, u64)
     let high = near + hi
     let (q, rest) = divide_two(high, lo, by.w, by.v)
     ghost let left = rest / by.f
-    assert left * by.f == rest && fused(q, by.d, left) == (x, r) by scale_kept(
+    assert left * by.f == rest && adds_up(q, by.d, left, r, x) by scale_kept(
         r,
         x,
         by.f,
@@ -3366,10 +3367,10 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
     var rest = x
     var i = out.len
     assert places(radix, 0) == 1 && reading(out[i..], radix) == 0
-    assert rest * places(radix, out.len - i) == rest by at_no_place(rest, radix, out.len - i)
+    assert in_places(rest, radix, out.len - i) == rest by at_no_place(rest, radix, out.len - i)
     while i > 0
         invariant i <= out.len
-        invariant reading(out[i..], radix) + rest * places(radix, out.len - i) == x
+        invariant reading(out[i..], radix) + in_places(rest, radix, out.len - i) == x
         decreases i
     {
         i -= 1
@@ -3377,8 +3378,8 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
         ghost let b = out
         out[i] = digit_char(d)
         assert out[i + 1..] == b[i + 1..]
-        assert reading(out[i..], radix) + q * places(radix, out.len - i) ==
-            reading(b[i + 1..], radix) + rest * places(radix, out.len - (i + 1)) by digit_ahead(
+        assert reading(out[i..], radix) + in_places(q, radix, out.len - i) ==
+            reading(b[i + 1..], radix) + in_places(rest, radix, out.len - (i + 1)) by digit_ahead(
                 out[i..],
                 b[i + 1..],
                 rest,
@@ -3390,7 +3391,7 @@ fn write_chunk(mut out: [u8], x: u64, radix: u64)
     }
     assert out[0..] == out
     if rest != 0 { fail Stopped {} }
-    assert rest * places(radix, out.len - i) == 0 by none_left(rest, radix, out.len - i)
+    assert in_places(rest, radix, out.len - i) == 0
 }
 
 @noinline
