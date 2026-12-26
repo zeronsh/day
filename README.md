@@ -4,7 +4,7 @@ A small, fast JavaScript engine written in [Dream](https://github.com/zeronsh/dr
 
 ```toml
 [dependencies]
-day = { git = "https://github.com/zeronsh/day", tag = "v0.1.0" }
+day = { git = "https://github.com/zeronsh/day", tag = "v0.1.1" }
 ```
 
 ```rust
@@ -21,11 +21,31 @@ fn main() -> day::Result<()> {
 }
 ```
 
+In Dream, run `dream add https://github.com/zeronsh/day --folder=bindings/dream --commit=v0.1.1 --accept`:
+
+```dream
+use day.{JsError, Vm}
+use std.c.Foreign
+
+fn main()
+    needs Out, Foreign, Alloc
+    fails JsError
+{
+    var vm = Vm.new(())?
+    defer { vm.close(); }
+    vm.function("add", move |js, args| Number(args.number(0)? + args.number(1)?))?
+    let n = vm.enter(|js| js.eval("app.js", "[1, 2, 3].reduce((s, x) => add(s, x), 0)")?.number()?)?
+    Out.println("{n}")
+}
+```
+
+Put the shared library from a [release](https://github.com/zeronsh/day/releases) into `lib` and build with `--library-path=lib --rpath=@loader_path/lib`, or `--rpath=$ORIGIN/lib` on Linux. A larger example is in [plugins.dream](bindings/dream/examples/plugins.dream).
+
 For C and C++, download a [release](https://github.com/zeronsh/day/releases) and include `day.h`.
 
 - **Correct:** passes 83% of all test262 files. The rest are skipped, mostly `Intl` and proposals.
 - **Early:** the API may still change.
-- **Runs on:** Linux and Windows on x86-64 with SSE4.2, Linux on ARM64, Macs with Apple silicon.
+- **Runs on:** Linux and Windows on x86-64 with SSE4.2 (most processors since 2011), Linux on ARM64, Macs with Apple silicon.
 
 ## Benchmarks
 
@@ -107,7 +127,7 @@ Are We Fast Yet is the geometric mean of its 14 programs. V8-v7 runs for a fixed
 
 - **Where Day doesn't win:** both QuickJS versions use less memory on most programs, and quickjs-ng is smaller. In Octane's CodeLoad, Day peaks at 552 MB against 144 MB for quickjs-ng. Some very small built-in calls are slower than in other engines.
 - **Bias:** we ran these ourselves, and tuned Day using these benchmarks. Hermes and Ibex ran precompiled bytecode, so they skip parsing.
-- **Method:** Apple M4 Pro, macOS 27, December 2026, built with Dream 0.2.0. The release is built with 0.2.3, which runs these programs within 0.2% of the same time on average. Median of 3 rounds, geometric mean across programs. Binaries are stripped. Startup is the median of 60 runs of an empty script.
+- **Method:** Apple M4 Pro, macOS 27, December 2026, built with Dream 0.2.0. The release is built with 0.3.0, which runs these programs in the same time on average. Median of 3 rounds, geometric mean across programs. Binaries are stripped. Startup is the median of 60 runs of an empty script.
 - **Versions:** Ibex `df9e718`, Node 22.20 `--jitless`, Hermes `d741d1a`, Brimstone `3688945`, the system JavaScriptCore, QuickJS `6daaa0f`, quickjs-ng `664effe`.
 - **Raw data:** [engines-m4pro.jsonl](bench/results/engines-m4pro.jsonl)
 
