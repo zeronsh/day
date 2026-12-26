@@ -23,7 +23,9 @@ if [ -z "${BASE:-}" ]; then
     git archive "$commit" $(git ls-tree --name-only "$commit" build.sh engine tools) | tar x -C build/fuzz/base/tree
     echo "fuzz: building $commit"
     builder=build.sh; [ ! -f build/fuzz/base/tree/engine/build.sh ] || builder=engine/build.sh
-    sh "build/fuzz/base/tree/$builder" release "$PWD/build/fuzz/base/building" > build/fuzz/base/log 2>&1 && mv build/fuzz/base/building "$BASE" || { tail -5 build/fuzz/base/log; exit 2; }
+    maker=$(sed -n 's/^version //p' build/fuzz/base/tree/tools/dream.txt); maker=${DREAM_PREFIX:-$HOME/.local}/dream-$maker/dream
+    [ -x "$maker" ] || maker=${DREAM:-dream}
+    DREAM=$maker sh "build/fuzz/base/tree/$builder" release "$PWD/build/fuzz/base/building" > build/fuzz/base/log 2>&1 && mv build/fuzz/base/building "$BASE" || { tail -5 build/fuzz/base/log; exit 2; }
     rm -rf build/fuzz/base/tree
   fi
 fi
