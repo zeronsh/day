@@ -2,6 +2,9 @@
 #ifdef __linux__
 #include <sys/resource.h>
 #endif
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 #include <fenv.h>
 
 static const char *arithmetic = "1 / 3 + Math.sqrt(2) + 0.1 * 0.2";
@@ -67,6 +70,12 @@ __attribute__((noinline)) static void told_before(char *top) {
 	char *low = top - (1 << 20);
 	day_set_stack(NULL, elsewhere, elsewhere + sizeof elsewhere);
 	CHECK(!day_new() && strstr(day_new_error(), "stack"));
+	day_set_stack(NULL, top, low);
+	CHECK(!day_new() && strstr(day_new_error(), "stack"));
+	day_set_stack(NULL, low, NULL);
+	first = day_new();
+	CHECK(first);
+	day_free(first);
 	day_set_stack(NULL, low, top);
 	first = day_new();
 	CHECK(first);
@@ -241,11 +250,71 @@ static void shallow(void) {
 	day_free(vm);
 }
 
+#ifndef _WIN32
+enum { FOREIGN = 1 << 20, WORK = 2000 };
+static char *foreign_low;
+static int visits;
+static const char *work = "{ const t = []; for (let i = 0; i < 2000; i++) t.push({ i }); t.length }";
+static void visit(int sent) {
+	char here;
+	(void)sent;
+	CHECK(&here > foreign_low && &here < foreign_low + FOREIGN);
+	day_set_stack(NULL, NULL, NULL);
+	CHECK(!day_new() && strstr(day_new_error(), "does not know"));
+	day_set_stack(NULL, &here - (16 << 10), foreign_low + FOREIGN);
+	CHECK(!day_new() && strstr(day_new_error(), "too little"));
+	day_set_stack(NULL, foreign_low, foreign_low + FOREIGN);
+	day_vm *vm = day_new();
+	CHECK(vm && eval_number(vm, work) == WORK);
+	day_collect(vm);
+	CHECK(eval_number(vm, "try { (function f() { f() })() } catch (e) { e instanceof RangeError ? 6 : 0 }") == 6);
+	day_free(vm);
+	visits++;
+}
+static day_value visit_elsewhere(day_vm *vm, const day_arguments *a) {
+	(void)a;
+	CHECK(raise(SIGUSR1) == 0);
+	day_vm *other = day_new();
+	CHECK(other);
+	put_global(other, "back", day_function(other, "", 0, enter_second, NULL, NULL));
+	second = vm;
+	CHECK(eval_number(other, work) == WORK && eval_number(other, "back()") == 1);
+	day_free(other);
+	return eval(vm, work);
+}
+static void elsewhere(char *top) {
+	foreign_low = mmap(NULL, FOREIGN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	CHECK(foreign_low != MAP_FAILED);
+	stack_t foreign = {.ss_sp = foreign_low, .ss_size = FOREIGN}, usual;
+	struct sigaction action = {.sa_handler = visit, .sa_flags = SA_ONSTACK}, before;
+	CHECK(sigaltstack(&foreign, &usual) == 0 && sigaction(SIGUSR1, &action, &before) == 0);
+	CHECK(raise(SIGUSR1) == 0);
+	CHECK(!day_new() && strstr(day_new_error(), "does not know"));
+	for (int own = 0; own < 2; own++) {
+		day_set_stack(NULL, NULL, NULL);
+		day_vm *vm = day_new();
+		CHECK(vm);
+		if (own) day_set_stack(vm, top - (1 << 20), top);
+		put_global(vm, "visit", day_function(vm, "", 0, visit_elsewhere, NULL, NULL));
+		CHECK(eval_number(vm, "visit() + visit()") == 2 * WORK);
+		day_set_stack(NULL, NULL, NULL);
+		CHECK(eval_number(vm, work) == WORK);
+		day_free(vm);
+	}
+	CHECK(visits == 5);
+	if (usual.ss_flags & SS_DISABLE) usual.ss_size = FOREIGN;
+	CHECK(sigaltstack(&usual, NULL) == 0 && sigaction(SIGUSR1, &before, NULL) == 0 && munmap(foreign_low, FOREIGN) == 0);
+}
+#endif
+
 static void bounded(void) {
 	char top;
 	if (SMALL_STACKS) {
 		bounds(&top);
 		told_before(&top);
+#ifndef _WIN32
+		elsewhere(&top);
+#endif
 	}
 }
 

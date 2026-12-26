@@ -21,7 +21,8 @@ use error_trace.{Errors, Prepared}
 use object
 use layout.{Link, NativeFunction, Object}
 use platform.{
-    Registers, addresses, clock_nanos, pages_commit, pages_touched, registers_save, stack_bounds
+    Bounds, Registers, addresses, clock_nanos, pages_commit, pages_touched, registers_save,
+    stack_bounds
 }
 use promise.Promises
 use regexps.Regexps
@@ -254,6 +255,7 @@ fn space_found(p: Places, all: usize, left: usize = 0) -> Space? {
 @noinline
 pub fn vm_home(
     more: usize,
+    bounds: Bounds = stack_bounds(),
     sharing: Sharing = alone(),
     saver: static fn(mut Registers) = registers_save
 ) -> usize {
@@ -267,7 +269,7 @@ pub fn vm_home(
     vm.heap = heap_over(space, space.at + p.near, space.at + p.marks, space.at + p.late, saver)
     vm.scratch = scratch_over(space.at + p.spare, if space.placed { space.at } else { 0 }, all)
     vm.scratch.sharing = sharing
-    vm.fields_open(space.at, p)
+    vm.fields_open(space.at, p, bounds)
     if try vm.atoms_open() is Err(_) {
         vm.close()
         return 0
@@ -286,8 +288,7 @@ impl Vm {
         self.gets = Megas { at: self.blank }
         self.sets = Megas { at: self.blank + 24 }
     }
-    fn fields_open(mut self, home: usize, p: Places) {
-        let bounds = stack_bounds()
+    fn fields_open(mut self, home: usize, p: Places, bounds: Bounds) {
         let stack = (home + p.stack) as u64
         self.heap.stack_base = bounds.high as u64
         self.native_limit = bounds.low + NATIVE_RESERVE
@@ -356,7 +357,7 @@ fn differences(mut found: [u64]) {
     let made = mut vm_at(home)
     made.heap = of_heap(space, p)
     made.scratch = scratch_over(home + p.spare, home, addresses())
-    made.fields_open(home, p)
+    made.fields_open(home, p, stack_bounds())
     var told = Vm {
         heap: of_heap(space, p),
         nothing: 0,
@@ -370,7 +371,7 @@ fn differences(mut found: [u64]) {
         held: 0,
         near: 0
     }
-    told.fields_open(home, p)
+    told.fields_open(home, p, stack_bounds())
     let (a, b) = (home as u64, place_of(told))
     let heap = (place_of(told.heap) - b) / 8
     for i in 0..bytes_of<Vm>() / 8 {

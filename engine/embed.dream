@@ -35,7 +35,10 @@ const OWN_LOW: u64 = 1
 const OWN_HIGH: u64 = 2
 const THREAD_LOW: u64 = 3
 const THREAD_HIGH: u64 = 4
-const UNKNOWN: u64 = 5
+const REFUSED: u64 = 5
+const UNKNOWN_STACK: u64 = 1
+const SMALL_STACK: u64 = 2
+const STACK_LEAST: usize = 32 << 10
 
 type Told = static fn(mut Vm, bool, [u8])
 
@@ -100,12 +103,19 @@ fn registers_told(mut registers: Registers) { own_registers(addr_of_mut(mut regi
 
 pub fn embed_new() -> usize {
     let mine = own_words()
-    let is_unknown = !bounds_told(mine).holds(here())
-    raw.store_nth<u64>(mine, UNKNOWN, is_unknown as u64)
-    if is_unknown { return 0 }
+    let bounds = bounds_here(mine)
+    let refused = if !bounds.holds(here()) {
+        UNKNOWN_STACK
+    } else if here() - bounds.low < STACK_LEAST {
+        SMALL_STACK
+    } else {
+        0
+    }
+    raw.store_nth<u64>(mine, REFUSED, refused)
+    if refused != 0 { return 0 }
     let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
     stack_wipe<2048>()
-    let home = vm_home(more, sharing, registers_told)
+    let home = vm_home(more, bounds, sharing, registers_told)
     if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
 }
 
@@ -236,16 +246,17 @@ pub fn thread_told(low: usize, high: usize) {
     raw.store_nth<u64>(mine, THREAD_HIGH, high as u64)
 }
 
-fn bounds_told(mine: u64) -> Bounds {
-    let own = own_bounds(mine)
-    if own.high != 0 { own } else { thread_bounds(mine) }
-}
-
-fn own_bounds(mine: u64) -> Bounds {
-    Bounds {
+fn bounds_here(mine: u64) -> Bounds {
+    let outer = Bounds {
         low: raw.load_nth<u64>(mine, OWN_LOW) as usize
         high: raw.load_nth<u64>(mine, OWN_HIGH) as usize
     }
+    let (at, is_outer) = (here(), outer.holds(here()))
+    if likely(is_outer && raw.load_nth<u64>(mine, THREAD_LOW) as usize <= outer.low) {
+        return outer
+    }
+    let thread = thread_bounds(mine)
+    if is_outer && !thread.holds(at) { outer } else { thread }
 }
 
 fn thread_bounds(mine: u64) -> Bounds {
@@ -291,14 +302,14 @@ fn turn_to<const CALMS: bool>(mut vm: Vm) -> usize {
 fn turn_far(mut vm: Vm, mine: u64) -> usize {
     let outer = raw.load_nth<u64>(mine, RUNNING) as usize
     if vm.embed.depth == 0 {
-        vm.embed.steady = Bounds { low: 0, high: 0 }
-        vm.embed.bounds = if vm.embed.own.high != 0 { vm.embed.own } else { own_bounds(mine) }
+        let is_own = vm.embed.own.high != 0
+        vm.embed.bounds = if is_own { vm.embed.own } else { bounds_here(mine) }
+        vm.embed.steady = if is_own { Bounds { low: 0, high: 0 } } else { vm.embed.bounds }
     }
     let me = place_of(vm) as usize
     if outer != 0 { away_set(vm, outer, true) }
     running_set(mut vm, mine, me, false)
-    let is_own = vm.embed.bounds.high != 0
-    let bounds = if is_own { vm.embed.bounds } else { thread_bounds(mine) }
+    let bounds = vm.embed.bounds
     if !bounds.holds(here()) {
         misuse("this thread runs on a stack Day does not know; describe it with day_set_stack")
     }
@@ -307,7 +318,6 @@ fn turn_far(mut vm: Vm, mine: u64) -> usize {
     vm.heap.pace.turned = true
     limits_open(mut vm, bounds)
     vm.stop.begin()
-    if !is_own { vm.embed.steady = bounds }
     outer
 }
 
