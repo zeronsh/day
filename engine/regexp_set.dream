@@ -6,6 +6,7 @@ pub enum Join { Either, Both, First, One }
 
 pub struct Set {
     edges: Vec<u32> = []
+    spare: Vec<u32> = []
     invariant ascending(edges)
 }
 
@@ -24,6 +25,16 @@ pub fn joined(a: [u32], b: [u32], join: Join) -> Set
     requires ascending(a) && ascending(b)
 {
     var out: Vec<u32> = []
+    join_into(mut out, a, b, join)
+    Set { edges: move out }
+}
+
+fn join_into(mut out: Vec<u32>, a: [u32], b: [u32], join: Join)
+    needs Alloc
+    requires ascending(a) && ascending(b)
+    ensures ascending(out)
+{
+    out.clear()
     var (i, j) = (0usize, 0usize)
     while i < a.len || j < b.len
         invariant i <= a.len && j <= b.len
@@ -51,7 +62,6 @@ pub fn joined(a: [u32], b: [u32], join: Join) -> Set
         j += 1
         if holds(join, i % 2 == 1, j % 2 == 1) != holds(join, in_a, in_b) { out.push(at) }
     }
-    Set { edges: move out }
 }
 
 impl Set {
@@ -111,22 +121,16 @@ impl Set {
         for pair in edges.chunks(2) { if pair is [low, end] { set.add(low, end -| 1) } }
         set
     }
-    fn free(move self)
-        needs Alloc
-    {
-        self.edges.free()
-    }
     @noinline
     pub fn unite(mut self, other: [u32])
         needs Alloc
         requires ascending(other)
     {
         if other.len == 0 { return }
-        let all = joined(self.edges, other, Either)
-        self.edges.reserve(all.edges.len)
-        self.edges.clear()
-        self.edges.extend(all.edges)
-        all.free()
+        let old = replace(mut self, Set {})
+        var all = move old.spare
+        join_into(mut all, old.edges, other, Either)
+        self = Set { edges: move all, spare: move old.edges }
     }
     pub fn both(self, other: Set) -> Set
         needs Alloc

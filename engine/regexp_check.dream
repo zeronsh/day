@@ -1,8 +1,13 @@
+use std.alloc.{Arena, Fixed}
+use bounds.Bounds
 use regexp_code.Found
 use regexp.{Patterns, Regexp, captured, search}
-use regexp_compile.{CAPTURES, WIDE}
-use regexp_parse.STICKY
+use regexp_compile.{CAPTURES, WIDE, compile}
+use regexp_parse.{STICKY, UNICODE, UNICODE_SETS, parse}
 use regexp_room.Room
+use whole.Whole
+
+const ROOM: usize = 1000
 
 fn digit(c: u8) -> u8 { if c >= b'a' { c -% b'a' +% 10 } else { c -% b'0' } }
 
@@ -148,4 +153,45 @@ fn main()
         out.push_str("\n")
     }
     Out.print(out)
+}
+
+fn letters(n: usize, before: str, after: str) -> Vec<u8>
+    needs Alloc
+{
+    var out: Vec<u8> = []
+    for i in 0..n {
+        let c = 0x1000 + (i * 7919 % 40000) as u32
+        out.extend(before.bytes())
+        out.extend([0xe0 | (c >> 12) as u8, 0x80 | (c >> 6 & 0x3f) as u8, 0x80 | (c & 0x3f) as u8])
+        out.extend(after.bytes())
+    }
+    out
+}
+
+fn compiled_in(room: usize, pattern: [u8], flags: u8) -> usize
+    needs Alloc
+{
+    var space: Vec<u8> = [0; room]
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let tree = parse(pattern, flags, Bounds { floor: 0 }) catch { _ => return 0 }
+    let Some(code) = compile(move tree, WIDE, Bounds { floor: 0 }) else { return 0 }
+    code.len
+}
+
+test "what a pattern needs to be compiled grows with its length only" {
+    for n in [7000, 14000] {
+        provide Alloc = Arena.sparse()
+        for (first, before, after, last, flags) in [
+            ("[", "", "", "]", 0u8),
+            ("", "", "|", "a", 0),
+            ("[^", "", "", "]", UNICODE),
+            ("[", "[", "a]", "]", UNICODE_SETS),
+            ("[a--[", "", "", "]]", UNICODE_SETS)
+        ] {
+            var pattern: Vec<u8> = first.bytes().to_vec()
+            pattern.extend(letters(n, before, after))
+            pattern.extend(last.bytes())
+            expect compiled_in(n * ROOM, pattern, flags) > 0
+        }
+    }
 }
