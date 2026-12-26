@@ -44,7 +44,8 @@ program() {
   lld-link $flags /highentropyva:no /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
 }
 
-outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
+case ${DAY_CPU:-} in x86-64-v2) base=-DDAY_V2 ;; *) base= ;; esac
+outside() { clang $base --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
 library() {
   cp -R "$work"/engine/* "$work/outside"
   cd "$work/outside"
