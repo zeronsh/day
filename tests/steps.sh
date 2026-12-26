@@ -12,7 +12,7 @@ ulimit -c 0
 
 cat > "$work/build.sh" <<'R'
 name=$1 file=$2 line=$3; at=$work/$name.d; mkdir "$at"; cp engine/[a-z]*.* "$at"
-if [ -n "$file" ]; then
+if [ "$file" != - ]; then
   perl -0777 -pi -e "s/(\\nfn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s or s/(\\npub fn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s" "$at/$file"
   ! cmp -s "engine/$file" "$at/$file" || { echo "FAILED $name: $line no longer saves"; exit 1; }
 fi
@@ -36,7 +36,7 @@ quick_map.dream op_grow 0 tests/builtins/collections.js
 dynamic.dream op_jump_no_dyn 1 $hidden
 semantic.dream op_switch_text 1 $hidden
 async_generator.dream op_async_gen_call 1 $hidden"
-{ printf 'steps\0\0\0'; echo "$mistakes" | while read -r file line _; do printf '%s\0%s\0%s\0' "$line" "$file" "$line"; done; } |
+{ printf 'steps\0-\0-\0'; echo "$mistakes" | while read -r file line _; do printf '%s\0%s\0%s\0' "$line" "$file" "$line"; done; } |
   xargs -0 -P 3 -n 3 sh "$work/build.sh" || exit 1
 failed=0
 for stress in ${EVERY:-0 50}; do

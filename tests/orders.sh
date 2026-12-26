@@ -6,7 +6,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 seconds=${SECONDS_EACH:-8}; export seconds; root=$PWD; . tools/dream.sh; export dream from="$PWD"
 
 cat > "$work/one.sh" <<'R'
-file=$1 name=$2 test=$3 change=$4
+file=${1#-} name=$2 test=${3#-} change=$4
 at=$(mktemp -d "$work/XXXXXX")
 mkdir "$at/tests"; cp -R "$from/engine" "$from/tests/orders" "$at"; mv "$at/orders" "$at/tests"; cd "$at"
 rm -rf engine/.dream
@@ -31,7 +31,7 @@ rm -rf "$at"
 R
 
 cat > "$work/told.sh" <<'R'
-file=$1 name=$2 hosts=$3 change=$4
+file=${1#-} name=$2 hosts=$3 change=$4
 at=$(mktemp -d "$work/XXXXXX")
 cp -R "$from/build.sh" "$from/engine" "$from/tools" "$at"; cd "$at/engine"
 [ -z "$file" ] || { cp "$file" ../was; perl -0777 -pi -e "$change" "$file"; ! cmp -s "$file" ../was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }; }
@@ -53,7 +53,7 @@ rm -rf "$at"; exit $status
 R
 
 cat > "$work/hard.sh" <<'R'
-file=$1 name=$2 change=$4
+file=${1#-} name=$2 change=$4
 at=$(mktemp -d "$work/XXXXXX"); mkdir "$at/tests"; cp -R "$from/engine" "$at"; cp "$from/tests/orders/hard.dream" "$from/tests/orders/usual.dream" "$at/engine"; cd "$at"
 perl -pi -e 's/^use table\.spread_to$/use usual.spread_to/' engine/stop.dream
 [ -z "$file" ] || perl -0777 -pi -e "$change" "$file"
@@ -66,7 +66,7 @@ echo "== ${name}"; cat "$at/log"; rm -rf "$at"
 [ -n "$file" ] || exit $status
 R
 
-fed() { while IFS='|' read -r file name test change; do printf '%s\0%s\0%s\0%s\0' "$file" "$name" "$test" "$change"; done < "$1"; }
+fed() { while IFS='|' read -r file name test change; do printf '%s\0%s\0%s\0%s\0' "${file:--}" "$name" "${test:--}" "${change:--}"; done < "$1"; }
 told() { xargs -0 -P 1 -n 4 sh "$work/told.sh"; }
 run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
@@ -75,12 +75,12 @@ case ${1:-all} in all|state)
   objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }' | sort > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac
-case ${1:-all} in all|present) printf '\0present\0\0\0' | run || status=1 ;; esac
+case ${1:-all} in all|present) printf -- '-\0present\0-\0-\0' | run || status=1 ;; esac
 case ${1:-all} in all|faults) fed tests/orders/faults | run || status=1 ;; esac
-case ${1:-all} in all|races) { printf '\0present\0together threads interrupt\0\0'; fed tests/orders/races; } | told || status=1 ;; esac
+case ${1:-all} in all|races) { printf -- '-\0present\0together threads interrupt\0-\0'; fed tests/orders/races; } | told || status=1 ;; esac
 [ "$1" != hard ] || {
   export hard=${2:-10}
-  printf '\0present\0\0\0' | xargs -0 -n 4 sh "$work/hard.sh" || status=1
+  printf -- '-\0present\0-\0-\0' | xargs -0 -n 4 sh "$work/hard.sh" || status=1
   grep "fence \|requested relaxed\|a room is\|plain write" tests/orders/faults | grep -v "two steps" > "$work/shown"
   echo; echo "faults put in on purpose, WRONG means that this machine shows them"
   fed "$work/shown" | xargs -0 -n 4 sh "$work/hard.sh"
