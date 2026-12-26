@@ -163,6 +163,12 @@ test "a time limit wakes a watcher that has nothing to wait for" {
     every_order(|| hears_a_limit(1000, false))
 }
 
+fn closed_when_wanted(mut stop: Stop) -> bool {
+    if !stop.wanted() { return false }
+    stop.close()
+    true
+}
+
 test "a VM may go as soon as it has seen the interrupt" {
     every_order(|| {
         let page = pages_reserve(0x1000)
@@ -172,11 +178,7 @@ test "a VM may go as soon as it has seen the interrupt" {
         opened(mut held_at<Stop>(at), mut words)
         threads(|t| {
             t.start(|| day_interrupt(at))
-            let stop = mut held_at<Stop>(at)
-            if stop.wanted() {
-                stop.close()
-                pages_unmap(page, 0x1000)
-            }
+            if closed_when_wanted(mut held_at<Stop>(at)) { pages_unmap(page, 0x1000) }
         })
     })
 }
@@ -223,7 +225,7 @@ test "a run in time leaves nothing behind" {
 
 fn runs_in_time(at: u64) {
     let stop = mut held_at<Stop>(at)
-    expect stop.time_limit(1 << 40, false)
+    if !stop.time_limit(1 << 40, false) { panic("nobody watches the time") }
     stop.close()
 }
 
