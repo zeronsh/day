@@ -51,28 +51,27 @@ test "values go in and come back" {
                 expect js.value(t)?.text()? == t
             }
             expect js.value(true)?.boolean()?
-            expect js.value(Some(3i32))?.number()? == 3.0
-            let none: i32? = None
-            expect js.value(none)?.kind() == Undefined
-            expect js.undefined().is_nullish() && js.null().is_nullish()
+            expect js.value(Some(3i64))?.number()? == 3.0
+            let none: i64? = None
+            expect js.value(none)?.kind() == Type.Undefined
+            expect js.undefined().kind() == Type.Undefined && js.null().kind() == Type.Null
             expect js.eval("a.js", "'\\ud800x\\udc00\\ud800'")?.text()? ==
                 "\u{fffd}x\u{fffd}\u{fffd}"
             expect js.eval("a.js", "'퟿í'")?.text()? == "퟿í"
             for (source, kind) in [
                 ("undefined", Type.Undefined),
-                ("null", Null),
-                ("true", Boolean),
-                ("1", Number),
-                ("''", Text),
-                ("Symbol()", Symbol),
-                ("1n", BigInt),
-                ("(\{\})", Object),
-                ("(() => 1)", Function)
+                ("null", Type.Null),
+                ("true", Type.Boolean),
+                ("1", Type.Number),
+                ("''", Type.Text),
+                ("Symbol()", Type.Symbol),
+                ("1n", Type.BigInt),
+                ("(\{\})", Type.Object),
+                ("(() => 1)", Type.Function)
             ] {
                 expect js.eval("a.js", source)?.kind() == kind
             }
             expect js.eval("a.js", "[1, 'a']")?.inspect() == "[ 1, 'a' ]"
-            expect js.eval("a.js", "(\{toString: () => 'own'\})")?.to_text()? == "own"
         })?
     )
 }
@@ -103,11 +102,10 @@ test "objects and arrays" {
             expect o.keys(js)? == ["a", "b", "c\0d", "żółw"]
             let list = o.get(js, "c\0d")?
             expect list.is_array() && !o.is_array()
-            expect list.at(js, 2)?.number()? == 3.0 && list.at(js, 9)?.is_nullish()
-            list.set_at(js, 3, "x")?
+            expect list.at(js, 2)?.number()? == 3.0 && list.at(js, 9)?.kind() == Type.Undefined
+            let _ = list.method(js, "push", ("x",))?
             expect list.get(js, "length")?.number()? == 4.0
             expect o.inspect() == "\{ a: 1, b: 'two', 'c\\x00d': [ 1, 2, 3, 'x' ], 'żółw': true \}"
-            expect o.equals(o) && !o.equals(js.object()?)
             let frozen = js.eval(
                 "a.js",
                 "'use strict'; Object.defineProperty(\{\}, 'x', \{ set() \{ throw new RangeError('no') \} \})"
@@ -130,15 +128,12 @@ test "calling JavaScript" {
             expect f.call(js, (1.0,))?.text()? == "1:1:"
             expect f.call(js, (1.0, "b"))?.text()? == "2:1,b:"
             expect f.call(js, (1.0, "b", true))?.text()? == "3:1,b,true:"
-            expect f.call(js, (1.0, "b", true, 4i32))?.text()? == "4:1,b,true,4:"
-            expect f.call(js, (1.0, "b", true, 4i32, 5u32))?.text()? == "5:1,b,true,4,5:"
-            expect f.call(js, (1.0, "b", true, 4i32, 5u32, 6usize))?.text()? == "6:1,b,true,4,5,6:"
+            expect f.call(js, (1.0, "b", true, 4i64))?.text()? == "4:1,b,true,4:"
             let o = js.object()?
             o.set(js, "x", "me")?
             o.set(js, "f", f)?
-            expect o.method(js, "f", ())?.text()? == "0::me" &&
-                f.call_on(js, o, ())?.text()? == "0::me"
-            let map = js.global().get(js, "Map")?.construct(js, ())?
+            expect o.method(js, "f", ())?.text()? == "0::me"
+            let map = js.eval("a.js", "new Map()")?
             map.method(js, "set", ("k", 5.0))?
             expect map.method(js, "get", ("k",))?.number()? == 5.0
         })?
@@ -296,7 +291,6 @@ test "values of two VMs stay apart" {
                     expect (try ja.hold(y)) is Err(e) &&
                         e.message == "a value belongs to another VM"
                     expect (try ja.array([x, y])) is Err(_)
-                    expect !x.equals(y)
                     expect ja.eval("a.js", "1")?.number()? + jb.eval("b.js", "2")?.number()? == 3.0
                 })?
             )?
@@ -444,25 +438,6 @@ test "all memory is given back" {
         })?
     })
     expect app.log.len == 2
-}
-
-fn depth_apart() -> f64 {
-    provide Foreign = Outside {}
-    provide Alloc = Heap {}
-    var depth = 0.0
-    with_vm(|mut vm| {
-        expect failure(mut vm, "(function f() \{ f() \})()").name == "RangeError"
-        depth =
-            number(mut vm, "let n = 0; try \{ (function f() \{ n++; f() \})() \} catch \{\}; n")?
-    })
-    depth
-}
-
-test "every thread has its own VMs" {
-    threads(|mut t| {
-        for _ in 0..4 { t.start(|| { expect depth_apart() > 1000.0 }) }
-        expect depth_apart() > 1000.0
-    })
 }
 
 fn waits_within()

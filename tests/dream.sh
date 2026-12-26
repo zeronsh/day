@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")/.."
 root=$PWD; . tools/dream.sh
-work=$root/build/dream; at=bindings/dream; parts=${1:-"debug release stress refused ends example"}
+work=$root/build/dream; at=bindings/dream; parts=${1:-"debug release stress refused ends stacks example"}
 mkdir -p "$work"
 rm -f "$work/failed"
 ./build.sh lib "$work/lib" & plain=$!
@@ -21,10 +21,20 @@ refused() {
 }
 ends() {
   "$dream" build "$at/tests/ends.dream" -o "$work/ends" $(linked lib-stress) || return 1
-  for case in "none 0 three" "panic 101 two" "exit 7 two" "fail 1 two" "lent 101 one" "nested 101 one"; do
+  for case in "none 0 three" "panic 101 two" "exit 7 two" "fail 1 two" "lent 101 one" "nested 101 one" "waits 101 one"; do
     set -- $case
     status=0; "$work/ends" "$1" > "$work/ends.$1" 2> "$work/ends.$1.err" || status=$?
     [ "$status $(tail -1 "$work/ends.$1")" = "$2 $3" ] || { echo "$1 ended with $status after \"$(tail -1 "$work/ends.$1")\""; return 1; }
+  done
+}
+stacks() {
+  "$dream" build "$at/tests/stacks.dream" -o "$work/stacks" $(linked lib) || return 1
+  "$dream" build -O "$at/tests/stacks.dream" -o "$work/stacks-fast" $(linked lib) || return 1
+  "$dream" build "$at/tests/stacks.dream" -o "$work/stacks-stress" $(linked lib-stress) || return 1
+  for case in "stacks deep" "stacks-fast deep" "stacks-stress light"; do
+    set -- $case
+    rounds=$("$work/$1" "$2") || { echo "$1 $2 ended with $?"; return 1; }
+    [ "$rounds" = 6 ] || { echo "$1 $2: $rounds rounds"; return 1; }
   done
 }
 example() {

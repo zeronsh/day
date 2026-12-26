@@ -1,7 +1,9 @@
 use day.{JsError, Vm}
 use std.c.Foreign
+use std.cores.Cores
 use std.io.OsOut
 use std.process.{OsProc, Proc}
+use std.time.millis
 
 struct App { calls: usize = 0 }
 
@@ -10,6 +12,21 @@ fn run(mut vm: Vm<App>, source: str)
     fails JsError
 {
     vm.enter(|js| { js.eval("ends.js", source)?; })?
+}
+
+fn waits(mut vm: Vm<App>)
+    needs Foreign, Alloc
+    fails JsError
+{
+    provide Io = Cores.new(2)
+    vm.enter(|js| {
+        for _ in 0..9 {
+            js.eval("ends.js", "1")?
+            Io.scope(|mut tasks| {
+                for _ in 0..3 { tasks.spawn(|| Io.sleep(millis(1)) catch { _ => {} }) }
+            })
+        }
+    })?
 }
 
 fn main(given: [str])
@@ -43,6 +60,7 @@ fn main(given: [str])
         "fail" => run(mut vm, "console.log('two'); throw new TypeError('three')")?
         "lent" => vm.enter(|js| js.host(|mut app| { js.eval("ends.js", "lend()")?; })?)?
         "nested" => vm.enter(|js| js.nested(|inner| { js.eval("ends.js", "1")?; })?)?
+        "waits" => waits(mut vm)?
         _ => run(mut vm, "console.log('two')")?
     }
     Out.println("three")
