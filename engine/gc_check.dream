@@ -1,9 +1,9 @@
 use gc.{
     alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, buffer_trim, collect,
-    collect_young, claim, external, finalizer, idle, limit_set, nursery_plan, shape_cell, trim
+    collect_young, claim, external, finalizer, idle, limit_set, nursery_plan, poll, shape_cell, trim
 }
 use first_load.all_stay
-use heap.{FREE_BLOCK, PURGE}
+use heap.{FREE_BLOCK, IDLE, PURGE}
 use layout.{
     ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
     Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
@@ -614,6 +614,29 @@ test "a few finalizers leave the nursery alone, many end that at once" {
     expect vm.heap.young_limit <= alone / 2 + 0x10_0000
     vm.heap.live = live
     vm.close()
+}
+
+test "holes that cost more than a full collection call for one, unless the heap has grown" {
+    for (over, grown, is_full) in [(0i64, 0i64, false), (1, 0, true), (1, 0x8_0000, false)] {
+        var vm = vm_new() else { panic("no memory") }
+        collect(mut vm)
+        let total = vm.heap.total()
+        let due = total + 0x4000
+        vm.heap.pace.settled = total - grown
+        vm.heap.pace.major_at = due
+        vm.heap.pace.lead = 0
+        vm.heap.pace.mark_work = 0
+        vm.heap.pace.survival = 0
+        vm.heap.pace.density = 16
+        vm.worn.refills = vm.heap.live / 1024 * 16 + 24000 + over
+        vm.heap.young = vm.heap.young_limit
+        let major = vm.heap.stats.major
+        expect poll(mut vm, 0)
+        while vm.heap.cycle.phase != IDLE { expect poll(mut vm, 0) }
+        expect (vm.heap.stats.major > major) == is_full
+        expect vm.heap.pace.major_at <= due
+        vm.close()
+    }
 }
 
 test "what is outside goes once when the heap ends in the middle of it"(seed: u64) {

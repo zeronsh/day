@@ -27,6 +27,7 @@ use weak.{PURGE_ATOMS, PURGE_WEAK, ephemerons_converge, purge, registries_schedu
 const LEAVES_GATHERED: i64 = 0x2_0000
 const NURSERY_MOST: i64 = 0x400_0000
 const NURSERY_REFILLS: u32 = 160
+const STEADY: i64 = 8
 const FINAL_WEIGHT: i64 = 256
 const OUTSIDE_AHEAD: i64 = 0x9_0000
 
@@ -116,7 +117,13 @@ pub struct Pace {
     pub tidied: bool = false
     pub free: bool = false
     pub wiping: bool = false
+    pub early: bool = false
     pub wiped_at: i64 = 0
+}
+
+pub struct Worn {
+    pub refills: i64 = 0
+    pub first: i64 = 0
 }
 
 pub struct Stats {
@@ -186,7 +193,8 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
     } else {
         grown
     }
-    let small = vm.heap.live / 1024 * vm.heap.pace.density < ONE_STEP_WORK
+    let work = vm.heap.live / 1024 * vm.heap.pace.density
+    let small = work < ONE_STEP_WORK
     let passing = vm.heap.passing.texts
     let gathered = vm.heap.swept.leaves - vm.heap.pace.leaves - passing
     let full = urgent ||
@@ -196,6 +204,10 @@ pub fn poll(mut vm: Vm, pending: i64) -> bool {
         vm.heap.total() - passing + kept + finals_weight(vm.heap) >=
             vm.heap.pace.major_at - vm.heap.pace.lead ||
         forced && (vm.heap.stats.minor + vm.heap.stats.major) % 4 == 3
+    vm.heap.pace.early = !full &&
+        vm.worn.refills > work + ONE_STEP_WORK &&
+        (vm.heap.total() - vm.heap.pace.settled) * STEADY < vm.heap.pace.settled
+    let full = full || vm.heap.pace.early
     if urgent || pending >= ONE_STEP_BYTES && small {
         gc_enter(mut vm, if full { FULL } else { MINOR }, 0, NEVER)
     } else {
@@ -423,6 +435,10 @@ fn cycle_finish(mut vm: Vm) {
         vm.heap.pace.least *= 2
     }
     vm.heap.pace.tidied = full
+    let refills = vm.heap.refills as i64
+    if vm.worn.first == 0 { vm.worn.first = refills }
+    vm.worn.refills = if full { 0 } else { vm.worn.refills + refills - vm.worn.first }
+    if full { vm.worn.first = 0 }
     vm.heap.refills = 0
     vm.heap.young_bytes = 0
     vm.heap.pace.prior = vm.heap.live
@@ -517,7 +533,10 @@ fn sweep_done(mut h: Heap) {
     if h.cycle.full {
         h.stats.major += 1
         h.pace.density = h.cycle.done / (h.live / 1024 + 1)
+        let before = h.pace.major_at
         major_plan(mut h, total)
+        if h.pace.early { h.pace.major_at = min(h.pace.major_at, before) }
+        h.pace.early = false
         let work = (total + max(total - h.pace.settled, 0)) / 1024 * h.pace.density
         h.pace.lead = if work < ONE_STEP_WORK {
             0
