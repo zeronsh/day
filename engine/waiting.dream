@@ -251,7 +251,7 @@ test "a change that is told reaches who waits for it" {
             t.start(|| {
                 atom_store<u64>(at, 1)
                 let woken = waiters_wake(block, at, f64.INFINITY)
-                expect woken <= 1
+                if !(woken <= 1) { panic("more woke than were told") }
             })
             expect waits_for_change(block, NEVER)
         })
@@ -283,7 +283,9 @@ test "a waiter that is asked from outside of the turn hears that it was told" {
         turn.add(w, Waiter { at, bell, block })
         turn.end()
         threads(|t| {
-            t.start(|| { expect waiters_wake(block, at, 1.0) == 1 })
+            t.start(|| {
+                if !(waiters_wake(block, at, 1.0) == 1) { panic("more woke than were told") }
+            })
             loop {
                 let seen = bell_seen(bell)
                 if waiter_due(w) == 0 { break }

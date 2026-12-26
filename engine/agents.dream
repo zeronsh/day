@@ -1,10 +1,10 @@
 use buffer.{RESIZABLE, SHARED, shared_buffer}
-use calls.call
+use calls.{NATIVE_RESERVE, call}
 use compile.script_run
 use layout.{ArrayBuffer, Gc, Object, SHARED_ARRAY_BUFFER, Text, Thrown}
 use native.{Member, arg, members, method}
-use platform.{clock_nanos, pages_map}
-use raw.{Spot, load, move_bytes, place, store}
+use platform.{clock_nanos, on_mac, pages_map}
+use raw.{Spot, here, load, move_bytes, place, store}
 use shape.PLAIN
 use shared.{shared_data, shared_new, shared_retain}
 use std.orders.every_order
@@ -14,7 +14,7 @@ use system.rest
 use throw.type_error
 use timers.events_run
 use value.{NULL, UNDEFINED, Value}
-use vm.Vm
+use vm.{Vm, vm_new}
 use waiting.{NEVER, Turn, bell_ring, bell_seen, bell_wait, count_change, turn_on}
 
 const CROWD: u64 = 0x1_0000
@@ -25,6 +25,8 @@ const FIRST: u64 = 16
 const LAST: u64 = 24
 const PLACES: u64 = 64
 const PLACE: u64 = 64
+
+const OWN_STACK: usize = 0x7f_0000
 
 const WANTED: u64 = 1
 const LEFT: u64 = 2
@@ -82,23 +84,35 @@ pub fn crowd_around(
     vm.agent = Agent { crowd }
     vm.waits.others = shared_data(crowd) +% RUNNING
     threads() |mut started| {
-        for i in 0..AGENTS { started.start(|| place_serve(crowd, i, start)) }
+        for i in 0..AGENTS {
+            started.start(|| {
+                let top = here() as u64
+                place_serve(crowd, i, start, top)
+            })
+        }
         let done = work(mut vm)
         end(if done { 0 } else { 1 })
         done
     }
 }
 
-fn place_serve(crowd: u64, i: u64, start: static fn() -> Vm?) {
+@noinline
+fn place_serve(crowd: u64, i: u64, start: static fn() -> Vm?, top: u64) {
     let data = shared_data(crowd)
     let at = place_filled(crowd, i)
     if start() is Some(vm) {
         var own = move vm
         own.agent = Agent { crowd, place: at }
+        if on_mac() { stack_told(mut own, top) }
         own.waits.others = data +% RUNNING
         agent_run(mut own, load<u64>(at +% TEXT), load<u64>(at +% LENGTH) as usize)
     }
     place_left(crowd, at)
+}
+
+fn stack_told(mut vm: Vm, top: u64) {
+    vm.heap.stack_base = top
+    vm.native_limit = top as usize - OWN_STACK + NATIVE_RESERVE
 }
 
 fn place_filled(crowd: u64, i: u64) -> u64 {
@@ -322,9 +336,9 @@ test "an agent gets each broadcast as it was sent" {
         threads(|t| {
             t.start(|| {
                 let at = place_filled(crowd, 0)
-                expect load<u64>(at +% TEXT) == 77
-                expect received(crowd, at) == (fixed, false)
-                expect received(crowd, at) == (growing, true)
+                if !(load<u64>(at +% TEXT) == 77) { panic("another text") }
+                if !(received(crowd, at) == (fixed, false)) { panic("another broadcast") }
+                if !(received(crowd, at) == (growing, true)) { panic("another broadcast") }
                 reported(crowd, kept(b"done"))
                 place_left(crowd, at)
             })
@@ -347,4 +361,29 @@ test "a broadcast does not wait for an agent that has left" {
             broadcast(crowd, block, false)
         })
     })
+}
+
+@noinline
+fn stack_judged(top: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    if on_mac() { stack_told(mut vm, top) }
+    let at = here()
+    if at <= vm.native_limit ||
+        at as u64 >= vm.heap.stack_base ||
+        vm.heap.stack_base - at as u64 >= 0x1_0000
+    {
+        panic("an agent is told another stack")
+    }
+    vm.close()
+}
+
+test "an agent knows the stack it runs on" {
+    threads() |mut started| {
+        for _ in 0..4 {
+            started.start(|| {
+                let top = here() as u64
+                stack_judged(top)
+            })
+        }
+    }
 }

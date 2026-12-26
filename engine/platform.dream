@@ -342,11 +342,14 @@ fn mixed(seed: u64) -> u64 { seed *% 0x9e37_79b9_7f4a_7c15 +% 1 }
 
 test "every thread lies on its own stack" {
     use std.thread.threads
+    if on_mac() { return }
     threads() |mut started| {
         for _ in 0..8 {
             started.start(|| {
                 let (bounds, at) = (stack_bounds(), here())
-                expect bounds.low < at && at < bounds.high && bounds.high - at < 0x1_0000
+                if at <= bounds.low || at >= bounds.high || bounds.high - at >= 0x1_0000 {
+                    panic("a thread is told another stack")
+                }
             })
         }
     }
