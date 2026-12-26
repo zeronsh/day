@@ -35,6 +35,7 @@ const OWN_LOW: u64 = 1
 const OWN_HIGH: u64 = 2
 const THREAD_LOW: u64 = 3
 const THREAD_HIGH: u64 = 4
+const UNKNOWN: u64 = 5
 
 type Told = static fn(mut Vm, bool, [u8])
 
@@ -99,7 +100,9 @@ fn registers_told(mut registers: Registers) { own_registers(addr_of_mut(mut regi
 
 pub fn embed_new() -> usize {
     let mine = own_words()
-    if raw.load_nth<u64>(mine, OWN_HIGH) == 0 && thread_bounds(mine).high == 0 { return 0 }
+    let is_unknown = !bounds_told(mine).holds(here())
+    raw.store_nth<u64>(mine, UNKNOWN, is_unknown as u64)
+    if is_unknown { return 0 }
     let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
     stack_wipe<2048>()
     let home = vm_home(more, sharing, registers_told)
@@ -227,6 +230,24 @@ fn running_set(mut vm: Vm, mine: u64, to: usize, leaves: bool) {
     raw.store_nth<u64>(mine, OWN_HIGH, bounds.high as u64)
 }
 
+pub fn thread_told(low: usize, high: usize) {
+    let mine = own_words()
+    raw.store_nth<u64>(mine, THREAD_LOW, low as u64)
+    raw.store_nth<u64>(mine, THREAD_HIGH, high as u64)
+}
+
+fn bounds_told(mine: u64) -> Bounds {
+    let own = own_bounds(mine)
+    if own.high != 0 { own } else { thread_bounds(mine) }
+}
+
+fn own_bounds(mine: u64) -> Bounds {
+    Bounds {
+        low: raw.load_nth<u64>(mine, OWN_LOW) as usize
+        high: raw.load_nth<u64>(mine, OWN_HIGH) as usize
+    }
+}
+
 fn thread_bounds(mine: u64) -> Bounds {
     if raw.load_nth<u64>(mine, THREAD_HIGH) == 0 {
         let found = stack_bounds()
@@ -271,22 +292,14 @@ fn turn_far(mut vm: Vm, mine: u64) -> usize {
     let outer = raw.load_nth<u64>(mine, RUNNING) as usize
     if vm.embed.depth == 0 {
         vm.embed.steady = Bounds { low: 0, high: 0 }
-        vm.embed.bounds = if vm.embed.own.high != 0 {
-            vm.embed.own
-        } else {
-            Bounds {
-                low: raw.load_nth<u64>(mine, OWN_LOW) as usize
-                high: raw.load_nth<u64>(mine, OWN_HIGH) as usize
-            }
-        }
+        vm.embed.bounds = if vm.embed.own.high != 0 { vm.embed.own } else { own_bounds(mine) }
     }
     let me = place_of(vm) as usize
     if outer != 0 { away_set(vm, outer, true) }
     running_set(mut vm, mine, me, false)
     let is_own = vm.embed.bounds.high != 0
     let bounds = if is_own { vm.embed.bounds } else { thread_bounds(mine) }
-    let at = here()
-    if at < bounds.low || at >= bounds.high {
+    if !bounds.holds(here()) {
         misuse("this thread runs on a stack Day does not know; describe it with day_set_stack")
     }
     if vm.embed.depth > 0 { return outer }

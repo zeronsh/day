@@ -31,7 +31,7 @@ int ownsync_wake_by_address_all(void *, size_t, uint32_t);
 #ifndef HANDLERS
 #define HANDLERS 1024
 #endif
-enum { WATCH_STACK = 256 << 10, WORDS = 8, BLANK_WORDS = 3 * 1025, SHARED_FROM = 3080, SHARED_WORDS = 16 };
+enum { WATCH_STACK = 256 << 10, WORDS = 8, UNKNOWN_STACK = 5, BLANK_WORDS = 3 * 1025, SHARED_FROM = 3080, SHARED_WORDS = 16 };
 _Static_assert(offsetof(stop, stack_limit) == 16 && offsetof(stop, handlers) == 32 && offsetof(stop, caught) == 40, "stop.dream has another order");
 _Static_assert(offsetof(stop, deadline) == 48 && offsetof(stop, wake) == 56 && offsetof(stop, requested) == 60, "stop.dream has another order");
 _Static_assert(offsetof(stop, arming) == 64 && offsetof(stop, armed) == 68 && offsetof(stop, cut) == 72 && offsetof(stop, watched) == 76, "stop.dream has another order");
@@ -384,4 +384,7 @@ __attribute__((visibility("default"))) void *day_new(void) { return fits() && lo
 static bool fits(void) { return loaded; }
 #define UNFIT NULL
 #endif
-__attribute__((visibility("default"))) const char *day_new_error(void) { return fits() ? "a VM could not be created" : UNFIT; }
+__attribute__((visibility("default"))) const char *day_new_error(void) {
+	if (!fits()) return UNFIT;
+	return mine[UNKNOWN_STACK] ? "this thread runs on a stack Day does not know, describe it with day_set_stack(NULL, low, high)" : "a VM could not be created";
+}

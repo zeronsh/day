@@ -62,6 +62,25 @@ __attribute__((noinline)) static void bounds(char *top) {
 	day_free(second);
 }
 
+__attribute__((noinline)) static void told_before(char *top) {
+	static char elsewhere[1 << 16];
+	char *low = top - (1 << 20);
+	day_set_stack(NULL, elsewhere, elsewhere + sizeof elsewhere);
+	CHECK(!day_new() && strstr(day_new_error(), "stack"));
+	day_set_stack(NULL, low, top);
+	first = day_new();
+	CHECK(first);
+	put_global(first, "noteDepth", day_function(first, "", 0, note_depth, NULL, NULL));
+	deepest = UINTPTR_MAX;
+	CHECK(eval_number(first, "try { (function f() { noteDepth(); JSON.stringify({ toJSON: f }) })() } catch (e) { e instanceof RangeError ? 6 : 0 }") == 6);
+	CHECK(deepest > (uintptr_t)low && deepest < (uintptr_t)low + (900 << 10));
+	day_set_stack(NULL, NULL, NULL);
+	second = day_new();
+	CHECK(second && eval_number(first, "6 * 7") == 42 && eval_number(second, "6 * 7") == 42);
+	day_free(first);
+	day_free(second);
+}
+
 static day_value enter_first(day_vm *vm, const day_arguments *a) {
 	(void)vm; (void)a;
 	uint64_t began = now_ms();
@@ -224,7 +243,10 @@ static void shallow(void) {
 
 static void bounded(void) {
 	char top;
-	if (SMALL_STACKS) bounds(&top);
+	if (SMALL_STACKS) {
+		bounds(&top);
+		told_before(&top);
+	}
 }
 
 int main(int count, char **arguments) {

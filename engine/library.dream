@@ -9,7 +9,7 @@ use compile.{compile_in, compile_image}
 use embed.{
     FAILED, embed_free, embed_new, enter, failed, finished, given, kept, known, leave, passed,
     reference_drop, reference_get, reference_new, firm_close, firm_open, granted, host_forgotten,
-    scope_close, scope_open, stack_set, told_quietly, visit, visit_end, vm_at
+    scope_close, scope_open, stack_set, thread_told, told_quietly, visit, visit_end, vm_at
 }
 use embed_host.{
     bytes_kept, console_told, host_buffer, host_constructor, host_data, host_function, host_object,
@@ -209,6 +209,7 @@ pub foreign fn day_freeze(home: usize) -> bool {
 }
 
 pub foreign fn day_set_stack(home: usize, low: usize, high: usize) {
+    if home == 0 { return thread_told(low, high) }
     let vm = mut vm_at(home)
     stack_set(mut vm, low, high)
 }
