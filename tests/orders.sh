@@ -5,6 +5,13 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 seconds=${SECONDS_EACH:-8}; export seconds; root=$PWD; . tools/dream.sh; export dream from="$PWD"
 
+libc() {
+  real=$(clang -print-file-name=libc.so.6); export real; mkdir "$work/names"
+  { nm -D --defined-only "$real" | awk '$2 != "A" { sub(/@.*/, "", $3); print $3 }'; printf '%s\n' _NSGetExecutablePath posix_spawn_file_actions_addinherit_np; } |
+    sort -u | awk '{ print ".globl " $1 "\n.type " $1 ", %function\n" $1 ":" }' > "$work/names.s"
+  clang -shared -nostdlib -Wl,-soname,libc.so.6 "$work/names.s" -o "$work/names/libc.so.6"
+}
+
 cat > "$work/one.sh" <<'R'
 file=${1#-} name=$2 test=${3#-} change=$4
 at=$(mktemp -d "$work/XXXXXX")
@@ -20,7 +27,7 @@ clang -g -O1 -fPIC -fsanitize=thread -c tests/orders/model.c -o model.o
 clang -g -O1 -fPIC -c tests/orders/bridge.c -o bridge.o
 clang -shared model.o bridge.o -o libday_own.so
 cd engine; status=0
-LD_LIBRARY_PATH=$at "$dream" test --accept-assume "--library-path=$at" "--rpath=$at" "--orders=$seconds" stop_orders.dream ${test:+"$test"} > "$at/log" 2>&1 || status=$?
+LD_LIBRARY_PATH=$(dirname "$real"):$at "$dream" test --accept-assume "--library-path=$work/names" "--library-path=$at" "--rpath=$at" "--orders=$seconds" stop_orders.dream ${test:+"$test"} > "$at/log" 2>&1 || status=$?
 if [ -z "$file" ]; then
   grep "orders.*right\|^FAILED\|passed, " "$at/log" | sed 's/ that read an outdated value.*right/ are right/'
   [ $status -eq 0 ] || { tail -40 "$at/log"; exit 1; }
@@ -75,6 +82,7 @@ case ${1:-all} in all|state)
   objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }' | sort > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac
+case ${1:-all} in all|present|faults) libc ;; esac
 case ${1:-all} in all|present) printf -- '-\0present\0-\0-\0' | run || status=1 ;; esac
 case ${1:-all} in all|faults) fed tests/orders/faults | run || status=1 ;; esac
 case ${1:-all} in all|races) { printf -- '-\0present\0together threads interrupt\0-\0'; fed tests/orders/races; } | told || status=1 ;; esac
