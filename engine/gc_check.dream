@@ -632,7 +632,10 @@ test "holes that cost more than a full collection call for one, unless the heap 
         vm.heap.young = vm.heap.young_limit
         let major = vm.heap.stats.major
         expect poll(mut vm, 0)
-        while vm.heap.cycle.phase != IDLE { expect poll(mut vm, 0) }
+        while vm.heap.cycle.phase != IDLE {
+            vm.heap.young = max(vm.heap.young, vm.heap.young_limit)
+            expect poll(mut vm, 0)
+        }
         expect (vm.heap.stats.major > major) == is_full
         expect vm.heap.pace.major_at <= due
         vm.close()
