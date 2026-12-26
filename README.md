@@ -25,7 +25,7 @@ For C and C++, download a [release](https://github.com/zeronsh/day/releases) and
 
 - **Correct:** passes 83% of all test262 files. The rest are skipped, mostly `Intl` and proposals.
 - **Early:** the API may still change.
-- **Runs on:** Linux and Windows on x86-64 with AVX2, Linux on ARM64, Macs with Apple silicon.
+- **Runs on:** Linux and Windows on x86-64 with SSE4.2, Linux on ARM64, Macs with Apple silicon.
 
 ## Benchmarks
 

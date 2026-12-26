@@ -1,7 +1,7 @@
 #!/bin/sh
 cd "$(dirname "$0")/../engine" || exit 2
 case ${1:-} in -*) echo "usage: [DREAM=PATH] [JOBS=N] [LIMIT=SECONDS] tests/units.sh [module...]; without names every module that no other one uses is tested, and with it all it uses. A module that runs longer than LIMIT, 600 without it, is ended and its stacks stay in build/units-stuck"; exit 2 ;; esac
-root=..; . ../tools/dream.sh; export dream
+root=..; . ../tools/dream.sh; export dream cpu
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 used=$(sed -nE 's/^ *(pub )?use ([a-z_0-9]+).*/\2/p' [a-z]*.dream | sort -u)
 [ $# -gt 0 ] || set -- $(ls [a-z]*.dream | grep -v '\..*\.' | sed 's/\.dream$//' | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })
@@ -24,7 +24,7 @@ touch "$work/$2.stuck"
 kill -9 $family 2> /dev/null
 END
 cat > "$work/one.sh" <<'END'
-"$dream" test $4 -j "$1" "$2.dream" > "$work/$2.log" 2>&1 & run=$!
+"$dream" test $4 $cpu -j "$1" "$2.dream" > "$work/$2.log" 2>&1 & run=$!
 sh "$work/watch.sh" $run "$2" > /dev/null 2>&1 &
 wait $run; code=$?
 if [ -e "$work/$2.stuck" ]; then echo "FAIL $2 did not end in $limit seconds$3, its stacks are in build/units-stuck/$2.txt"; exit; fi

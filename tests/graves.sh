@@ -37,7 +37,7 @@ pub fn dice_begin(seed: u64) {
       s/\n    var vm = vm_new\(\)/\n    dice_begin(numbers[3] as u64)$&/ == 1 or die;
       s/if trial\.epoch != 0 \{ vm\.proto_epoch = trial\.epoch \}// == 1 or die' "$copy/engine/gc_script.dream"; } || return 1
   if [ "$kind" = clock ]; then
-    (cd "$copy/engine" && "$dream" build -O gc_script.dream -o "$work/$kind")
+    (cd "$copy/engine" && "$dream" build -O $cpu gc_script.dream -o "$work/$kind")
   else
     sh "$copy/build.sh" release "$work/$kind"
   fi > "$work/$kind.log" 2>&1 || { grep -A6 error "$work/$kind.log"; echo "$kind was not built"; return 1; }

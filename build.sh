@@ -13,9 +13,9 @@ cd "$root/engine"
 mkdir -p "$(dirname "$out")"
 case $(uname -sm) in "Darwin arm64") target=aarch64-macos ;; "Linux x86_64") target=x86_64-linux ;; "Linux aarch64") target=aarch64-linux ;; *) target= ;; esac
 case $mode in
-  debug) exec "$dream" build main.dream -o "$out" ;;
-  fast)  exec "$dream" build -O main.dream -o "$out" ;;
-  shown) exec "$dream" build -O --small shown.dream -o "$out" ;;
+  debug) exec "$dream" build $cpu main.dream -o "$out" ;;
+  fast)  exec "$dream" build -O $cpu main.dream -o "$out" ;;
+  shown) exec "$dream" build -O --small $cpu shown.dream -o "$out" ;;
 esac
 [ -n "$target" ] || { echo "build.sh: $(uname -sm) is no machine Day is built on" >&2; exit 2; }
 hardened="-Wl,--as-needed -lm -ldl -lpthread -Wl,-z,now -Wl,-z,relro -Wl,-T,$root/tools/no-unwind.ld -Wl,--no-eh-frame-hdr"

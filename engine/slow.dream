@@ -8,6 +8,7 @@ use calls.op_unwind
 use chars.Chars.Narrow
 use convert.{Hint.Number, f64_to_int32}
 use frame.Regs
+use fuse.Fuse
 use gc.alloc
 use interp.{
     ADD, AND, DEC, DIV, EQ, EXP, GE, GT, INC, KR, LE, LT, MOD, MUL, NE, NEG, NOT, OR, PLUS, RI, RK,
@@ -134,7 +135,7 @@ pub fn op_mod_slow<const F: usize>() {
     let (x, y) = (f.abs(), g.abs())
     let quotient = x / y
     if !(quotient < PRECISE) || y > f64.MAX { jump! { op_arith_slow<MOD, F> } }
-    let rest = (-(truncated(quotient) as f64)).mul_add(y, x)
+    let rest = (-(truncated(quotient) as f64)).fuse<false>(y, x)
     let acc = (if rest < 0.0 { rest + y } else { rest }).copysign(f)
     let whole = truncated_near(acc)
     r.set(i.target(), if whole as f64 == acc && (whole != 0 || acc.to_bits() == 0) {
