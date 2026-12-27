@@ -25,3 +25,10 @@ changed("stop.dream", sub {
 	$_ .= "\nfn atomic_load<T: Int + Copy>(at: ptr<T>) -> T { atom_load<T>(at.address() as u64) }\nfn atomic_store<T: Int + Copy>(at: ptr<T>, x: T) { atom_store<T>(at.address() as u64, x) }\n";
 });
 changed("older.c", sub { s/(int own_called_at_thread_end\([^\n]*\{\n)/$1\ttold_block_of_the_runtime(block);\n/ });
+changed("fuse.dream", sub {
+	my $n = 0;
+	s/use std\.intrinsics\.\{atomic_peek, atomic_put\}/use raw.{atom_peek, atom_put_nth}/ and $n++;
+	$n += s/atomic_put\(fuses\(\), /atom_put_nth<u64>(fuses().address() as u64, 0, /g;
+	$n += s/atomic_peek\(fuses\(\)\)/atom_peek<u64>(fuses().address() as u64)/g;
+	die "fuse.dream asks $n times\n" if $n != 4 || /atomic_/;
+});
