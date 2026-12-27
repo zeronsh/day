@@ -4,7 +4,7 @@ A small, fast JavaScript engine written in [Dream](https://github.com/zeronsh/dr
 
 ```toml
 [dependencies]
-day = { git = "https://github.com/zeronsh/day", tag = "v0.1.1" }
+day = { git = "https://github.com/zeronsh/day", tag = "v0.1.2" }
 ```
 
 ```rust
@@ -21,7 +21,7 @@ fn main() -> day::Result<()> {
 }
 ```
 
-In Dream, run `dream add https://github.com/zeronsh/day --folder=bindings/dream --commit=v0.1.1 --accept`:
+In Dream, run `dream add https://github.com/zeronsh/day --folder=bindings/dream --commit=v0.1.2 --accept`:
 
 ```dream
 use day.{JsError, Vm}
