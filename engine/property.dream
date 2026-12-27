@@ -1381,11 +1381,11 @@ fn is_quick_array(o: Gc<Object>) -> bool {
 pub fn get_elem<const HELD: usize>() {
     let v = if HELD == 1 { last } else { r.get(pc.second(i)) }
     let x = if HELD >= 2 { last } else { r.get(pc.third(i)) }
-    if v.bits & m != 0 { jump! { op_get_elem_primitive } }
+    if unlikely(v.bits & m != 0) { jump! { op_get_elem_primitive } }
     let o: Gc<Object> = Gc.at(v.bits)
-    if !is_quick_array(o) { jump! { op_get_elem_other } }
+    if unlikely(!is_quick_array(o)) { jump! { op_get_elem_other } }
     let n = x.bits -% t
-    if n >= o.extent().len as u64 { jump! { op_get_elem_absent } }
+    if unlikely(n >= o.extent().len as u64) { jump! { op_get_elem_absent } }
     let last = Regs { at: o.bf as u64 }.pick(n)
     if unlikely(last == EMPTY) { jump! { op_get_elem_absent } }
     give! { last }
@@ -1394,11 +1394,11 @@ pub fn get_elem<const HELD: usize>() {
 @op
 pub fn op_get_elem_i() {
     let v = r.get(pc.second(i))
-    if v.bits & m != 0 { jump! { op_get_elem_slow } }
+    if unlikely(v.bits & m != 0) { jump! { op_get_elem_slow } }
     let o: Gc<Object> = Gc.at(v.bits)
-    if !is_quick_array(o) { jump! { op_get_fixed_other } }
+    if unlikely(!is_quick_array(o)) { jump! { op_get_fixed_other } }
     let n = pc.third(i) as u32
-    if n >= o.extent().len { jump! { op_get_elem_absent } }
+    if unlikely(n >= o.extent().len) { jump! { op_get_elem_absent } }
     let last = o.element_get(n)
     if unlikely(last == EMPTY) { jump! { op_get_elem_absent } }
     give! { last }
