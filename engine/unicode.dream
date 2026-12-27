@@ -551,3 +551,30 @@ test "lone surrogates are found and replaced"(picks: [u8], units: [u16]) {
         expect is_well_formed(Wide(text)) == (slow == text)
     }
 }
+
+test "every byte changes case alone like among others, whatever the length and the place" {
+    for case in 0..512 {
+        let (first, up) = (case % 256, case >= 256)
+        var text = [0u8; 160]
+        for i in 0..text.len { text[i] = (first + i) as u8 }
+        for n in 0..71 {
+            let from = (first + n) % 32
+            var held = [0u8; 128]
+            for i in 0..n { held[from + i] = text[i] }
+            let part = held[from..from + n]
+            var to = [0u8; 96]
+            let strange = up && part.iter().any(|b| b == 0xb5 || b == 0xdf || b == 0xff)
+            expect narrow_case(part, up, mut to) == !strange
+            for i in 0..n {
+                let b = part[i]
+                expect strange || to[i] == b ^ if turns(b, up) { 0x20 } else { 0 }
+            }
+        }
+        let (long, short) = (Simd<u8, 32>.load(text[0..]), Simd<u8, 16>.load(text[0..]))
+        let (long, short) = (turning(long, up).mask(), turning(short, up).mask())
+        for i in 0..32 {
+            expect (long >> i as u32 & 1 == 1) == turns(text[i], up)
+            expect i >= 16 || (short >> i as u32 & 1 == 1) == turns(text[i], up)
+        }
+    }
+}

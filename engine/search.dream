@@ -163,3 +163,56 @@ pub fn near_wide(how: u8, text: u64, n: u64, wanted: u64, w: u64, from: u64, wid
     }
     if at == NOWHERE { NOWHERE } else { at / 2 }
 }
+
+const SPREAD: usize = 32
+const LONGEST: usize = 71
+
+fn alike(a: u64, b: u64, n: usize) -> bool {
+    let (short, long) = (same_by<16>(a, b, n as u64), same_by<32>(a, b, n as u64))
+    expect short == long
+    short
+}
+
+test "bytes are compared up to the length asked for, wherever they lie" {
+    var a = [0u8; 160]
+    for i in 0..a.len { a[i] = (i * 37) as u8 }
+    for n in 0..LONGEST {
+        for from in 0..SPREAD {
+            let to = (from * 7 + n) % SPREAD
+            var b = [0u8; 160]
+            for i in 0..b.len {
+                let inside = i >= to && i < to + n
+                b[i] = a[(i + from + a.len - to) % a.len] ^ if inside { 0 } else { 0x80 }
+            }
+            let (x, y) = (place(a) +% from as u64, place(b) +% to as u64)
+            expect alike(x, y, n)
+            for i in 0..n {
+                let bit = 1u8 << ((i + from) % 8) as u32
+                b[to + i] ^= bit
+                expect !alike(x, y, n)
+                b[to + i] ^= bit
+            }
+        }
+    }
+}
+
+test "every byte is like itself only" {
+    var (a, b) = ([0u8; SPREAD], [0u8; SPREAD])
+    for i in 0..256 {
+        for k in 0..256 {
+            a[0] = i as u8
+            b[0] = k as u8
+            expect alike(place(a), place(b), 1) == (i == k)
+        }
+    }
+}
+
+test "every unit is spread over all lanes" {
+    for unit in 0..0x10000 {
+        let units = [unit as u16]
+        let wide: Simd<u8, 16> = Simd<u16, 8>.splat(unit as u16).view_as()
+        expect apart_of<2>(place(units)).lanes_eq(wide).all()
+        let narrow = Simd<u8, 16>.splat(unit as u8)
+        expect unit > 0xff || apart_of<1>(place(units)).lanes_eq(narrow).all()
+    }
+}
