@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-import bisect, collections, heapq, importlib.util, os, struct, sys
+import bisect, collections, heapq, os, struct, sys
 
 USAGE = """usage: tools/share-tails.py OBJECT [OUTPUT]
 Makes an arm64 object of Dream smaller, for macOS or Linux. The compiler ends every failing path with its own copy
 of the exit of the function: here equal blocks of a function become one, equal ends of paths that only
 fail are kept once, and the exits of failing functions once for the whole program. A path that succeeds
 gets a jump more only where that saves the longest tails. Functions whose words are not all understood
-stay as they are. The instruction handlers also jump without a copy of the target, and are ordered and
-padded by the rules of tools/place-handlers.py. The table of the places that can fail keeps the reasons
-only: a panic still says what went wrong, but no longer where, since many places share its last instruction.
+stay as they are, and all stand in the order of the compiler. The table of the places that can fail keeps
+the reasons only: a panic still says what went wrong, but no longer where, since many places share its last
+instruction.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
@@ -18,13 +18,6 @@ FAILS = 0x54000002
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
 
 KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
-
-sys.dont_write_bytecode = True
-_handlers = importlib.util.spec_from_file_location("handlers", os.path.join(os.path.dirname(os.path.abspath(__file__)), "place-handlers.py"))
-handlers = importlib.util.module_from_spec(_handlers)
-_handlers.loader.exec_module(handlers)
-dispatches, shorten = handlers.dispatches, handlers.shorten
-
 
 def signed(value, bits): return value - (1 << bits) if value >> (bits - 1) else value
 
@@ -613,9 +606,7 @@ def stopping(words, starts, ties, reasons):
 
 
 def squeeze(words, size, names, ties, reasons):
-    front = handlers.read_heat()[0]
-    stands = lambda a: (0, a) if handlers.told(names.get(a, "")) in front else (a,)
-    near = lambda a, b: all(abs(x - y) < NEAR_BY for x in stands(a) for y in stands(b))
+    near = lambda a, b: abs(a - b) < NEAR_BY
     starts = sorted(a for a in names if a < size)
     words, stop = stopping(words, starts, ties, reasons)
     reason_of, traps = {words[a // 4]: reason for a, reason in reasons.items()}, {}
@@ -726,19 +717,6 @@ def squeeze(words, size, names, ties, reasons):
     return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "extensions gone": extended, "stack moves folded": folds, "frame registers unread": unread, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
 
 
-def arranged(body, moved, stays, traps, names, seats, ties):
-    size = len(body)
-    names = {moved(a): handlers.told(name) for a, name in names.items()}
-    starts = sorted(set(names) | set(seats))
-    body, target_of, stats = handlers.arranged(list(struct.unpack(f"<{size // 4}I", body)), names, starts, dict(zip(starts, starts[1:] + [size])), {stays(a) for a in ties})
-
-    def arrives(a):
-        start = starts[bisect.bisect_right(starts, a) - 1]
-        return target_of[start] + a - start
-
-    return body, lambda a: arrives(moved(a)), lambda a: None if stays(a) is None else arrives(stays(a)), {arrives(a): reason for a, reason in traps.items()}, stats
-
-
 def uleb(data, at):
     value = bits = 0
     while True:
@@ -757,7 +735,7 @@ def put_uleb(value):
     return bytes(out)
 
 
-def reasons_in(data, at, end, shifts):
+def reasons_in(data, at, end):
     reasons = {}
     while True:
         place, = struct.unpack_from("<I", data, at)
@@ -768,7 +746,7 @@ def reasons_in(data, at, end, shifts):
             if word & 15 == 0: break
             if word & 15 == 15: continue
             place += word >> 4
-            reasons[shifts.get(place, place)] = word & 15
+            reasons[place] = word & 15
             for _ in range(2): _, at = uleb(data, at)
     if at != end: sys.exit("the table of the traps ends elsewhere")
     return reasons
@@ -798,27 +776,22 @@ def rewrite_elf(data):
     names = {s[4]: bytes(data[strings + s[0]:data.index(0, strings + s[0])]).decode() for s in symbols if s[1] & 15 == 2 and s[3] == index}
     starts = sorted(names)
     if starts[0] or any(s[1] & 15 not in (2, 3) for s in symbols if s[3] == index): sys.exit("unexpected symbols")
-    shifts = {}
-    for start, end in zip(starts, starts[1:] + [size]):
-        if dispatches(words[start // 4:end // 4]): shifts.update(shorten(words, start, end)[0])
     ties, rows = collections.defaultdict(tuple), {}
     for i, s in enumerate(sections):
         if s[1] == 4: rows[i] = [struct.unpack_from("<2Qq", data, s[4] + 24 * k) for k in range(s[5] // 24)]
         if s[1] == 4 and s[7] == index:
-            rows[i] = [(shifts.get(a, a), info, more) for a, info, more in rows[i]]
             for a, info, more in rows[i]: ties[a] += (info, more),
     read = [(more - a, i, k, a, symbols[info >> 32][3]) for i, kept in rows.items() if sections[i][7] == index for k, (a, info, more) in enumerate(kept) if a < starts[1] and symbols[info >> 32][1] & 15 == 3 and sections[symbols[info >> 32][3]][1:3] == (1, 2)]
     if len(read) != 2 or read[0][4] != read[1][4]: sys.exit("the runtime reads the traps in another way")
     (first, *_), (end, *last, home) = sorted(read)
     if any(symbols[info >> 32][3] == home and more > first and [i, k] != last for i, kept in rows.items() for k, (_, info, more) in enumerate(kept) if [i, k] not in ([row[1], row[2]] for row in read)): sys.exit("the table of the traps is used elsewhere")
-    body, moved, stays, traps, seats, stats = squeeze(words, size, names, ties, reasons_in(data, sections[home][4] + first, sections[home][4] + end, shifts))
-    body, moved, stays, traps, placed = arranged(body, moved, stays, traps, names, seats, ties)
+    body, moved, stays, traps, seats, stats = squeeze(words, size, names, ties, reasons_in(data, sections[home][4] + first, sections[home][4] + end))
     if len(body) > size: sys.exit("nothing to win")
     for i, kept in rows.items():
         if sections[i][7] == index: kept = [(stays(a), info, more) for a, info, more in kept if stays(a) is not None]
         for k, (a, info, more) in enumerate(kept):
             name, kind, _, section, value, _ = symbols[info >> 32]
-            if section == index and kind & 15 == 3: more = moved(shifts.get(more, more))
+            if section == index and kind & 15 == 3: more = moved(more)
             elif section == index and more: sys.exit("a relocation into a function")
             struct.pack_into("<2Qq", data, sections[i][4] + 24 * k, a, info, more)
         struct.pack_into("<Q", data, table + 64 * i + 32, 24 * len(kept))
@@ -831,8 +804,7 @@ def rewrite_elf(data):
     struct.pack_into("<q", data, sections[last[0]][4] + 24 * last[1] + 16, first + last[2])
     data[offset:offset + size] = body + bytes(size - len(body))
     struct.pack_into("<Q", data, table + 64 * index + 32, len(body))
-    struct.pack_into("<Q", data, table + 64 * index + 48, 1 << handlers.ALIGN)
-    return data, {**stats, **placed}
+    return data, stats
 
 
 def rewrite(data):
@@ -855,19 +827,15 @@ def rewrite(data):
     symbols = [struct.unpack_from("<IBBHQ", data, symoff + 16 * i) for i in range(nsyms)]
     text_of = lambda n: bytes(data[stroff + n:data.index(0, stroff + n)]).decode()
     names = {s[4]: text_of(s[0]) for s in symbols if s[1] & 0xE == 0xE and s[2] == 1}
-    starts, shifts = sorted(names), {}
-    for start, end in zip(starts, starts[1:] + [size]):
-        if dispatches(words[start // 4:end // 4]): shifts.update(shorten(words, start, end)[0])
+    starts = sorted(names)
     ties, relocations = collections.defaultdict(tuple), [struct.unpack_from("<iI", data, reloff + 8 * i) for i in range(nreloc)]
-    relocations = [(shifts.get(a, a), info) for a, info in relocations]
     for a, info in relocations: ties[a] += info,
     readonly = section_names.index(b"__const")
     where, length, start, _, _, n = struct.unpack_from("<2Q4I", data, sections[readonly] + 32)
     read = sorted((symbols[info & 0xFFFFFF][4], info & 0xFFFFFF) for a, info in relocations if a < starts[1] and info >> 28 == UNSIGNED and symbols[info & 0xFFFFFF][2] == readonly + 1)
     if len(read) != 2 or n or any(s[1] & 0xE == 0xE and s[2] == readonly + 1 and s[4] >= read[0][0] and i not in (read[0][1], read[1][1]) for i, s in enumerate(symbols)): sys.exit("the runtime reads the traps in another way")
     (first, _), (end, last) = read
-    body, moved, stays, traps, seats, stats = squeeze(words, size, names, ties, reasons_in(data, start + first - where, start + end - where, shifts))
-    body, moved, stays, traps, placed = arranged(body, moved, stays, traps, names, seats, ties)
+    body, moved, stays, traps, seats, stats = squeeze(words, size, names, ties, reasons_in(data, start + first - where, start + end - where))
     struct.pack_into("<Q", data, sections[readonly] + 40, first - where + told(data, start + first - where, traps, moved(0)))
     symbols[last] = *symbols[last][:4], first
     new_size = len(body)
@@ -932,7 +900,6 @@ def rewrite(data):
         struct.pack_into("<I", result, s + 48, shifted(start))
         struct.pack_into("<I", result, s + 56, shifted(relocs))
     struct.pack_into("<Q", result, text + 40, new_size)
-    struct.pack_into("<I", result, text + 52, handlers.ALIGN)
     struct.pack_into("<I", result, text + 60, len(kept))
     for field, change in ((32, total), (48, total)):
         struct.pack_into("<Q", result, segment + field, struct.unpack_from("<Q", data, segment + field)[0] + change)
@@ -942,7 +909,7 @@ def rewrite(data):
     struct.pack_into("<I", result, dynamic + 24, iundef + len(fresh))
     indirect, = struct.unpack_from("<I", data, dynamic + 56)
     if indirect: struct.pack_into("<I", result, dynamic + 56, shifted(indirect))
-    return result, {**stats, **placed}
+    return result, stats
 
 
 if len(sys.argv) not in (2, 3): sys.exit(USAGE)
