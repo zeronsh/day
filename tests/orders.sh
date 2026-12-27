@@ -81,7 +81,8 @@ run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
 case ${1:-all} in all|state)
   ./build.sh lib "$work/lib"
-  objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }' | sort > "$work/state"
+  { sed -n 's/^\(pub \)*foreign let \([a-z_]*\):.*/\2/p' engine/*.dream
+  objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }'; } | sort > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac
 case ${1:-all} in all|present|faults) libc ;; esac
