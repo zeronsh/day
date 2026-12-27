@@ -14,7 +14,7 @@ use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS, nothing}
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
 use function.fn_materialize
 use gc.{barrier, barrier_stored, gc_remember, tenure}
-use interp.{from_double, op_barrier}
+use interp.op_barrier
 use key.{Key, NONE}
 use layout.{
     ARGUMENTS, ARRAY, AUX, Accessor, BIGINT, BOOLEAN, BOUND_FUNCTION, Box, Cell, Collection, EXOTIC,
@@ -30,7 +30,9 @@ use shape.{probe, ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
 use std.cpu.{likely, unlikely}
 use step
-use step.{callee_of, give, given, go, jump, op, slow, slow_set, sync, slow_past, slow_by}
+use step.{
+    callee_of, from_double, give, given, go, jump, op, slow, slow_set, sync, slow_past, slow_by
+}
 use string.{NO_INDEX, text_of_int}
 use throw.{reference_error, type_error}
 use typed_ops.{op_get_elem_typed, op_set_elem_typed}
@@ -1798,7 +1800,9 @@ fn op_set_elem_append() {
     let n = x.to_int() as u32
     let held = o.extent()
     let len = held.len
-    if unlikely(n > len) || unlikely(o.has(NON_EXTENSIBLE | IS_PROTO)) { jump! { op_set_elem_slow } }
+    if unlikely(n > len) || unlikely(o.has(NON_EXTENSIBLE | IS_PROTO)) {
+        jump! { op_set_elem_slow }
+    }
     if unlikely(vm.shapes.indexed_protos) { jump! { op_set_elem_open } }
     if unlikely(n >= held.cap) { jump! { op_set_elem_grow } }
     let v = r.get(pc.third(i))

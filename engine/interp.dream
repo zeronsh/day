@@ -13,7 +13,7 @@ use std.cpu.{likely, unlikely}
 use std.macros.{Code, Tokens}
 use number.{truncated, truncated_near}
 use platform.on_arm
-use step.{give, give_double, given, go, jump, op, opened, unsealed}
+use step.{as_double, from_double, give, give_double, given, go, jump, op}
 use value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
 use vm.Vm
 
@@ -71,12 +71,6 @@ fn both_doubles(a: Value, b: Value, t: u64) -> bool {
 
 @inline
 pub fn both_numbers(a: Value, b: Value, t: u64) -> bool { a.bits & t != 0 && b.bits & t != 0 }
-
-@inline
-pub fn as_double(v: Value, t: u64) -> f64 { f64.from_bits(v.bits +% t) }
-
-@inline
-pub fn from_double(f: f64, t: u64) -> Value { Value { bits: f.to_bits() -% t } }
 
 @inline
 pub fn as_number(v: Value, t: u64) -> f64 {
@@ -343,19 +337,7 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
             give! { narrowed(acc, t) }
         }
         if both_doubles(a, b, t) {
-            let f = if F == KR {
-                opened(k, pc.third(i), a, t)
-            } else {
-                opened(r, pc.second(i), a, t)
-            }
-            let g = if F == RK {
-                opened(k, pc.third(i), b, t)
-            } else if F == KR {
-                opened(r, pc.second(i), b, t)
-            } else {
-                opened(r, pc.third(i), b, t)
-            }
-            give_double! { real<A>(f, g) }
+            give_double! { real<A>(as_double(a, t), as_double(b, t)) }
         }
         jump! { mixed<A, F> }
     }
@@ -376,7 +358,7 @@ pub fn arith<const A: usize, const F: usize, const HELD: usize>() {
 @op
 pub fn op_scale() {
     let a = r.get(pc.second(i))
-    let factor = opened(k, pc.third(i), k.get(pc.third(i)), t)
+    let factor = as_double(k.get(pc.third(i)), t)
     if a.bits >= t {
         let (x, shift) = (low(a), pc.extra(i) as u32 & 31)
         if pc.extra(i) != 0 {
@@ -389,7 +371,7 @@ pub fn op_scale() {
         give! { narrowed(acc, t) }
     }
     if unlikely(a.bits & t == 0) { jump! { op_arith_slow<MUL, RK> } }
-    give_double! { opened(r, pc.second(i), a, t) * factor }
+    give_double! { as_double(a, t) * factor }
 }
 
 @op
@@ -420,19 +402,10 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize
     }
     if likely(acc.to_bits() == kept.bits +% t) {
         if F == RR && unlikely(other.bits & t == 0) { jump! { op_arith_slow<A, F> } }
-        let g = if F == RR {
-            number_in(r, if RIGHT { pc.second(i) } else { pc.third(i) }, other, t)
-        } else {
-            as_number(other, t)
-        }
+        let g = as_number(other, t)
         give_double! { if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) } }
     }
     jump! { arith<A, F, 0> }
-}
-
-@inline
-fn number_in(r: Regs, n: u16, v: Value, t: u64) -> f64 {
-    if on_arm() && v.bits < t { unsealed(r.sealed(n), t) } else { as_number(v, t) }
 }
 
 macro real_in(place: Tokens) -> Code {
@@ -441,7 +414,7 @@ macro real_in(place: Tokens) -> Code {
         {
             let v = $r.get($pc.$place($i))
             if likely(v.bits +% $t < $t +% $t) {
-                opened($r, $pc.$place($i), v, $t)
+                as_double(v, $t)
             } else {
                 if v.bits & $t == 0 { jump! { op_arith_slow<A, RR> } }
                 low(v) as f64
@@ -488,7 +461,9 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
     }
     if U == INC { return raised(a, t) }
     if U == DEC && on_arm() { return Some(tagged(t, x.checked_sub(1)? as u32)) }
-    if U == DEC { return if unlikely(x == i32.MIN) { None } else { Some(tagged(t, x as u32 -% 1)) } }
+    if U == DEC {
+        return if unlikely(x == i32.MIN) { None } else { Some(tagged(t, x as u32 -% 1)) }
+    }
     if U == NOT { Some(tagged(t, ~x as u32)) } else { Some(a) }
 }
 

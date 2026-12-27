@@ -3,7 +3,7 @@ use interp.{ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, boxed, holds, raised, un
 use property.{NO_LENGTH, get_elem, small_length, view_length}
 use value.EMPTY
 use std.cpu.{likely, unlikely}
-use step.{give_double, go, jump, op, opened, put_double}
+use step.{as_double, from_double, give_double, go, jump, op}
 use value.Value
 
 const MISSES: u64 = 32
@@ -74,8 +74,8 @@ fn op_inc_view_jump() {
 pub fn op_mul_add() {
     let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
     if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
-    let p = opened(r, pc.second(i), a, t) * opened(r, pc.third(i), b, t)
-    put_double(r, i.target(), p, t)
+    let p = as_double(a, t) * as_double(b, t)
+    r.set(i.target(), from_double(p, t))
     let n = pc.ins()
     let other = pc.on(1).second(n) ^ pc.on(1).third(n) ^ i.target()
     let c = r.get(other)
@@ -84,7 +84,7 @@ pub fn op_mul_add() {
         go! {}
     }
     let (i, pc) = (n, pc.on(1))
-    give_double! { opened(r, other, c, t) + p }
+    give_double! { as_double(c, t) + p }
 }
 
 @op

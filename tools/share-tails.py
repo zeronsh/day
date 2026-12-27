@@ -106,15 +106,6 @@ def narrowed(w):
     return None
 
 
-def is_wide(w): return w & 0x9E000000 == 0x0E000000 or w & 0xDF000000 == 0x5E000000 or w & 0xFFFE0000 == 0x9EAE0000 or w & 0xFE800000 == 0x3C800000 or w & 0xFE000000 == 0xAC000000 or w & 0xFF000000 == 0x9C000000
-
-
-def moves_whole(w): return w & 0xFFE0FC00 == 0x4EA01C00 and w >> 5 & 31 == w >> 16 & 31
-
-
-def is_lone(w): return moves_whole(w) or w & 0xFFFFFC00 in (0x4E080400, 0x4E080C00) or w & 0xDFE0FC00 == 0x4EE08400
-
-
 def leaves(w): return is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 or w >> 24 == 0xD4
 
 
@@ -274,40 +265,6 @@ class Function:
             gone += 1
         self.items = [item for i, item in enumerate(items) if i not in whole]
         return gone
-
-    def drops(self, i, register):
-        used = self.used()
-        for item in self.items[i:]:
-            w = item.word
-            if item.old in used or is_jump(w) or leaves(w) or item.aim is not None: return False
-            if w & 0xFFFFFC1F == 0xD61F0000: return True
-            if w >> 25 & 7 == 7 and register in fields(w) or reaches_memory(w) and w >> 26 & 1 and register in (w & 31, w >> 10 & 31): return False
-        return False
-
-    def lone(self):
-        used, items, gone = self.used(), self.items, set()
-        if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in items) or any(item.word == RET or is_wide(item.word) and not is_lone(item.word) for item in items): return 0
-        for i, item in enumerate(items):
-            w = item.word
-            if moves_whole(w): item.word = 0x1E604000 | w & 0x3FF
-            if w & 0xFFFFFC00 == 0x4E080C00: item.word = 0x9E670000 | w & 0x3FF
-            if w & 0xFFFFFC00 != 0x4E080400: continue
-            to, value = w & 31, w >> 5 & 31
-            if to == value and item.old not in used:
-                gone.add(i)
-                continue
-            item.word = 0x1E604000 | w & 0x3FF
-            j = i + 1
-            while j < len(items) and items[j].old not in used and items[j].word & 0x9FFFFC00 in (0x0E080400, 0x0E080C00) and items[j].word & 31 not in (to, value): j += 1
-            if item.old in used or j == len(items) or items[j].old in used: continue
-            after = items[j].word
-            if after & 0xDFE0FC00 != 0x4EE08400 or to == after >> 5 & 31 == after >> 16 & 31: continue
-            if after & 31 != to and not self.drops(j + 1, to): continue
-            if after >> 5 & 31 == to: items[j].word = after & ~0x3E0 | value << 5
-            else: items[j].word = after & ~0x1F0000 | value << 16
-            gone.add(i)
-        self.items = [item for i, item in enumerate(items) if i not in gone]
-        return len(gone)
 
     def cleared(self):
         items, index = self.items, {item.old: i for i, item in enumerate(self.items)}
@@ -664,13 +621,12 @@ def squeeze(words, size, names, ties, reasons):
     reason_of, traps = {words[a // 4]: reason for a, reason in reasons.items()}, {}
     if any(reason_of[words[a // 4]] != reason or not is_trap(words[a // 4]) for a, reason in reasons.items()): sys.exit("the traps have unexpected reasons")
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, extended, alone, folds, unread, clear, pairs = [], collections.Counter(), 0, 0, 0, 0, 0, 0
+    functions, odd, extended, folds, unread, clear, pairs = [], collections.Counter(), 0, 0, 0, 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
             f.sweep()
             extended += f.extended()
-            alone += f.lone()
             clear += f.cleared()
             if not KEEPS_FRAMES: unread += f.unread_frame()
             if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
@@ -767,7 +723,7 @@ def squeeze(words, size, names, ties, reasons):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "extensions gone": extended, "copies of lanes gone": alone, "stack moves folded": folds, "frame registers unread": unread, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
+    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "extensions gone": extended, "stack moves folded": folds, "frame registers unread": unread, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
 
 
 def arranged(body, moved, stays, traps, names, seats, ties):
