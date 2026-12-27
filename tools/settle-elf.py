@@ -2,20 +2,9 @@
 import bisect, collections, heapq, os, re, struct, sys
 
 USAGE = """usage: tools/settle-elf.py [--fixed] OBJECT [OUTPUT]
-Makes an x86-64 ELF object of Dream smaller and puts its hot code together. Equal blocks of a function
-become one, equal ends of paths that only fail are kept once for the whole program, branches are as
-short as they can be, and functions stand without gaps. The handlers in tools/handler-heat.txt come
-first. Few of their jumps cross or end at a multiple of 32 bytes, where many Intel processors decode them
-anew each time, and they lie in few cache lines. AMD's processors tell the ways that led to a jump apart by
-bits 2 and 3 of the last byte of the jumps before it, by eight of them at least. tools/handler-turns.txt
-names the handlers, how often each of their jumps is taken in 1000 instructions, then the ways that go on differently: how many guesses in
-1000 instructions are lost if no pair of jumps in the line ends apart. A branch that goes two ways in a
-loop is guessed by a longer history: each taken jump moves it by one bit and adds bits 1, 2 ^ 3, 4 ^ 5, 6 ^ 7
-and 8 of its last byte. Two ways that leave the same history when either is taken forever are one to the
-processor, so no loop in the last part of that file has them, and the code asks
-for a multiple of 512 to begin at. Behind the handlers
-follow the functions a small text runs through once from parsing to its first call, those in
-tools/compile-functions.txt, then all others; jumps of short loops are kept off these places too.
+Makes an x86-64 ELF object of Dream smaller. Equal blocks of a function become one, equal ends of paths
+that only fail are kept once for the whole program, branches are as short as they can be, and functions
+stand without gaps, in the order of the compiler.
 The modules and functions in tools/rare.txt also share the ends of paths that succeed, and runs of
 instructions outside their loops are called from one place. No other path that succeeds gets an
 instruction more.
@@ -27,15 +16,8 @@ Prints what it did; without OUTPUT nothing is written."""
 ABS64, PC32, PLT32, ABS32, SLOT, PC64 = 1, 2, 4, 10, 22, 24
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY, PLACE = range(8)
 FAILS, WRITES, FIXED_NAME = b"\xf9", 1, b".rodata.wide"
-LINE, WINDOW, LONG = 64, 32, 512
-CROSS, PAD, TURN, CHOICES = 0.5, 0.06, 0.02, 30
 LEAST = 8
-LOOP_PAD, LOOP_TURN, LOOP_CHOICES = 0.05, 0.0003, 400
-NUMBERED = re.compile(r"#\d+")
-LOST, HEAVY, TORN, FIRST, ENTER, BREAK = 2.0, 1.5, 16, 15, 1.0, 1.0
-UNSEEN, REACH = 60.0, 512
-WAITS = 20, 12, 28, 36
-HEAT, TOGETHER, RARE, WAYS = (os.path.join(os.path.dirname(os.path.abspath(__file__)), name) for name in ("handler-heat.txt", "compile-functions.txt", "rare.txt", "handler-turns.txt"))
+RARE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rare.txt")
 
 
 class Odd(Exception): pass
@@ -672,186 +654,6 @@ def rare_names():
     with open(RARE) as f: return frozenset(f.read().split())
 
 
-def fuses(text):
-    at = 1 if text[0] & 0xF0 == 0x40 else 0
-    op = text[at]
-    return op < 0x40 and op & 7 < 6 or op in (0x80, 0x81, 0x83, 0x84, 0x85, 0xA8, 0xA9) or op == 0xFF and text[at + 1] >> 3 & 7 < 2
-
-
-def jumps(f):
-    out, before, share = [], None, 1.0
-    for item in f.items:
-        if item.kind not in (PLAIN, PLACE, TRAP):
-            first = before if item.kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else item
-            out.append((first.seat, item.seat + item.size(), share))
-        if item.kind == AWAY:
-            if share < 1: break
-            share /= 2
-        before = item
-    return out
-
-
-def read_ways():
-    with open(WAYS) as f: names, rows, loops = (part.split("\n") for part in f.read().strip().split("\n\n"))
-    taken = {name: [float(often) for often in jumps.split("/")] for jumps, name in (line.split(" ", 1) for line in names)}
-    names = list(taken)
-    side = lambda text: (names[int(text.partition(".")[0])], int(text.partition(".")[2]))
-    way = lambda text: [side(jump) for jump in text.split(" ")]
-    return taken, [(float(lost), [tuple(map(side, pair.split("-"))) for pair in pairs]) for lost, *pairs in (row.split(" ") for row in rows)], [(float(lost), way(one), way(two)) for lost, one, two in (row.split(" | ") for row in loops)]
-
-
-def is_jump(item): return item.kind in (BRANCH, JUMP, CALL, RET, AWAY)
-
-
-def print_of(last): return last >> 1 & 1 | (last >> 2 & 1 ^ last >> 3 & 1) << 1 | (last >> 4 & 1 ^ last >> 5 & 1) << 2 | (last >> 6 & 1 ^ last >> 7 & 1) << 3 | (last >> 8 & 1) << 4
-
-
-def unseen(one, two):
-    def history(way):
-        out = 0
-        for jump in way: out = out << 1 ^ jump
-        return out
-    a, b = history(one), history(two)
-    return a ^ a << len(two) == b ^ b << len(one)
-
-
-def walks(f):
-    index = {id(item): i for i, item in enumerate(f.items)}
-    came, front, out = {0: None}, [0], []
-    for i in front:
-        after = [i + 1] if f.items[i].kind not in ENDS else []
-        if f.inside(f.items[i]): after.append(index[id(f.seats[f.aim_of(f.items[i])])])
-        for j in after:
-            if j not in came:
-                came[j] = i
-                front.append(j)
-    for i, item in enumerate(f.items):
-        if item.kind != AWAY: continue
-        runs, ends, last = [], [], i
-        while i in came and i is not None:
-            if f.items[i].kind not in (PLAIN, PLACE, TRAP):
-                before = f.items[i - 1] if i and came[i] == i - 1 else None
-                first = before if f.items[i].kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else f.items[i]
-                ends.append((first.seat, f.items[i].seat + f.items[i].size()))
-            if came[i] != i - 1:
-                runs.append((f.items[i].seat, f.items[last].seat + f.items[last].size() - 1))
-                last = came[i]
-            i = came[i]
-        out.append((runs, ends))
-    return out
-
-
-class Ways:
-    def __init__(self, taken, rows, loops=()):
-        self.taken, self.rows, self.of, self.apart, self.known, self.ready = taken, rows, collections.defaultdict(list), {}, set(), {}
-        self.loops, self.prints, self.blinded = collections.defaultdict(list), {}, 0.0
-        for row in loops:
-            for name in {name for way in row[1:] for name, _ in way}: self.loops[name].append(row)
-        for i, (_, pairs) in enumerate(rows):
-            for name in {name for pair in pairs for name, _ in pair}: self.of[name].append(i)
-
-    def lost(self, name, ends, at):
-        costs = self.ready.setdefault(name, {})
-        if at % 16 not in costs:
-            mine, costs[at % 16] = {(name, i): at + end - 1 >> 2 & 3 for i, end in enumerate(ends)}, 0.0
-            for i in self.of[name]:
-                if i in self.known: continue
-                left = self.rows[i][0]
-                for one, two in self.rows[i][1]:
-                    a, b = (mine.get(x) if x[0] == name else self.apart.get(x) for x in (one, two))
-                    if a is None or b is None: left /= 4
-                    elif a != b:
-                        left = 0
-                        break
-                costs[at % 16] += left ** HEAVY
-        return costs[at % 16]
-
-    def closing(self, name): return [row for row in self.loops[name] if all(other == name or (other, i) in self.prints for way in row[1:] for other, i in way)]
-
-    def blind(self, name, rows, jumps, at):
-        there = lambda way: [print_of(at + jumps[i] - 1) if other == name and i < len(jumps) else self.prints.get((other, i), 0) for other, i in way]
-        return sum(lost for lost, one, two in rows if unseen(there(one), there(two)))
-
-    def put_jumps(self, name, jumps, at):
-        for i, end in enumerate(jumps): self.prints[name, i] = print_of(at + end - 1)
-
-    def put(self, name, ends, at):
-        for i, end in enumerate(ends): self.apart[name, i] = at + end - 1 >> 2 & 3
-        for i in self.of[name]:
-            ends_of = [(self.apart.get(a), self.apart.get(b)) for a, b in self.rows[i][1]]
-            if any(None not in pair and pair[0] != pair[1] for pair in ends_of): self.known.add(i)
-            for pair in self.rows[i][1]:
-                for other, _ in pair: self.ready.pop(other, None)
-
-    def alike(self): return [row for i, row in enumerate(self.rows) if i not in self.known]
-
-
-def torn_at(f, at): return [share for a, b, share in f.jumps if (at + a) // WINDOW != (at + b) // WINDOW]
-
-
-def placed(left, at, ways, wait):
-    out, padding, torn, bad = [], 0, 0, 0.0
-    for i, f in enumerate(left):
-        f.heat, f.rank, f.jumps, f.aways = FIRST / (FIRST + i), i, jumps(f), [item.seat + item.size() for item in f.items if item.kind == AWAY]
-        f.ends = [item.seat + item.size() for item in f.items if is_jump(item)]
-        paths = list(zip(walks(f), ways.taken.get(f.name, [])))
-        f.entered = [sum(((at + b) // LINE - (at + a) // LINE) * often for (runs, _), often in paths for a, b in runs) for at in range(LINE)]
-        f.broken = [sum(often for (_, ends), often in paths for a, b in ends if (at + a) // WINDOW != (at + b) // WINDOW) for at in range(WINDOW)]
-
-    def cost(f, here):
-        crossed = (here + f.size - 1) // LINE - here // LINE + 1 - -(-f.size // LINE)
-        return crossed * CROSS + f.entered[here % LINE] * ENTER + f.broken[here % WINDOW] * BREAK + sum(torn_at(f, here)) * (1 + TORN * f.heat)
-
-    while left:
-        best = float("inf"), 0, 0
-        for turn, f in enumerate(left[:1 if len(out) - left[0].rank >= wait else CHOICES]):
-            closing = ways.closing(f.name)
-            for pad in range(LINE if f.size <= LONG else 16):
-                more = pad * PAD + turn * TURN
-                if more >= best[0]: break
-                best = min(best, (cost(f, at + pad) + ways.lost(f.name, f.aways, at + pad) * LOST + ways.blind(f.name, closing, f.ends, at + pad) * UNSEEN + more, turn, pad))
-        _, turn, pad = best
-        f = left.pop(turn)
-        f.place = at + pad
-        ways.blinded += ways.blind(f.name, ways.closing(f.name), f.ends, f.place)
-        ways.put(f.name, f.aways, f.place)
-        ways.put_jumps(f.name, f.ends, f.place)
-        padding, torn, bad, at = padding + pad, torn + len(torn_at(f, f.place)), bad + cost(f, f.place), f.place + f.size
-        out.append(f)
-    return bad + sum(lost ** HEAVY for lost, _ in ways.alike()) * LOST + ways.blinded * UNSEEN, out, at, padding, torn
-
-
-def turning(f):
-    edge = [item.seat + item.size() for item in f.items]
-    rounds = [(f.seats[f.aim_of(item)].seat, end) for item, end in zip(f.items, edge) if item.kind in (BRANCH, JUMP) and f.inside(item) and f.seats[f.aim_of(item)].seat <= item.seat]
-    if not rounds: return None
-    before, torn = None, [0.0] * WINDOW
-    for item, end in zip(f.items, edge):
-        if item.kind not in (PLAIN, PLACE, TRAP):
-            around = min((b - a for a, b in rounds if a <= item.seat < b), default=0)
-            if around:
-                first = before if item.kind == BRANCH and before is not None and before.kind == PLAIN and fuses(before.text) else item
-                for at in range(WINDOW):
-                    if (at + first.seat) // WINDOW != (at + end) // WINDOW: torn[at] += LINE / max(LINE, around)
-        before = item
-    return torn
-
-
-def fitted(left, at):
-    out, padding = [], 0
-    torn = {f: turning(f) for f in left}
-
-    def cost(turn, pad): return (torn[left[turn]][(at + pad) % WINDOW] if torn[left[turn]] else 0) + pad * LOOP_PAD + turn * LOOP_TURN, turn, pad
-
-    while left:
-        _, turn, pad = min(cost(turn, pad) for turn, f in enumerate(left[:LOOP_CHOICES]) for pad in range(WINDOW if torn[f] else 1))
-        f = left.pop(turn)
-        f.place = at + pad
-        padding, at = padding + pad, f.place + f.size
-        out.append(f)
-    return out, at, padding
-
-
 def settle(obj, fixed):
     code, ties, stats = obj.bodies[obj.text], obj.ties(), collections.OrderedDict()
     first, names, trap_rows = obj.trap_table()
@@ -866,8 +668,8 @@ def settle(obj, fixed):
             items.append(item)
         if items[-1].kind not in ENDS: raise Odd(f"{obj.starts[start][1]} does not end")
         f = Function(start, items)
-        f.name = plain_name(obj.starts[start][1])
-        f.rare = f.name in rare or obj.starts[start][1].partition(".")[0] in rare
+        name = plain_name(obj.starts[start][1])
+        f.rare = name in rare or name.partition(".")[0] in rare
         for item in items:
             if item.aim is None or item.aim in obj.starts or item.kind != CALL and item.aim in f.known: continue
             if item.kind not in (BRANCH, JUMP) or item.aim < head: raise Odd(f"{obj.starts[start][1]} reaches into a function")
@@ -911,26 +713,11 @@ def settle(obj, fixed):
             if isinstance(item.aim, tuple) and item.aim[0] == "home": item.aim = homes[item.aim[1:]]
         f.direct()
         f.sweep()
-    with open(HEAT) as f: heat = f.read().split("\n\n")[0].split("\n")
-    known = {plain_name(obj.starts[f.start][1]): f for f in functions}
-    heat = [name for name in heat if not NUMBERED.search(name)]
-    hot = [known[name] for name in heat if name in known]
-    chosen = {f.start for f in hot}
-    with open(TOGETHER) as f: names_together = f.read().splitlines()
-    near = [known[name] for name in names_together if name in known and known[name].start not in chosen]
-    chosen |= {f.start for f in near}
-    rest = [shared] + [f for f in functions if f.start not in chosen]
-    for f in hot + near + rest: f.settle()
-    (taken, rows, loops), tries = read_ways(), []
-    for wait in WAITS:
-        ways = Ways(taken, rows, loops)
-        out = placed(list(hot), head, ways, wait)
-        tries.append((out[0], wait, ways, out[1:], [f.place for f in out[1]]))
-    _, _, ways, (hot, at, padding, torn), places = min(tries, key=lambda one: one[:2])
-    for f, place in zip(hot, places): f.place = place
-    near, at, between = fitted(near, at)
-    rest, size, more = fitted(rest, at)
-    order = hot + near + rest
+    order, size = functions + [shared], head
+    for f in order:
+        f.settle()
+        f.place = size
+        size += f.size
     if size > len(code): raise Odd("nothing to win")
     if size >= 1 << 30: raise Odd("too large")
     places = {f.start: f.place for f in functions}
@@ -979,14 +766,7 @@ def settle(obj, fixed):
     win = names - first - len(table)
     readonly = readonly[:first] + bytes(table) + readonly[names:]
     rows = [(a, k, s, add - win) if a < head and k in (PC64, PC32) and obj.symbols[s][3] == obj.readonly and add - a == names else (a, k, s, add) for a, k, s, add in rows]
-    stats["handlers"] = f"{len(hot)}/{len(heat)}"
     stats["code"] = f"{len(code)} -> {size}"
-    stats["padding"] = padding
-    stats["functions together"] = f"{len(near)}/{len(names_together)}"
-    stats["padding of loops"] = between + more
-    stats["torn jumps"] = torn
-    stats["guesses lost"] = f"{sum(lost for lost, _ in ways.alike()):.1f}/{sum(lost for lost, _ in ways.rows):.1f}"
-    stats["blind loops"] = f"{ways.blinded:.1f}"
     stats["shared ends"] = f"{shared.size} bytes"
     stats["trap table"] = f"{names - first} -> {len(table)}"
     sizes = {f.start: f.size for f in functions}
@@ -1042,7 +822,6 @@ def write(obj, result, fixed):
             table, at = headers[obj.name_table], headers[i][0]
             headers[i][2] &= ~WRITES
             out[table[4] + at:table[4] + at + len(FIXED_NAME)] = FIXED_NAME
-    headers[obj.text][8] = max(headers[obj.text][8], REACH)
     out += bytes(-len(out) % 8)
     struct.pack_into("<Q", out, 40, len(out))
     for s in headers: out += struct.pack("<2I4Q2I2Q", *s)
