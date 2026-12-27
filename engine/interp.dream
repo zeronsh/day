@@ -402,7 +402,7 @@ pub fn held<const A: usize, const F: usize, const RIGHT: bool, const HELD: usize
     }
     if likely(acc.to_bits() == kept.bits +% t) {
         if F == RR && unlikely(other.bits & t == 0) { jump! { op_arith_slow<A, F> } }
-        let g = as_number(other, t)
+        let g = if unlikely(other.bits >= t) { low(other) as f64 } else { as_double(other, t) }
         give_double! { if RIGHT { real<A>(g, acc) } else { real<A>(acc, g) } }
     }
     jump! { arith<A, F, 0> }
