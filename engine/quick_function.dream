@@ -14,6 +14,7 @@ use step
 use step.{callee_of, go, jump, op, slow_past}
 use raw.Spot
 use rows.gathered
+use std.cpu.unlikely
 use value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
 use vm.Vm
 
@@ -25,7 +26,7 @@ pub fn op_fn_call() {
     let f = r.above(pc.second(i) as u64 + 4)
     let target = f.get(0)
     if target.bits & m != 0 { jump! { op_call_instead } }
-    if pc.third(i) == 0 { f.put(1, UNDEFINED) }
+    if unlikely(pc.third(i) == 0) { f.put(1, UNDEFINED) }
     let argc = pc.third(i) as u64 -| 1
     let to = f.above(1)
     if Gc<Cell>.at(target.bits).kind != FUNCTION {

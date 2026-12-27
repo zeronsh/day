@@ -18,6 +18,7 @@ use regexp_sound.is_sound
 use regexp_runs.{Runs, Spans, ends_of}
 use regexp_scan.{find, find_few, find_unit, splits_pair}
 use space.Row
+use std.cpu.unlikely
 use std.alloc.Arena
 
 const FUEL: u64 = 1 << 16
@@ -57,7 +58,7 @@ pub fn begin<P: Patterns>(
 ) -> Found {
     let Some(program) = re.program((how % 8) as u8) else { return Found.wanting((how % 8) as u8) }
     var at = start << (how % 2) as u32
-    if at > text.len { return MISS }
+    if unlikely(at > text.len) { return MISS }
     if program.is_all_direct() && how & STICKY as u64 == 0 { become direct(how, program, text, at) }
     if how % 2 != 0 && re.traits().flags & (UNICODE | UNICODE_SETS) != 0 && splits_pair(text, at) {
         at -|= 2

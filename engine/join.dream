@@ -2,6 +2,7 @@ use layout.{Gc, STR_LATIN1, Text}
 use quick_string.{bytes_from, units_from}
 use raw.{load, load_lanes, move_bytes, place, store, store_lanes}
 use space.word_at
+use std.cpu.likely
 use value.Value
 
 pub const JOIN_MOST: u32 = 16
@@ -73,7 +74,7 @@ pub fn put_all_before(end: u64, held: u64, n: u32) {
         decreases left
     {
         store_lanes(to, load_lanes<u8, 16>(from))
-        if left <= JOIN_MOST { break }
+        if likely(left <= JOIN_MOST) { break }
         left -= JOIN_MOST
         to = to -% JOIN_MOST as u64
         from = from -% JOIN_MOST as u64

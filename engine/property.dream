@@ -85,7 +85,7 @@ pub fn offset_of(o: Gc<Object>, slot: u32) -> i64 {
 
 @inline
 pub fn at_offset(o: Gc<Object>, offset: i64) -> Slot {
-    Slot { at: (if offset < 0 { o.bf as u64 } else { o.bits }) +% offset as u64 }
+    Slot { at: (if unlikely(offset < 0) { o.bf as u64 } else { o.bits }) +% offset as u64 }
 }
 
 @inline
@@ -542,7 +542,7 @@ pub fn op_get_prop_primitive() {
     let v = r.get(pc.second(i))
     let ic = pc.word(0)
     if unlikely(vm.proto_epoch != (ic >> 32) as u32) { jump! { op_get_prop_slow } }
-    if ic as u32 == NUMBER as u32 {
+    if unlikely(ic as u32 == NUMBER as u32) {
         if v.bits & t == 0 { jump! { op_get_prop_slow } }
     } else if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind as u32 != ic as u32 {
         jump! { op_get_prop_slow }
@@ -1792,11 +1792,11 @@ fn fixed_index(i: Ins, r: Regs) -> Value {
 fn op_set_elem_append() {
     let o: Gc<Object> = Gc.at(r.get(pc.first(i)).bits)
     let x = fixed_index(i, r)
-    if x.bits < t { jump! { op_set_elem_other } }
+    if unlikely(x.bits < t) { jump! { op_set_elem_other } }
     let n = x.to_int() as u32
     let held = o.extent()
     let len = held.len
-    if n > len || o.has(NON_EXTENSIBLE | IS_PROTO) { jump! { op_set_elem_slow } }
+    if unlikely(n > len) || unlikely(o.has(NON_EXTENSIBLE | IS_PROTO)) { jump! { op_set_elem_slow } }
     if unlikely(vm.shapes.indexed_protos) { jump! { op_set_elem_open } }
     if unlikely(n >= held.cap) { jump! { op_set_elem_grow } }
     let v = r.get(pc.third(i))

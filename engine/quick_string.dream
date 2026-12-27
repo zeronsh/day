@@ -36,7 +36,7 @@ pub fn is_narrow_at(head: u64, v: Value, n: u32) -> bool {
 
 @inline
 pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
-    let from = if head & SLICE_BIT == 0 {
+    let from = if likely(head & SLICE_BIT == 0) {
         v.bits
     } else {
         word_at(v.bits +% 16) +% word_at(v.bits +% 24)
@@ -46,7 +46,7 @@ pub fn narrow_unit(head: u64, v: Value, n: u32) -> u8 {
 
 @inline
 pub fn units_from(head: u64, v: Value) -> u64 {
-    16 +% if head & SLICE_BIT == 0 {
+    16 +% if likely(head & SLICE_BIT == 0) {
         v.bits
     } else {
         word_at(v.bits +% 16) +% word_at(v.bits +% 24) *% 2
@@ -147,7 +147,7 @@ pub fn op_cut() {
         let pc = pc.on(1)
         go! {}
     }
-    let (held, start) = if head & SLICE_BIT == 0 {
+    let (held, start) = if likely(head & SLICE_BIT == 0) {
         (v.bits, from)
     } else {
         (word_at(v.bits +% 16), word_at(v.bits +% 24) +% from)
@@ -254,7 +254,7 @@ const SEARCHED: u64 = 1024
 
 @inline
 pub fn bytes_from(head: u64, v: Value) -> u64 {
-    16 +% if head & SLICE_BIT == 0 {
+    16 +% if likely(head & SLICE_BIT == 0) {
         v.bits
     } else {
         word_at(v.bits +% 16) +% word_at(v.bits +% 24)

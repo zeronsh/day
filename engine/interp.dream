@@ -205,7 +205,7 @@ pub fn get_up_value<const COPY: usize>() {
 @op
 pub fn store_box<const UP: bool>() {
     let box = box_at(if UP { upvalue(r, i.a()) } else { r.get(pc.first(i)) })
-    if unlikely(pc.extra(i) != 0 && box.value == EMPTY) { jump! { op_tdz } }
+    if unlikely(pc.extra(i) != 0) && box.value == EMPTY { jump! { op_tdz } }
     box.now().value = r.get(pc.second(i))
     if unlikely(box.cell.gc & 1 != 0) {
         let i = Ins { bits: box.bits }
@@ -488,7 +488,7 @@ fn whole_unary<const U: usize>(a: Value, t: u64) -> Value? {
     }
     if U == INC { return raised(a, t) }
     if U == DEC && on_arm() { return Some(tagged(t, x.checked_sub(1)? as u32)) }
-    if U == DEC { return if x == i32.MIN { None } else { Some(tagged(t, x as u32 -% 1)) } }
+    if U == DEC { return if unlikely(x == i32.MIN) { None } else { Some(tagged(t, x as u32 -% 1)) } }
     if U == NOT { Some(tagged(t, ~x as u32)) } else { Some(a) }
 }
 
