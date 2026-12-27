@@ -926,7 +926,7 @@ pub fn op_set_prop_add() {
     if unlikely(head as u32 != one as u32) { jump! { op_set_prop_slow } }
     if unlikely(vm.proto_epoch != (two >> 32) as u32) { jump! { op_set_prop_slow } }
     if unlikely(head & WATCHED != 0) { jump! { op_set_prop_slow } }
-    let base = if two & 1 << 31 == 0 { v.bits } else { Gc<Object>.at(v.bits).bf as u64 }
+    let base = if likely(two & 1 << 31 == 0) { v.bits } else { Gc<Object>.at(v.bits).bf as u64 }
     Gc<u64>.at(v.bits).write(head ^ one >> 32)
     Slot { at: base +% two as u32 as i32 as i64 as u64 }.set(r.get(pc.second(i)))
     let pc = pc.on(2)
