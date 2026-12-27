@@ -24,6 +24,7 @@ use layout.{
     STR_ROPE, STR_SLICE, SYMBOL, TYPED_ARRAY, Text, Thrown, PropEntry, PropTable
 }
 use object.{box_new, box_store}
+use platform.on_arm
 use quick_string.{char_at, is_narrow_at, narrow_unit}
 use shape.{probe, ACCESSOR, ENUMERABLE, PLAIN, WRITABLE, takes_slot}
 use std.macros.{Code, Tokens}
@@ -85,7 +86,8 @@ pub fn offset_of(o: Gc<Object>, slot: u32) -> i64 {
 
 @inline
 pub fn at_offset(o: Gc<Object>, offset: i64) -> Slot {
-    Slot { at: (if unlikely(offset < 0) { o.bf as u64 } else { o.bits }) +% offset as u64 }
+    let is_far = if on_arm() { offset < 0 } else { unlikely(offset < 0) }
+    Slot { at: (if is_far { o.bf as u64 } else { o.bits }) +% offset as u64 }
 }
 
 @inline
