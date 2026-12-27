@@ -12,9 +12,8 @@ instruction.
 Prints what it did; without OUTPUT the object stays as it is."""
 
 RET, FAILED, DONE, UNSIGNED, SUBTRACTOR, ADDEND, ALIGN = 0xD65F03C0, 0xEB1F03FF, 0xAB1F03FF, 0, 1, 10, 4
-WORTH, FAR_WORTH, PAIR_AHEAD, NEAR_BY = 5, 6, 9, 850_000
+WORTH, FAR_WORTH, PAIR_AHEAD = 5, 6, 9
 STOPS = 0xD43FE000
-FAILS = 0x54000002
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rare.txt")) as _rare: RARE = frozenset(_rare.read().split())
 
 KEEPS_FRAMES = bool(os.environ.get("DAY_FRAMES"))
@@ -58,13 +57,6 @@ def restores(w): return w & 0xFFC003E0 in (0xA94003E0, 0xA8C003E0, 0xF94003E0, 0
 def reaches_memory(w): return w & 0x0A000000 == 0x08000000
 
 
-def keeps_flags(w):
-    if reaches_memory(w): return True
-    if w & 0x1F000000 in (0x11000000, 0x0B000000) or w & 0x1FE00000 == 0x1A000000: return not w >> 29 & 1
-    if w & 0x1F800000 == 0x12000000 or w & 0x1F000000 == 0x0A000000: return w >> 29 & 3 != 3
-    return w & 0x1F800000 in (0x12800000, 0x13000000) or w & 0x7F000000 == 0x1B000000 or w & 0x7FE00000 == 0x1A800000
-
-
 def fields(w): return w & 31, w >> 5 & 31, w >> 10 & 31, w >> 16 & 31
 
 
@@ -74,29 +66,6 @@ def writes_nothing(w):
 
 
 def may_write(w, register): return not writes_nothing(w) and register in (fields(w)[:3] + fields(w)[3:] if reaches_memory(w) else (w & 31,))
-
-
-def fills_with_zeros(w):
-    if w & 0x3FC00000 in (0x39400000, 0x38400000): return w >> 30 != 3
-    if w >> 31: return False
-    if w & 0x1C000000 == 0x10000000: return w & 0x1F000000 != 0x10000000
-    return w & 0x0E000000 == 0x0A000000 and w & 0x1FE00000 != 0x1A400000
-
-
-def without_extension(w):
-    if w & 0x3B20EC00 == 0x38204800: return w | 0x2000, w >> 16 & 31
-    if w & 0xBFE0FC00 == 0x8B204000 and 31 not in (w & 31, w >> 5 & 31): return w & 0xDF00FFFF & ~0x200000 & ~0xFC00 | w & 0x1F0000, w >> 16 & 31
-    return None
-
-
-def only_extends(w): return w & 0xFFE0FFE0 == 0x2A0003E0 and w >> 16 & 31 == w & 31 != 31
-
-
-def narrowed(w):
-    if w & 0xFFE0FFE0 == 0xAA0003E0: return w & 0x7FFFFFFF
-    if w & 0xFFC00000 == 0xF9400000 and w >> 10 & 0xFFF < 2048 and w & 31 != w >> 5 & 31: return 0xB9400000 | (w >> 10 & 0xFFF) << 11 | w & 0x3FF
-    if w & 0xFFE00C00 == 0xF8400000 and w & 31 != w >> 5 & 31: return w ^ 0x40000000
-    return None
 
 
 def leaves(w): return is_call(w) or w & 0xFFFFFC1F == 0xD63F0000 or w >> 24 == 0xD4
@@ -136,10 +105,6 @@ def knows_return(w):
     if w & 0x1F800000 == 0x12800000: return w & 31 == 30
     if w & 0x1F000000 == 0x11000000 or w & 0x1F800000 in (0x12000000, 0x13000000): return 30 in fields(w)[:2]
     return 30 in fields(w)
-
-
-def is_tested(w): return w & 0xFF000010 == 0x54000000 and w & 14 != 14 or w & 0x7E000000 == 0x34000000
-def opposite(w): return w ^ (1 if w >> 24 == 0x54 else 1 << 24)
 
 
 def paired_with(w):
@@ -235,54 +200,6 @@ class Function:
                 self.items.append(item)
             if not again: return
 
-    def extended(self):
-        used, items, gone, whole = self.used(), self.items, 0, set()
-        for i, item in enumerate(items):
-            own = only_extends(item.word)
-            found = None if item.ties else (None, item.word & 31) if own else without_extension(item.word)
-            if not found or found[1] == 31: continue
-            word, register = found
-            j = i
-            while j > 0 and items[j].old not in used and not is_last(items[j - 1].word) and not leaves(items[j - 1].word):
-                j -= 1
-                if j not in whole and may_write(items[j].word, register): break
-            else: continue
-            if items[j].word & 31 != register or items[j].ties: continue
-            if not fills_with_zeros(items[j].word):
-                unread = not any(bits_of(one.word) or one.aim is not None or register in fields(one.word) for one in items[j + 1:i])
-                less = narrowed(items[j].word) if own and unread else None
-                if less is None: continue
-                items[j].word = less
-            if own: whole.add(i)
-            else: item.word = word
-            gone += 1
-        self.items = [item for i, item in enumerate(items) if i not in whole]
-        return gone
-
-    def cleared(self):
-        items, index = self.items, {item.old: i for i, item in enumerate(self.items)}
-        came = {i: None for i in [0] + [index[self.label(r)] for rows in self.tables.values() for r in rows]}
-        work = list(came)
-        while work:
-            i = work.pop()
-            item, carry = items[i], came[i]
-            w = item.word
-            goal = index[self.aim_of(item)] if self.inside(item.aim) and item.aim not in self.owner else None
-            taken = after = carry
-            if w in (DONE, FAILED): after = w == FAILED
-            elif w & 0xFFFFFFFE == FAILS: taken, after = w == FAILS, w != FAILS
-            elif item.aim is None and not keeps_flags(w) or leaves(w): after = None
-            for n, c in ((goal, taken), (None if is_last(w) else i + 1, after)):
-                if n is None or n == len(items): continue
-                if n not in came: came[n] = c
-                elif came[n] == c or came[n] is None: continue
-                else: came[n] = None
-                work.append(n)
-        gone = {i for i, item in enumerate(items) if item.word == DONE and came.get(i) is False and i + 1 < len(items)}
-        for i in gone: self.became[items[i].old] = items[i + 1].old
-        self.items = [item for i, item in enumerate(items) if i not in gone]
-        return len(gone)
-
     def paired(self):
         items, used, gone = self.items, self.used(), set()
         for i, item in enumerate(items):
@@ -305,30 +222,6 @@ class Function:
         for i, item in enumerate(items):
             w, before = item.word, items[i - 1].word if i else 0
             if i and i - 1 not in gone and item.old not in used and is_move(w) and is_move(before) and (w & 31, w >> 16 & 31) in ((before >> 16 & 31, before & 31), (before & 31, before >> 16 & 31)): gone.add(i)
-        self.items = [item for i, item in enumerate(items) if i not in gone]
-        return len(gone)
-
-    def folded(self):
-        items, used, gone = self.items, self.used(), set()
-        for i, item in enumerate(items):
-            w = item.word
-            if w & 0xFFC003FF not in (0xD10003FF, 0x910003FF): continue
-            opens, size, j, bottom = w >> 30 & 1, w >> 10 & 0xFFF, i, None
-            while bottom is None:
-                n = j + 1 if opens else j - 1
-                if not 0 <= n < len(items) or items[max(j, n)].old in used or not on_stack(items[n].word, opens): break
-                j = n
-                if items[j].word >> 15 & 0x7F == 0 and (items[j].word >> 28 & 3 == 2 or items[j].word >> 10 & 31 == 0): bottom = j
-            if bottom is None: continue
-            kept = items[bottom].word
-            if kept >> 28 & 3 == 2:
-                if size > 504: continue
-                item.word = (kept if opens else kept & ~0x01000000) | 0x00800000 | ((-size if opens else size) >> 3 & 0x7F) << 15
-            else:
-                if size > 255: continue
-                item.word = kept & ~0x01000000 | (0xC00 if opens else 0x400) | ((-size if opens else size) & 0x1FF) << 12
-            gone.add(bottom)
-        for i in gone: self.became[items[i].old] = items[i + 1].old
         self.items = [item for i, item in enumerate(items) if i not in gone]
         return len(gone)
 
@@ -474,19 +367,6 @@ class Function:
             self.items = out
             self.sweep()
 
-    def straight(self, near):
-        index, used, gone = {item.old: item for item in self.items}, self.used(), set()
-        lone = lambda item: item is not None and is_jump(item.word) and not item.ties and not isinstance(item.aim, tuple) and not self.inside(item.aim) and near(self.start, item.aim)
-        for i, item in enumerate(self.items):
-            if not is_tested(item.word) or item.ties or not self.inside(item.aim): continue
-            goal, after = index.get(self.aim_of(item)), self.items[i + 1:i + 3]
-            if lone(goal): item.aim = goal.aim
-            elif len(after) == 2 and goal is after[1] and lone(after[0]) and after[0].old not in used:
-                item.word, item.aim = opposite(item.word), after[0].aim
-                gone.add(after[0].old)
-        self.items = [item for item in self.items if item.old not in gone]
-        self.sweep()
-
     def exits(self):
         for i, item in enumerate(self.items):
             if is_trap(item.word): yield i, i
@@ -606,24 +486,19 @@ def stopping(words, starts, ties, reasons):
 
 
 def squeeze(words, size, names, ties, reasons):
-    near = lambda a, b: abs(a - b) < NEAR_BY
     starts = sorted(a for a in names if a < size)
     words, stop = stopping(words, starts, ties, reasons)
     reason_of, traps = {words[a // 4]: reason for a, reason in reasons.items()}, {}
     if any(reason_of[words[a // 4]] != reason or not is_trap(words[a // 4]) for a, reason in reasons.items()): sys.exit("the traps have unexpected reasons")
     ends = dict(zip(starts, starts[1:] + [size]))
-    functions, odd, extended, folds, unread, clear, pairs = [], collections.Counter(), 0, 0, 0, 0, 0
+    functions, odd, unread, pairs = [], collections.Counter(), 0, 0
     for start in starts:
         try:
             f = Function(words, start, ends[start], ties)
             f.sweep()
-            extended += f.extended()
-            clear += f.cleared()
             if not KEEPS_FRAMES: unread += f.unread_frame()
             if not any(item.word & 0xFFFFFC1F == 0xD61F0000 for item in f.items): pairs += f.paired()
-            folds += f.folded()
             f.merge(is_rare(names[start]))
-            f.straight(near)
             functions.append(f)
         except Odd as why:
             odd[str(why)] += 1
@@ -714,7 +589,7 @@ def squeeze(words, size, names, ties, reasons):
         start = starts[bisect.bisect_right(starts, a) - 1]
         return raw[start] + a - start if start in raw else alive.get(a)
 
-    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "extensions gone": extended, "stack moves folded": folds, "frame registers unread": unread, "carries clear": clear, "loads paired": pairs, "parts": len(parts), "taken from": sites}
+    return body, moved, stays, traps, sorted(seats.values()) + [part[0].seat for part in parts], {"code": f"{size} -> {new_size}", "functions": len(known), "left alone": dict(odd), "shared exits": len(seats), "frame registers unread": unread, "loads paired": pairs, "parts": len(parts), "taken from": sites}
 
 
 def uleb(data, at):
