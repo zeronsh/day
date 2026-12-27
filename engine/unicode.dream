@@ -1,5 +1,6 @@
 use chars.{Chars, clear, reach, surrogates}
 use near.{ahead, look}
+use std.cpu.before_avx
 use unicode_data.{
     CASE_RUNS, CASE_SHIFTS, CATEGORY_RUNS, CATEGORY_STARTS, LONGER, LONGER_FIRST, LONGER_REST,
     LONGER_TAILS
@@ -201,10 +202,10 @@ fn turns(b: u8, up: bool) -> bool {
 
 @inline
 fn turning<const N: usize>(x: Simd<u8, N>, up: bool) -> Simd<u8, N> {
-    let low = x - Simd.splat(if up { 0x20 } else { 0 })
-    let ascii = (low - Simd.splat(0x41)).lanes_lt(Simd.splat(26))
-    let high = (low - Simd.splat(0xc0)).lanes_lt(Simd.splat(31))
-    ascii | high.and_not(low.lanes_eq(Simd.splat(0xd7)))
+    let low = x - Simd.splat(if up { 0xa0 } else { 0x80 })
+    let ascii = (low - Simd.splat(0x41)).view_as<i8, N>().lanes_lt(Simd.splat(-102))
+    let high = (low - Simd.splat(0xc0)).view_as<i8, N>().lanes_lt(Simd.splat(-97))
+    ascii.view_as<u8, N>() | high.view_as<u8, N>().and_not(low.lanes_eq(Simd.splat(0x57)))
 }
 
 @inline
@@ -239,7 +240,7 @@ pub fn narrow_same(text: [u8], up: bool) -> usize
 pub fn narrow_case(text: [u8], up: bool, mut to: [u8]) -> bool {
     var i = 0usize
     var strange: Simd<u8, 32> = Simd.splat(0)
-    while text.len - i >= 32 && to.len -| i >= 32
+    while !before_avx() && text.len - i >= 32 && to.len -| i >= 32
         invariant i <= text.len
         decreases text.len - i
     {

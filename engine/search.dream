@@ -1,25 +1,46 @@
 use near.{lanes_at, load_at, place}
+use std.cpu.before_avx
 
 pub const NOWHERE: u64 = u32.MAX as u64
 
 @inline
 pub fn same_near(a: u64, b: u64, n: u64) -> bool {
+    if before_avx() { same_by<16>(a, b, n) } else { same_by<32>(a, b, n) }
+}
+
+@inline
+fn same_by<const N: usize>(a: u64, b: u64, n: u64) -> bool
+    requires N > 0 && N <= 32
+{
     var i = 0u64
     loop
         decreases n -| i
     {
-        let same = lanes_at<u8, 32>(a +% i).lanes_eq(lanes_at<u8, 32>(b +% i)).mask()
+        let same = lanes_at<u8, N>(a +% i).lanes_eq(lanes_at<u8, N>(b +% i)).mask()
         let left = n -| i
-        if left <= 32 { return same as u64 | u64.MAX << (left % 64) as u32 == u64.MAX }
-        if same != u32.MAX { return false }
-        i +|= 32
+        if left <= N as u64 { return same as u64 | u64.MAX << (left % 64) as u32 == u64.MAX }
+        if same != u32.MAX >> (32 -% N as u32) { return false }
+        i +|= N as u64
     }
 }
 
 @inline
 fn lanes_of<const W: usize>(at: u64) -> Simd<u8, 32> {
+    if before_avx() {
+        let half = apart_of<W>(at)
+        return half.join(half)
+    }
     if W == 1 { return Simd.splat(load_at<u8>(at)) }
     Simd<u16, 16>.splat(load_at<u16>(at)).view_as()
+}
+
+@inline
+fn apart_of<const W: usize>(at: u64) -> Simd<u8, 16> {
+    if W == 1 {
+        return Simd<u8, 16>.splat(0).with_lane(0, load_at<u8>(at)).lookup(Simd.splat(0))
+    }
+    let one = Simd<u16, 8>.splat(0).with_lane(0, load_at<u16>(at))
+    one.view_as<u8, 16>().lookup(Simd<u16, 8>.splat(0x100).view_as())
 }
 
 @inline
