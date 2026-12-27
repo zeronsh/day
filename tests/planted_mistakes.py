@@ -150,7 +150,17 @@ def order(image, at, end, heads, rows):
     n, bases = image.bounds.index(image.whose(at)) + 1, {w >> 5 & 31, after >> 5 & 31}
     function = image.words[image.whose(at) >> 2:image.bounds[n] >> 2 if n < len(image.bounds) else None]
     if w >> 10 & 0xFFF != after >> 10 & 0xFFF and any(x & 0xFFE0FFE0 == 0xAA0003E0 and {x & 31, x >> 16 & 31} == bases for x in function): return None
+    if any(x & 0x9F000000 == 0x91000000 and {x & 31, x >> 5 & 31} == bases for x in function): return None
     return {at: after, at + 4: w}, "a load goes ahead of a store that may write its place"
+
+
+def elsewhere(image, steady):
+    for i, w in enumerate(image.words[:-1]):
+        at, after = 4 * i, image.words[i + 1]
+        if w >> 24 & 159 != 16 or at in image.ties or after >> 22 & 0x3F9 != 0x2A0 or w & 31 not in (after & 31, after >> 10 & 31) or image.starts[image.whose(at)] in steady: continue
+        for far in (-2, -1, 1, 2, 3):
+            place = ((w >> 5 & 0x7FFFF ^ 1 << 18) - (1 << 18)) + far
+            yield at, ({at: w & ~0xFFFFE0 | (place & 0x7FFFF) << 5}, f"the place to return to is {4 * far} further")
 
 
 KINDS = {"a spare register that is in use": spare, "a dropped flag": flag, "a wrong stack offset": stack, "a pair with swapped words": swapped,
@@ -166,16 +176,20 @@ def plant(check, times, seed=1, say=print):
         if w == 0xD65F03C0: rows[w].append(4 * i)
     seen_all = missed = 0
     base, refused = check.held(), dict(check.refused)
-    for name, how in KINDS.items():
-        found = tried = 0
-        while found < times and tried < 400000:
-            tried += 1
+
+    def anywhere(how):
+        for _ in range(400000):
             at = 4 * chance.randrange(len(image.words) - 8)
-            start = image.whose(at)
-            number = image.starts[start]
+            number = image.starts[image.whose(at)]
             if number in check.found or number in check.alike_words or image.names[number].startswith("l_dream."): continue
             made = how(image, at, None or 4 * len(image.words), heads, rows)
-            if not made: continue
+            if made: yield at, made
+
+    for name, ways in [*((name, anywhere(how)) for name, how in KINDS.items()), ("a wrong place to return to", elsewhere(image, set(image.steady)))]:
+        found = 0
+        for at, made in ways:
+            if found == times: break
+            number = image.starts[image.whose(at)]
             changes, text = made
             was = {pc: image.words[pc >> 2] for pc in changes}
             if any(was[pc] == w for pc, w in changes.items()): continue

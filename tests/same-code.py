@@ -23,7 +23,9 @@ and not its carry, the call does not fail; a place in the data of a Linux object
 variable of its own; a variable of zeroes that is only named to read it stays zero; no frame lies on a stack
 that is about to be entered, and what is called there through a pointer of unknown origin is a function that
 keeps to the rules of the platform; the instructions of a script and its registers never share memory; what
-starts a thread or changes to another stack hands over x0, x1 and the registers that calls keep."""
+starts a thread or changes to another stack hands over x0, x1 and the registers that calls keep; a place to
+return to that a function leaves on its stack above its x29 when it changes to another one is gone back to in
+the way it enters that one itself, with the registers it reads there read from the same distances."""
 
 M64, M32 = (1 << 64) - 1, (1 << 32) - 1
 SP, LO, HI, NF, ZF, CF, VF, MEM, SLOTS, SIZE = 31, 32, 64, 96, 97, 98, 99, 100, 101, 102
@@ -271,7 +273,7 @@ def shifted(v, a, how, by, wide):
 
 class Side:
     def __init__(self, image, mark):
-        self.image, self.mark, self.done = image, mark, {}
+        self.image, self.mark, self.done, self.other = image, mark, {}, None
 
     def at(self, pc):
         found = self.done.get(pc)
@@ -285,6 +287,17 @@ class Side:
         if not 0 <= at < len(self.image.code): return a
         first = self.image.whose(at)
         return v.make(("base", "inside", self.image.starts[first], at - first)) if self.image.starts[first] in self.image.steady else a
+
+    def leave_place(self, v, value):
+        node = v.nodes[value]
+        if node[0] != "+" or node[2] != ((self.text, 1),) or not 0 <= node[1] < len(self.image.code): return value
+        first = self.image.whose(node[1])
+        number = self.image.starts[first]
+        own, others = self.image.taken_places(number), self.other.image.taken_places(number)
+        if node[1] not in own or len(own) != len(others): return value
+        value = v.make(("base", "moved", number, own.index(node[1])))
+        self.left.add(value)
+        return value
 
     def distance(self, v, address, size):
         node = v.nodes[address]
@@ -312,6 +325,7 @@ class Side:
 
     def store(self, v, s, address, size, value):
         value = self.point(v, value)
+        if size == 8: value = self.leave_place(v, value)
         off = v.offset(address)
         if off is not None:
             slots = s[SLOTS]
@@ -938,6 +952,13 @@ class Image:
             if head[1] not in (2, 3, 4): self.sections.append((names[i], head[5], body))
             else: self.sections.append((names[i], 0, b""))
 
+    def taken_places(self, number):
+        at = self.places[number]
+        n = bisect.bisect_right(self.bounds, at)
+        end = self.bounds[n] if n < len(self.bounds) else 4 * len(self.words)
+        goals = [pc + signed((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3, 21) for pc in range(at, end, 4) for w in (self.words[pc >> 2],) if w >> 24 & 159 == 16 and pc not in self.ties]
+        return [goal for goal in goals if at < goal < end]
+
     def common(self, goal):
         if goal is None or goal[0] != self.text: return goal
         if goal[1] not in self.starts and self.words[goal[1] >> 2:(goal[1] >> 2) + 3] == STUB and self.ties.get(goal[1], ("", ("",)))[1][0] == "outside": return self.ties[goal[1]][1]
@@ -1316,7 +1337,7 @@ PARTS = ("need", "answer", "failed", "empty", "keeps", "certain", "touched", "ta
 TAKES = {name: count for count, names in enumerate(("_abort ___errno_location ___error _fork _pthread_self",
     "__exit _alarm _clock_gettime_nsec_np _close _getenv _pthread_attr_destroy _pthread_attr_init _getauxval _pthread_get_stackaddr_np _pthread_get_stacksize_np _pthread_key_delete _strlen",
     "__tlv_atexit _dup2 _getcwd _getentropy _getrlimit _munmap _nanosleep _pthread_getattr_np _pthread_join _pthread_key_create _pthread_setspecific _sigaltstack",
-    "___cxa_thread_atexit_impl _lseek _madvise _mprotect _openat _os_sync_wake_by_address_all _os_sync_wake_by_address_any _pthread_attr_setstack _read _sigaction _write",
+    "___cxa_thread_atexit_impl _lseek _madvise _mprotect _openat _os_sync_wake_by_address_all _os_sync_wake_by_address_any _poll _pthread_attr_setstack _read _sigaction _write",
     "_os_sync_wait_on_address _pread _pthread_create _wait4", "", "_mmap _os_sync_wait_on_address_with_timeout")) for name in names.split()}
 
 
@@ -1642,6 +1663,7 @@ class Uses:
 class Check:
     def __init__(self, before, after):
         self.a, self.b = Side(before, "a"), Side(after, "b")
+        self.a.other, self.b.other = self.b, self.a
         self.merges, self.goals, self.loops = before.merges(), set(after.heads()), before.loops()
         self.terms = [Terms(i, ARGUMENTS, PASSED, KEPT) for i in range(len(before.functions))]
         self.outside = {name: Terms(name, range(TAKES.get(name, 8)), {0}, KEPT) for name in sorted({"a foreign function", *before.stubs.values()})}
@@ -2079,6 +2101,7 @@ class Check:
         v = self.v
         node = v.nodes[a]
         if node[:2] == ("base", "inside"): return side.image.places[node[2]] + node[3]
+        if node[:2] == ("base", "moved"): return side.image.taken_places(node[2])[node[3]]
         return signed(node[1], 64) if node[0] == "+" and node[2] == ((side.text, 1),) else None
 
     def table(self, side, a, facts):
@@ -2156,6 +2179,7 @@ class Check:
         side.saved = {s[i] for i in (*KEPT, 29, 30)}
         side.stacks = {}
         side.asks = side.shows = side.fills = False
+        side.left = set()
         return s
 
     def function(self, number):
@@ -2202,6 +2226,7 @@ class Check:
         self.number = number
         terms, a, b = self.terms[number], self.a, self.b
         if number in self.handlers: v.code, v.frame = v.make(("in", 20)), v.make(("in", 21))
+        self.gone_back = set()
         cuts, merges, turns = {}, self.merges if self.way < 4 else self.loops, 0
         work = [((a.image.places[number], self.fresh(a, terms.need)), (b.image.places[number], self.fresh(b, terms.need)), Facts(), True)]
         try:
@@ -2234,6 +2259,7 @@ class Check:
                 pb, eb = self.advance(b, sb, pb, facts, (), None)
                 self.spot = pa, pb
                 self.meet(work, pa, sa, ea, pb, sb, eb, facts)
+            if not a.left | b.left <= self.gone_back: raise Open("a place to return to is left and never gone back to")
             self.stacked = a.asks or b.asks
         except (Open, Different) as e: return "undecided" if type(e) is Open else "different", str(e), self.spot
 
@@ -2309,6 +2335,7 @@ class Check:
         for s in (sa, sb):
             for f in FLAGS: s[f] = facts.plain(v, s[f])
         fixed = self.fixed
+        if self.left_place(self.a, sa) or self.left_place(self.b, sb): raise Open("a place to return to is left without a change of the stack")
         self.choose(sa, sb)
         self.owned = self.put_by(sa)
         whole = sa[:SLOTS] + sb[:SLOTS]
@@ -2380,6 +2407,8 @@ class Check:
             return
         if ea[0] != eb[0]: raise Different(f"{ea[0]} became {eb[0]}")
         if not self.same(facts, sa[MEM], sb[MEM]): raise Different(f"the writes to memory before this {ea[0]} differ: {self.unlike(sa[MEM], sb[MEM])}")
+        left = [self.left_place(side, s) for side, s in ((a, sa), (b, sb))]
+        if left != [None, None] and (None in left or ea[0] != "ask" or a.image.words[pa >> 2] & 0xFFFFFC1F != 0xD61F0000): raise Open("a place to return to is left without a change of the stack")
         if ea[0] == "trap":
             if ea[1] != eb[1]: raise Different("another trap")
             return
@@ -2464,9 +2493,34 @@ class Check:
                 if bare: s[0] = v.const(0)
                 s[MEM] = done
                 if way is not None and (CF in unpassed or CF in alike or type(terms.key) is not int): s[CF] = v.const(way)
+            if left[0]:
+                (ra, ta), (rb, tb) = (self.gone_to(side, s, t, *place, done) for side, s, t, place in ((a, sa, ta, left[0]), (b, sb, tb, left[1])))
+                work.append(((ra, ta), (rb, tb), facts, True))
+                continue
             ra, rb = self.back(a, ta), self.back(b, tb)
             if ra in a.image.starts or ra != AWAY and self.ends(ra): return
             work.append(((ra, ta), (rb, tb), facts, False))
+
+    def left_place(self, side, s):
+        if not side.left: return None
+        nodes = self.v.nodes
+        node = nodes[s[MEM]]
+        while node[0] == "st":
+            if node[4] in side.left: return node[3], node[4]
+            node = nodes[node[1]]
+        return None
+
+    def gone_to(self, side, s, t, address, place, done):
+        v = self.v
+        spots = {loc: v.nodes[s[loc]][3] for loc in (29, *KEPT) if v.nodes[s[loc]][0] == "ld" and v.nodes[s[loc]][2] == 8}
+        if 29 not in spots: raise Open(f"x29 is not read from the stack that is entered: {self.show(s[29])}")
+        far = v.add(v.plus(address, -8), spots[29], -1)
+        v.stacks = side.stacks
+        for loc, spot in spots.items(): t[loc] = side.load(v, s, v.add(spot, far), 8)
+        t[SP], t[30] = v.add(s[SP], far), v.make(("got", 30, done))
+        if v.offset(t[SP]) is None or v.offset(t[SP]) > OTHER >> 1: raise Open("a place to return to on an unknown stack")
+        self.gone_back.add(place)
+        return self.code(side, place), t
 
     def height(self, side, s):
         self.v.stacks = side.stacks
