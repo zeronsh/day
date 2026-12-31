@@ -5,7 +5,7 @@ use day.layout.Thrown
 use day.platform.{
     addresses, pages_claim, pages_commit, pages_give_back, pages_placed, pages_reserve, pages_unmap
 }
-use day.raw.{held_at, items_at, room_at}
+use day.raw.{items_at, room_at}
 use day.roots.{ran_out, starved}
 use day.sharing.{Lent, SCRATCH as SHARED, Sharing, alone}
 use day.vm.Vm
@@ -64,7 +64,14 @@ impl Mark {
     {
         min(self.all, PLACE)
     }
-    pub fn place(self) -> mut [u8; PLACE] { held_at<[u8; PLACE]>(self.at as u64) }
+
+    @inline
+    pub fn place(self) -> mut [u8]
+        ensures result.len == PLACE
+    {
+        room_at<u8>(self.at as u64, PLACE)
+    }
+
     pub fn whole(self) -> mut [u8] { Ground.space(self.at) }
     pub fn is_whole(self) -> bool { Ground.end(self.at) == self.at + self.all }
 

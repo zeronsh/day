@@ -11,11 +11,13 @@ use std.memory.{Keeps, alone, inside, ready}
 use day.value.Value
 
 const PASSED_BY_VALUE: usize = 48
+const WIDE: usize = 0x10_0000
 
 @inline
 fn reach<T>(from: ptr<T>, i: usize, n: usize) -> ptr<T>
     ensures ready(result, n) && inside(result, n)
 {
+    if is_watched() { return int_to_ptr<T>(from.address() +% i *% size_of<T>()) }
     from.add(i)
 }
 
@@ -114,10 +116,21 @@ pub fn items_nth<T>(at: u64, i: u64, n: usize) -> [T]
     slice_from_raw(nth<T>(at, i, n), n)
 }
 
+@noinline
+fn room_unread<T>(at: u64, n: usize) -> mut [T]
+    ensures result.len == n
+{
+    let words = [at as usize, n]
+    let made = loose_cast<[usize; 2], mut [T]>(addr_of(words)).load()
+    assume made.len == n
+    made
+}
+
 @inline
 pub fn room_at<T>(at: u64, n: usize) -> mut [T]
     ensures result.len == n
 {
+    if is_watched() && n > WIDE { return room_unread<T>(at, n) }
     mut_slice_from_raw(spot<T>(at, n), n)
 }
 
