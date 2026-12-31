@@ -10,7 +10,8 @@ ar=$(first ar llvm-ar)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case $target in *-macos) export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0} ;; esac
-c() { $cc -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
+case $target in x86_64-*) frame=-fno-omit-frame-pointer ;; *) frame= ;; esac
+c() { $cc -O2 $frame -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-tables -c "$1" -o "$2"; }
 shared() { case $target in *-macos) $cc -dynamiclib "$@" ;; *) $cc -shared "$@" ;; esac; }
 compiled() {
   "$dream" build -O --small $cpu "--target=$target" "--library-path=$work" "$1" -o "$work/made.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
