@@ -34,7 +34,11 @@ while [ $attempt -lt 6 ]; do
   git diff --stat origin/main HEAD
   ./build.sh debug build/day-push
   root=$PWD; . tools/dream.sh
-  for target in x86_64-linux aarch64-linux aarch64-macos x86_64-windows; do "$dream" check "--target=$target" src/library.dream; done
+  for target in x86_64-linux aarch64-linux aarch64-macos x86_64-windows; do
+    case $target in *-windows) kind=dll ;; *) kind=a ;; esac
+    "$dream" build "--target=$target" src/library.dream -o "build/day-push-$target.$kind"
+    "$dream" check "--target=$target" bindings/dream/examples/plugins.dream
+  done
   if git push -q origin HEAD:main; then echo "pushed $(git rev-parse --short HEAD)"; exit 0; fi
   sleep $((attempt * 2))
 done

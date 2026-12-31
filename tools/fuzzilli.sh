@@ -63,7 +63,7 @@ build() {
   esac
   rm -rf "$dir"; mkdir -p "$tree"; cp -R src engine tools dream.toml "$tree"
   perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub slice_most: i64 = 0/pub slice_most: i64 = $slice/; s/pub watch_gap: u32 = 1/pub watch_gap: u32 = $gap/" "$tree/src/day/heap.dream"
-  [ $gap = 0 ] || perl -0777 -pi -e 's/pub foreign fn day_new\(\) -> usize \{ embed_new\(\) \}/use day.watch.watch\n\npub foreign fn day_new() -> usize {\n    let home = embed_new()\n    if home == 0 { return 0 }\n    let vm = mut vm_at(home)\n    vm.heap.watcher = Some(watch)\n    home\n}/ == 1 or die "the library begins a VM in another way\n"; s/\n\nuse day\.watch\.watch\n/\n/; s/^\@trusted\n/\@trusted\n\nuse day.watch.watch/' "$tree/src/library.dream"
+  [ $gap = 0 ] || perl -0777 -pi -e 's/\{ if is_fit\(\) \{ embed_new\(\) \}/{ if is_fit() { watched_new() }/ == 1 or die "the library begins a VM in another way\n"; $_ .= "\nuse day.embed.vm_at\nuse day.watch.watch\n\nfn watched_new() -> usize {\n    let home = embed_new()\n    if home == 0 { return 0 }\n    let vm = mut vm_at(home)\n    vm.heap.watcher = Some(watch)\n    home\n}\n"' "$tree/src/library.dream"
   DAY_GC_STRESS=${DAY_GC_STRESS:-$stress} sh "$tree/engine/objects.sh" $kind "$(uname -m)-linux" "$dir/objects"
   clang -O2 -no-pie -Iinclude tests/fuzz/fuzzilli/driver.c "$dir/objects/lib.o" -o "$dir/day" -lm -ldl -lpthread -Wl,-T,tools/no-unwind.ld -Wl,--no-eh-frame-hdr
   python3 tools/coverage.py plan "$dir/day"
