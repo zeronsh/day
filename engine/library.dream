@@ -666,13 +666,18 @@ foreign fn number_slow(home: usize, value: u64, to: usize) -> bool {
     passed(mut vm, done)
 }
 
-pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
+fn number_quick(home: usize, value: u64, to: usize) -> bool {
     let vm = mut vm_at(home)
     if (Value { bits: value }).as_number() is Some(n) && !vm.is_stopping() && !heap_spent(vm) {
         raw.store(to as u64, n)
         return true
     }
-    raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
+    false
+}
+
+pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
+    number_quick(home, value, to) ||
+        raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
 }
 
 fn whole_put(mut vm: Vm, value: u64, to: usize)
