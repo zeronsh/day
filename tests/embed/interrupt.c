@@ -315,7 +315,9 @@ static void lines(void) {
 		day_scope scope = day_open_scope(vm);
 		day_value v = eval(vm, source[i % 2]);
 		CHECK(day_typeof(vm, v) == DAY_EXCEPTION);
-		const char *text = day_inspect(vm, day_take_exception(vm), NULL);
+		v = day_take_exception(vm);
+		const char *text = day_inspect(vm, v, NULL);
+		if (!day_is_interrupt(vm, v)) { fprintf(stderr, "not an interrupt: %s\n", text); _exit(1); }
 		if (strstr(text, "test.js:3") || strstr(text, "test.js:4")) { fprintf(stderr, "a line that never ran: %s\n", text); _exit(1); }
 		day_close_scope(vm, scope, day_undefined());
 	}
