@@ -1,10 +1,11 @@
 @trusted
 
-use day.platform.{on_linux, on_mac, on_windows}
+use day.platform.{on_linux, on_mac, on_windows, pages_reserve, pages_unmap}
 use std.c.{Foreign, Outside}
 use std.intrinsics.{addr_of, addr_of_mut, foreign}
 
 const STACK: usize = 256 << 10
+const THREAD_ROOM: usize = 2 << 20
 const ALL_SIGNALS: u64 = 0xffff_ffff_ffff_ffff
 const ALL_BUT_REFUSED_CALLS: u64 = ALL_SIGNALS & ~(1 << 30)
 const BLOCKED: i32 = 1
@@ -47,6 +48,9 @@ pub fn helper_begun(work: foreign fn(usize) -> usize, given: usize) -> usize {
     if on_windows() {
         return foreign("CreateThread@kernel32", (0usize, STACK, work, given, ONLY_RESERVED, 0usize))
     }
+    let room = pages_reserve(THREAD_ROOM)
+    if room == 0 { return 0 }
+    pages_unmap(room, THREAD_ROOM)
     var about = [0u64; 8]
     let attributes = addr_of_mut(mut about).address()
     if foreign<(usize,), i32>("pthread_attr_init", (attributes,)) != 0 { return 0 }

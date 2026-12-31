@@ -1,3 +1,6 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #include "check.h"
 #include <sched.h>
 #include <stdatomic.h>
@@ -6,6 +9,16 @@
 #else
 #include <sys/time.h>
 #include <sys/wait.h>
+#endif
+#ifdef __linux__
+#include <errno.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
 #endif
 
 static const char *endless[] = {
@@ -418,8 +431,59 @@ static void ticked(void) {
 #endif
 }
 
+#if defined(__linux__) && !defined(NO_THREADS_AFTER_FORK)
+static atomic_int filtered;
+static void answered(UNUSED int signal, UNUSED siginfo_t *info, void *data) {
+	ucontext_t *context = data;
+	atomic_fetch_add(&filtered, 1);
+#ifdef __x86_64__
+	context->uc_mcontext.gregs[REG_RAX] = -ENOMEM;
+#else
+	context->uc_mcontext.regs[0] = (unsigned long)-ENOMEM;
+#endif
+}
+static void filter(uint32_t least) {
+	struct sigaction act = {.sa_sigaction = answered, .sa_flags = SA_SIGINFO};
+	struct sock_filter rules[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mmap, 0, 5),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+		BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, least, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[3])),
+		BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, MAP_NORESERVE, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog program = {sizeof rules / sizeof *rules, rules};
+	CHECK(!sigaction(SIGSYS, &act, NULL) && !prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) _exit(8);
+}
+static void sandboxed(uint32_t least, bool begins) {
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		day_vm *vm = day_new();
+		CHECK(vm);
+		filter(least);
+		CHECK(day_set_time_limit(vm, BUDGET) == begins);
+		if (begins) ends(vm);
+		CHECK(atomic_load(&filtered) > 0);
+		day_free(vm);
+		_exit(7);
+	}
+	int status = 0;
+	CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status));
+	CHECK(WEXITSTATUS(status) == 7 || WEXITSTATUS(status) == 8);
+	if (WEXITSTATUS(status) == 8) puts("no filter of system calls here");
+}
+#else
+static void sandboxed(UNUSED uint32_t least, UNUSED bool begins) {}
+#endif
+
 int main(int count, char **arguments) {
 	if (count == 3) { run(atoi(arguments[1]), atoi(arguments[2])); puts("interrupt ok"); return 0; }
+	sandboxed(64 << 20, true);
+	sandboxed(0, false);
 	sticky();
 	jobs();
 	storm();

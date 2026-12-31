@@ -24,7 +24,7 @@ programs() {
   done
   [ "$1" != shared ] || $cc $sdk $flags -Wall -Wextra -Werror -Iinclude -DLIBRARY="\"$(ls "$PWD/$work"/lib/libday.[sd][oy]*)\"" tests/embed/guest.c -ldl -lpthread -lm -o "$work/shared-guest"
 }
-tests="api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest hostile"
+tests="api interrupt threads together misuse host nested storm chaos sequence saved damaged edges rest hostile room"
 ./build.sh release "$work/day" &
 for v in $variants; do [ "$v" = shared ] || library "$v" & done; wait
 for v in $variants; do programs "$v" & done; wait
@@ -33,7 +33,7 @@ for v in $variants; do programs "$v" & done; wait
 echo smoke
 for v in $variants; do
   [ "$v" != shared ] || echo shared-guest
-  for t in api misuse threads together host interrupt saved edges rest hostile; do echo "$v-$t"; done
+  for t in api misuse threads together host interrupt saved edges rest hostile room; do echo "$v-$t"; done
   for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "$v-api $i"; done
   for i in 0 1 2 3 4 5 6 7; do echo "$v-nested $i"; done
   for i in 0 1 2 3; do echo "$v-storm $i"; echo "$v-damaged ${i}0000000 10000"; echo "$v-damaged +${i}0000000 10000"; done
