@@ -115,6 +115,11 @@ static size_t held(void) { return 0; }
 #endif
 #endif
 
+static void *closing(void *from) {
+	CHECK(CLOSE(from));
+	return NULL;
+}
+
 static void round_of(const char *path, bool on_main) {
 	void *from = OPEN(path);
 	CHECK(from);
@@ -133,7 +138,9 @@ static void round_of(const char *path, bool on_main) {
 	while (atomic_load(&ready) < GUESTS) usleep(200);
 	for (int i = 1; i < GUESTS; i++) pthread_join(threads[i], NULL);
 	if (on_main) forked(all);
-	CHECK(CLOSE(from));
+	pthread_t closer;
+	if (on_main) closing(from);
+	else CHECK(pthread_create(&closer, NULL, closing, from) == 0 && pthread_join(closer, NULL) == 0);
 	atomic_store(&closed, 1);
 	pthread_join(threads[0], NULL);
 	same();
