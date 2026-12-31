@@ -2,11 +2,11 @@
 
 use day.api
 use day.embed.{FAILED, embed_new, refusal}
-use day.helper.forks_forgotten
+use day.helper.forks_place
 use day.processor.is_fit
 use day.raw
 use day.raw.Spot
-use day.spare_rooms.spare_rooms_end
+use day.spare_rooms.rooms_place
 
 const UNFIT: [u8] = b"Day needs a processor with SSE4.2 and POPCNT (x86-64-v2)\0"
 
@@ -38,10 +38,9 @@ fn name_at(at: usize) -> [u8] {
 @inline
 fn zeros_at(at: u64) -> u32 { raw.load_lanes<u8, 32>(at).lanes_eq(Simd.splat(0)).mask() }
 
-pub foreign fn own_library_ends() {
-    spare_rooms_end()
-    forks_forgotten()
-}
+pub foreign fn own_rooms() -> u64 { rooms_place() }
+
+pub foreign fn own_forks() -> usize { forks_place() }
 
 pub foreign fn day_new() -> usize { if is_fit() { embed_new() } else { 0 } }
 

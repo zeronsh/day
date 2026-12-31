@@ -1,12 +1,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "processor.h"
+#include "unload.c"
 
 typedef struct blocks { const void *from, *until; uint32_t *index; void *calls; uint32_t zeros, flags; } blocks;
 enum { BLOCK = 256, WORDS_OF_PROCESS = 8, WORD_OF_PROCESS = 10, FIRST_BLOCK = WORDS_OF_PROCESS + 24, ALIGNED_TO_16 = 5 << 20 };
 extern int64_t dream_blocks[FIRST_BLOCK];
 int dream_windows_begin(void *image, uint32_t what, void *process_ends);
-void own_library_ends(void);
 void *own_new(void);
 const char *own_new_error(void);
 extern uint32_t _tls_index;
@@ -33,7 +33,7 @@ static bool comes_or_goes(void *image, uint32_t what, void *process_ends) {
 		return !processor_fits() || (loaded = dream_windows_begin(image, what, NULL));
 	}
 	if (!loaded) return true;
-	own_library_ends();
+	rooms_end();
 	own_block_offset = (int64_t)(dream_blocks + FIRST_BLOCK) - base;
 	dream_blocks[1] = (int64_t)&aside - threads;
 	dream_windows_begin(image, what, NULL);

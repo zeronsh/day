@@ -28,9 +28,6 @@ foreign "c"
 
     @optional
     fn pthread_atfork(before: foreign fn(), after: foreign fn(), child: foreign fn()) -> i32
-
-    @optional
-    fn __cxa_finalize(image: usize)
 }
 
 @noinline
@@ -76,15 +73,10 @@ pub fn forks_heard(before: foreign fn(), after: foreign fn(), child: foreign fn(
     provide Foreign = Outside {}
     if on_windows() { return true }
     if on_linux() && __register_atfork() is Some(register) {
-        return register(before, after, child, forks().address()) == 0
+        return register(before, after, child, forks_place()) == 0
     }
     if pthread_atfork() is Some(register) { return register(before, after, child) == 0 }
     false
 }
 
-pub fn forks_forgotten() {
-    provide Foreign = Outside {}
-    if on_linux() && __register_atfork() is Some(_) && __cxa_finalize() is Some(finalize) {
-        finalize(forks().address())
-    }
-}
+pub fn forks_place() -> usize { forks().address() }
