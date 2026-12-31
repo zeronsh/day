@@ -59,9 +59,6 @@ fn handle_put(mut vm: Vm, at: usize, v: Value) {
     if at != 0 { raw.store(at as u64, kept(mut vm, v)) }
 }
 
-@inline
-fn entry(function: ptr<u8>) -> u64 { function.address() as u64 }
-
 fn spot(at: usize) -> Spot { Spot { at: max(at, 8) as u64 } }
 
 @noinline
@@ -79,21 +76,18 @@ fn name_at(at: usize) -> [u8] {
 @inline
 fn zeros_at(at: u64) -> u32 { raw.load_lanes<u8, 32>(at).lanes_eq(Simd.splat(0)).mask() }
 
-foreign fn value_slow(home: usize, value: u64) -> u64 {
+@cold
+@noinline
+fn value_slow(home: usize, value: u64) -> u64 {
     let vm = mut vm_at(home)
     let v = try given(mut vm, value) else { EMPTY }
     v.bits
 }
 
-@noinline
-fn value_apart(home: u64, value: u64) -> u64 {
-    raw.outside<(u64, u64), u64>(entry(foreign_entry(value_slow)), (home, value))
-}
-
 @inline
 fn seen(mut vm: Vm, value: u64) -> Value {
     if known(vm, value) is Some(v) { return v }
-    Value { bits: value_apart(place_of(vm), value) }
+    Value { bits: value_slow(place_of(vm) as usize, value) }
 }
 
 fn admit(mut vm: Vm, bytes: usize)
@@ -661,17 +655,14 @@ fn number_put(mut vm: Vm, value: u64, to: usize)
     raw.store(to as u64, vm.to_number(v)?)
 }
 
-foreign fn number_slow(home: usize, value: u64, to: usize) -> bool {
+@cold
+@noinline
+fn number_slow(home: usize, value: u64, to: usize) -> bool {
     let vm = mut vm_at(home)
     let outer = enter(mut vm)
     defer leave(mut vm, outer)
     let done = try number_put(mut vm, value, to)
     passed(mut vm, done)
-}
-
-@noinline
-fn number_apart(home: usize, value: u64, to: usize) -> bool {
-    raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
 }
 
 pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
@@ -680,7 +671,7 @@ pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
         raw.store(to as u64, n)
         return true
     }
-    number_apart(home, value, to)
+    number_slow(home, value, to)
 }
 
 fn whole_put(mut vm: Vm, value: u64, to: usize)

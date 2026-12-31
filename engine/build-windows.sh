@@ -18,7 +18,10 @@ image_version "$work/engine"
 perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
 flags="/nologo /machine:x64 /nodefaultlib /dynamicbase /nxcompat /opt:noref /Brepro"
 
-compiled() { "$dream" build -O --small $cpu --target=$target "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }; }
+compiled() {
+  "$dream" build -O --small $cpu --target=$target "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }
+  ! grep "the compiler made a mistake" "$2.log" >&2 || exit 1
+}
 object() {
   python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
 }

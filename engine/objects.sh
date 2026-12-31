@@ -14,6 +14,7 @@ c() { $cc -O2 -g0 -fno-ident -fPIC -fvisibility=hidden -fno-asynchronous-unwind-
 shared() { case $target in *-macos) $cc -dynamiclib "$@" ;; *) $cc -shared "$@" ;; esac; }
 compiled() {
   "$dream" build -O --small $cpu "--target=$target" "--library-path=$work" "$1" -o "$work/made.a" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+  ! grep "the compiler made a mistake" "$work/log" >&2 || exit 1
   (cd "$work" && "$ar" x made.a)
   chmod u+rw "$work/dream.o"
 }
