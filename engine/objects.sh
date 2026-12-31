@@ -39,14 +39,13 @@ case $kind in
     cp "$work/dream.o" "$out/day.o"
     cp "$work/older.o" "$out" ;;
   lib|lib-stress)
-    c engine/unload.c "$work/unload.o"
-    compiled src/library.dream
+    case $target in *-linux) compiled src/library_linux.dream ;; *) compiled src/library.dream ;; esac
     settled
     case $target in
-      *-macos) cp "$work/dream.o" "$out/lib.o"; cp "$work/unload.o" "$work/older.o" "$out" ;;
+      *-macos) c engine/unload.c "$out/unload.o"; cp "$work/dream.o" "$out/lib.o"; cp "$work/older.o" "$out" ;;
       *)
         ld=$(first ld.lld ld); objcopy=$(first llvm-objcopy objcopy)
-        "$ld" -r "$work/dream.o" "$work/unload.o" "$work/older.o" -o "$out/lib.o"
+        "$ld" -r "$work/dream.o" "$work/older.o" -o "$out/lib.o"
         "$objcopy" -w --keep-global-symbol='day_*' --strip-symbol='$[xd]*' "$out/lib.o" ;;
     esac ;;
   *) echo "unknown kind $kind" >&2; exit 2 ;;
