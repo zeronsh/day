@@ -18,21 +18,12 @@ compiled() {
   chmod u+rw "$work/dream.o"
 }
 renamed() { perl -0777 -pi -e "$1" "$work/dream.o"; }
-shorter() {
-  [ -z "$DAY_PAIR" ] || cp "$work/dream.o" "$DAY_PAIR/before.o"
-  case $target in
-    x86_64-linux) python3 "$root/tools/settle-elf.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
-    aarch64-linux) python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o" || echo "the object stays as the compiler made it" >&2 ;;
-    aarch64-macos) python3 "$root/tools/share-tails.py" "$work/dream.o" "$work/dream.o" ;;
-  esac
-  [ -z "$DAY_PAIR" ] || cp "$work/dream.o" "$DAY_PAIR/after.o"
-}
 settled() {
   case $target in
     *-macos)
       grep -q ownsync "$work/older.o" || return 0
       renamed 's/\0_os_sync_(?=wa)/\0_ownsync_/g == 4 or die "the runtime waits and wakes in another way\n"'
-      renamed 's/(\x32\0\0\0\x18\0\0\0\x01\0\0\0)\0\0\x0e\0/$1\0\0\x0b\0/g == 1 or die "the object asks for another macOS\n"' ;;
+      renamed 's/(\x32\0\0\0\x18\0\0\0\x01\0\0\0)\0\x04\x0e\0/$1\0\0\x0b\0/g == 1 or die "the object asks for another macOS\n"' ;;
     *) renamed 's/\0__cxa_thread_atexit_impl\0/\0own_called_at_thread_end\0/g == 1 or die "the runtime hears the end of a thread in another way\n"' ;;
   esac
 }
@@ -50,7 +41,6 @@ case $kind in
   release|stress)
     c program.c "$out/main.o"
     compiled program.dream
-    shorter
     settled
     cp "$work/dream.o" "$out/day.o"
     cp "$work/older.o" "$out" ;;
@@ -59,7 +49,6 @@ case $kind in
     case $target in *-macos) stub=libday_own.dylib ;; *) stub=libday_own.so ;; esac
     shared -O2 -fPIC outside.c older.c -o "$work/$stub"
     compiled library.dream
-    shorter
     settled
     case $target in x86_64-*) renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' ;; esac
     case $target in
