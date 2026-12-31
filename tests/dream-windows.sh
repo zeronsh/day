@@ -4,16 +4,18 @@ root=$(cd "$(dirname "$0")/.." && pwd); . "$root/tools/dream.sh"
 out=$root/build/dream-windows; at=$root/bindings/dream
 rm -rf "$out"
 mkdir -p "$out"
-sh "$root/engine/build-windows.sh" "$out/library"
-cp "$out/library/day.dll" "$out"
-for_windows() { command=$1 name=$2; shift 2; "$dream" $command --target=x86_64-windows --library-path="$out/library" -o "$out/$name.exe" "$@"; }
+for_windows() {
+  command=$1 name=$2; shift 2
+  "$dream" $command --target=x86_64-windows -o "$out/$name.exe" "$@" > "$out/$name.log" 2>&1 || { grep -A6 "error" "$out/$name.log"; exit 1; }
+  ! grep "the compiler made a mistake" "$out/$name.log" || exit 1
+  rm "$out/$name.log"
+}
 for_windows "test --no-run" tests "$at/tests/main.dream"
 for_windows "test --no-run" tests-fast -O "$at/tests/main.dream"
 for_windows build ends "$at/tests/ends.dream"
 for_windows build stacks "$at/tests/stacks.dream"
 for_windows build stacks-fast -O "$at/tests/stacks.dream"
 for_windows build plugins -O "$at/examples/plugins.dream"
-rm -r "$out/library"
 printf '@echo off\r\ncd /d "%%~dp0"\r\ndel errors.txt 2> nul\r\n(' > "$out/run.cmd"
 case_of() {
   printf '%b' "$3" >> "$out/expected.txt"

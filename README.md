@@ -21,14 +21,13 @@ fn main() -> day::Result<()> {
 }
 ```
 
-In Dream, run `dream add https://github.com/zeronsh/day --folder=bindings/dream --commit=v0.1.2 --accept`:
+In Dream, run `dream add https://github.com/zeronsh/day --accept`:
 
 ```dream
 use day.{JsError, Vm}
-use std.c.Foreign
 
 fn main()
-    needs Out, Foreign, Alloc
+    needs Out, Alloc
     fails JsError
 {
     var vm = Vm.new(())?
@@ -39,7 +38,7 @@ fn main()
 }
 ```
 
-Put the shared library from a [release](https://github.com/zeronsh/day/releases) into `lib` and build with `--library-path=lib --rpath=@loader_path/lib`, or `--rpath=$ORIGIN/lib` on Linux. A larger example is in [plugins.dream](bindings/dream/examples/plugins.dream).
+The engine is compiled into your program. Build with `-O` or `--small`: without them JavaScript runs about 100 times slower. A larger example is in [plugins.dream](bindings/dream/examples/plugins.dream).
 
 For C and C++, download a [release](https://github.com/zeronsh/day/releases) and include `day.h`.
 

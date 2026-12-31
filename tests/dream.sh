@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")/.."
 root=$PWD; . tools/dream.sh
-work=$root/build/dream; at=bindings/dream; parts=${1:-"debug release stress refused ends stacks example"}
+work=$root/build/dream; at=bindings/dream; parts=${1:-"debug release stress refused ends stacks example fresh"}
 mkdir -p "$work"
 rm -f "$work/failed"
 stressed=$work/stressed; rm -rf "$stressed"
@@ -43,6 +43,16 @@ example() {
   built -O "$at/examples/plugins.dream" -o "$work/plugins" || return 1
   "$work/plugins" > "$work/plugins.txt" || return 1
   diff "$at/examples/plugins.txt" "$work/plugins.txt"
+}
+fresh() {
+  far=$(mktemp -d); trap 'rm -rf "$far"' EXIT
+  (cd "$far" && "$dream" new app && cd app && "$dream" add "$root" --accept) || return 1
+  cp "$at/examples/plugin.js" "$far/app"; cp "$at/examples/plugins.dream" "$far/app/src/main.dream"
+  for flags in "" -O --small; do
+    (cd "$far/app" && built $flags -o app) || return 1
+    "$far/app/app" > "$work/fresh.txt" || return 1
+    diff "$at/examples/plugins.txt" "$work/fresh.txt" || return 1
+  done
 }
 run() {
   case $1 in
