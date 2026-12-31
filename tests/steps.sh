@@ -12,6 +12,7 @@ ulimit -c 0
 
 cat > "$work/build.sh" <<'R'
 name=$1 file=$2 line=$3; at=$work/$name.d; . "$root/tools/dream.sh"; copy_source "$at"; let_stress "$at"
+perl -pi -e '$n += s/^pub fn keeps_row\(\) -> bool \{ on_arm\(\) \}/pub fn keeps_row() -> bool { true }/; END { $n == 1 or die "the row of real results is kept in another way\n" }' "$at/src/day/step.dream" || exit 1
 if [ "$file" != - ]; then
   perl -0777 -pi -e "s/(\\nfn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s or s/(\\npub fn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s" "$at/src/day/$file"
   ! cmp -s "src/day/$file" "$at/src/day/$file" || { echo "FAILED $name: $line no longer saves"; exit 1; }

@@ -11,7 +11,7 @@ use day.property.{
 }
 use day.shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
 use day.stale.wiped
-use day.step.{HANDLERS, Handler, NOTES, REALS_AT, callee_of, op}
+use day.step.{HANDLERS, Handler, NOTES, REALS_AT, callee_of, keeps_row, op}
 use day.table.{reals, whole}
 use day.value.{EMPTY, NOT_CELL, TAG_INT, Value}
 use day.vm.Vm
@@ -219,6 +219,15 @@ fn taken(i: Ins, op: Op, mark: usize) -> u16 {
     }
 }
 
+fn may_be_real(i: Ins) -> bool {
+    let Some(op) = i.op() else { return false }
+    match apart(op) {
+        Add | Sub | Mul | Div | Mod | AddK | SubK | MulK | DivK | ModK | KSub | KDiv | ScaleK |
+            AddI | SubI | MulI | ModI | UShr | UShrI | Neg | Plus | Inc | Dec => true
+        _ => false
+    }
+}
+
 fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: Value) {
     let after = Pc { at: d.word(AFTER) }
     let fused = Ins { bits: d.word(BEFORE) }
@@ -237,6 +246,7 @@ fn given(i: Ins, op: Op, pc: Pc, r: Regs, d: Table<Handler>, mark: usize, last: 
     let words = SHAPES[before.op_byte() as usize].words as u64
     let next = after.on(words + if adds { 2 } else { 1 }).at
     if next != pc.at || d.word(FRAME) != r.at {
+        if !keeps_row() && may_be_real(before) { return }
         panic("{op:?} was not reached from the instruction before it")
     }
     if r.get(before.a()) != last {
