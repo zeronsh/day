@@ -27,6 +27,7 @@ int ownsync_wake_by_address_all(void *at, size_t bytes, uint32_t among) {
 #endif
 #else
 #include <pthread.h>
+__attribute__((used)) static int (*const kept_in_static_programs)(void (*)(void), void (*)(void), void (*)(void)) = pthread_atfork;
 extern int __cxa_thread_atexit_impl(void (*)(void *), void *, void *) __attribute__((weak));
 static pthread_once_t begun = PTHREAD_ONCE_INIT;
 static pthread_key_t blocks;
