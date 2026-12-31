@@ -7,55 +7,34 @@ target=x86_64-windows
 . "$root/tools/dream.sh"
 for tools in /opt/homebrew/opt/lld /opt/homebrew/opt/llvm /opt/homebrew/opt/lld@22 /opt/homebrew/opt/llvm@22; do PATH=$PATH:$tools/bin; done
 export PATH
-for tool in clang lld-link llvm-dlltool llvm-nm python3; do
+for tool in clang lld-link llvm-dlltool llvm-nm llvm-objcopy python3; do
   command -v "$tool" > /dev/null || { echo "engine/build-windows.sh needs $tool" >&2; exit 2; }
 done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out" "$work/program" "$work/library" "$work/engine" "$work/outside"
+mkdir -p "$out" "$work/library" "$work/engine" "$work/outside"
 cp -R "$root"/engine/[!.]* "$work/engine"
 image_version "$work/engine"
 perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
 flags="/nologo /machine:x64 /nodefaultlib /dynamicbase /nxcompat /opt:noref /Brepro"
 
 compiled() {
-  "$dream" build -O --small $cpu --target=$target "$1" -o "$2" > "$2.log" 2>&1 || { cat "$2.log" >&2; exit 1; }
-  ! grep "the compiler made a mistake" "$2.log" >&2 || exit 1
-}
-object() {
-  python3 "$root/tools/pe-object.py" close "$1/day.elf" "$1/day.obj"
-}
-without_sockets() {
-  [ "$(sed 1,2d "$1/ws2_32.def" 2> /dev/null | sort | xargs)" = "$(printf 'closesocket\nWSAGetLastError\n' | sort | xargs)" ] || return 0
-  echo 'static void never(void) { __builtin_trap(); } void *const __imp_closesocket = never, *const __imp_WSAGetLastError = never;' |
-    clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -x c -c - -o "$1/sockets.obj"
-  rm "$1/ws2_32.def"
+  module=$1; shift
+  "$dream" build -O --small $cpu --target=$target $module.dream "$@" > "$work/$module.log" 2>&1 || { cat "$work/$module.log" >&2; exit 1; }
+  ! grep "the compiler made a mistake" "$work/$module.log" >&2 || exit 1
 }
 libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${d%.def}.lib"; done; }
 
-program() {
-  cd "$work/engine"
-  compiled main.dream "$work/program/whole.exe"
-  if ! python3 "$root/tools/pe-object.py" open "$work/program/whole.exe" "$work/program/day.elf" "$work/program"; then
-    echo "day.exe stays as the compiler made it" >&2
-    cp "$work/program/whole.exe" "$out/day.exe"
-    return
-  fi
-  object "$work/program"
-  without_sockets "$work/program"
-  libraries "$work/program"
-  lld-link $flags /highentropyva:no /entry:dream_windows_begin /subsystem:console,6.0 /base:0x400000 /stack:0x800000,0x10000 "/out:$out/day.exe" "$work"/program/*.obj "$work"/program/*.lib
-}
+program() { cd "$work/engine"; compiled main --strip -o "$out/day.exe"; }
 
 outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
 library() {
   cp -R "$work"/engine/* "$work/outside"
   cd "$work/outside"
-  compiled library.dream "$work/library/whole.dll"
-  python3 "$root/tools/pe-object.py" open "$work/library/whole.dll" "$work/library/day.elf" "$work/library" --library
-  perl -0777 -pi -e 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' "$work/library/day.elf"
+  compiled library -o "$work/library/whole.dll"
+  python3 "$root/tools/pe-object.py" "$work/library/whole.dll" "$work/library/day.obj" "$work/library"
+  llvm-objcopy --redefine-sym=day_new=own_new "$work/library/day.obj"
   rm "$work/library/whole.lib"
-  object "$work/library"
   outside -DALONE -o "$work/library/alone.obj"
   outside -o "$work/library/own.obj"
   llvm-nm -u "$work/library/own.obj" | sed -n 's/.*__imp_//p' > "$work/used"
