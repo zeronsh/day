@@ -1,0 +1,140 @@
+use day.builtin_json.json_stringify
+use day.builtin_number.{parse_float, parse_int}
+use day.inspect.inspect
+use day.layout.Thrown
+use day.native.{Member, method}
+use day.platform.clock_nanos
+use day.system.{ERRORS, OUTPUT, put_out}
+use day.value.{UNDEFINED, Value}
+use day.vm.Vm
+
+pub const CONSOLE: [Member; 6] = [
+    method("log", 0, console_log),
+    method("info", 0, console_log),
+    method("debug", 0, console_log),
+    method("error", 0, console_error),
+    method("warn", 0, console_error),
+    method("trace", 0, console_error)
+]
+
+pub const PERFORMANCE: [Member; 1] = [method("now", 0, performance_now)]
+
+fn performance_now(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.number((clock_nanos() as f64 - vm.born) / 1000000.0)
+}
+
+pub fn print(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, OUTPUT, false, args)?
+}
+
+fn console_log(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, OUTPUT, true, args)?
+}
+
+fn console_error(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    console_write(mut vm, ERRORS, true, args)?
+}
+
+fn console_write(mut vm: Vm, file: usize, formats: bool, args: [Value]) -> Value
+    fails Thrown
+{
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    var used = 0usize
+    if formats && args.len > 1 && args[0].is_string() { used = say_formatted(mut vm, args)? }
+    for i in used..args.len {
+        if i > 0 { vm.say(b" ") }
+        say_shown(mut vm, args[i])?
+    }
+    vm.say(b"\n")
+    let sink = vm.sink
+    match vm.embed.told {
+        Some(told) => told(mut vm, file == ERRORS, sink.text(0))
+        None => put_out(file, sink.text(0))
+    }
+    UNDEFINED
+}
+
+fn say_shown(mut vm: Vm, v: Value)
+    fails Thrown
+{
+    if v.string() is Some(s) { vm.say_text(s)? } else { inspect(mut vm, v)? }
+}
+
+fn say_formatted(mut vm: Vm, args: [Value]) -> usize
+    fails Thrown
+    requires args.len > 0
+    ensures result <= args.len
+{
+    let Some(s) = args[0].string() else { return 0 }
+    let format = vm.chars(s)?
+    var (used, start, i) = (1usize, 0usize, 0usize)
+    while i + 1 < format.len()
+        invariant used >= 1 && used <= args.len
+        decreases format.len() - i
+    {
+        let what = format.at_or(i + 1)
+        if format.at_or(i) != b'%' as u16 ||
+            what != b'%' as u16 &&
+                (used == args.len || what > 127 || !b"sdifjoOc".contains(what as u8))
+        {
+            i += 1
+            continue
+        }
+        vm.say_chars(format.sub(min(start, i), i))
+        i += 2
+        start = i
+        if what == b'%' as u16 { vm.say(b"%"); continue }
+        if used < args.len {
+            say_specified(mut vm, what as u8, args[used])?
+            used += 1
+        }
+    }
+    vm.say_chars(format.sub(min(start, format.len()), format.len()))
+    used
+}
+
+@noinline
+fn say_specified(mut vm: Vm, what: u8, given: Value)
+    fails Thrown
+{
+    var v = given
+    let unknown = Value.number(f64.NAN)
+    match what {
+        b'c' => return
+        b'j' => v = json_stringify(mut vm, UNDEFINED, [v])?
+        b'o' | b'O' => return inspect(mut vm, v)?
+        b's' => {
+            if v.is_object() {
+                let key = vm.names.toString
+                let named = vm.get(v, key)?
+                if named.is_script_function() { v = vm.to_text(v)?.value() }
+            }
+        }
+        b'd' => {
+            if v.is_object() || v.is_symbol() {
+                v = unknown
+            } else if !v.is_bigint() {
+                v = Value.number(vm.to_number(v)?)
+            }
+        }
+        b'i' => {
+            if v.is_object() || v.is_symbol() {
+                v = unknown
+            } else if !v.is_bigint() {
+                v = parse_int(mut vm, UNDEFINED, [v])?
+            }
+        }
+        b'f' => v = if v.is_symbol() { unknown } else { parse_float(mut vm, UNDEFINED, [v])? }
+        _ => {}
+    }
+    say_shown(mut vm, v)?
+}

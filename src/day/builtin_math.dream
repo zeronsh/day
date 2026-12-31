@@ -1,0 +1,175 @@
+use day.calls.{stack_low, too_deep}
+use day.frame.Regs
+use day.iterate.{iterate_close, iterate_next, iterate_open}
+use day.layout.{Gc, Thrown}
+use day.math
+use day.math.{ExactSum, Random}
+use day.native.{Member, arg, called, method, real, tag}
+use day.platform.random_seed
+use day.quick
+use day.throw.{range_error, type_error}
+use day.value.{UNDEFINED, Value}
+use day.vm.Vm
+
+pub const MATH: [Member; 46] = [
+    real("E", 2.718281828459045),
+    real("LN10", 2.302585092994046),
+    real("LN2", 0.6931471805599453),
+    real("LOG10E", 0.4342944819032518),
+    real("LOG2E", 1.4426950408889634),
+    real("PI", 3.141592653589793),
+    real("SQRT1_2", 0.7071067811865476),
+    real("SQRT2", 1.4142135623730951),
+    method("abs", 1, one, quick.MATH_ABS),
+    method("ceil", 1, one, quick.MATH_CEIL),
+    method("floor", 1, one, quick.MATH_FLOOR),
+    method("round", 1, one, quick.MATH_ROUND),
+    method("trunc", 1, one, quick.MATH_TRUNC),
+    method("sqrt", 1, one, quick.MATH_SQRT),
+    method("sign", 1, one, quick.MATH_SIGN),
+    method("fround", 1, one, quick.MATH_FROUND),
+    method("min", 2, extremum, quick.MATH_MIN),
+    method("max", 2, extremum, quick.MATH_MAX),
+    method("imul", 2, math_imul, quick.MATH_IMUL),
+    method("clz32", 1, math_clz32, quick.MATH_CLZ32),
+    method("acos", 1, one, quick.MATH_ACOS),
+    method("acosh", 1, one, quick.MATH_ACOSH),
+    method("asin", 1, one, quick.MATH_ASIN),
+    method("asinh", 1, one, quick.MATH_ASINH),
+    method("atan", 1, one, quick.MATH_ATAN),
+    method("atanh", 1, one, quick.MATH_ATANH),
+    method("atan2", 2, two, quick.MATH_ATAN2),
+    method("cbrt", 1, one, quick.MATH_CBRT),
+    method("expm1", 1, one, quick.MATH_EXPM1),
+    method("cos", 1, one, quick.MATH_COS),
+    method("cosh", 1, one, quick.MATH_COSH),
+    method("exp", 1, one, quick.MATH_EXP),
+    method("f16round", 1, one, quick.MATH_F16ROUND),
+    method("hypot", 2, math_hypot),
+    method("log", 1, one, quick.MATH_LOG),
+    method("log1p", 1, one, quick.MATH_LOG1P),
+    method("log2", 1, one, quick.MATH_LOG2),
+    method("log10", 1, one, quick.MATH_LOG10),
+    method("pow", 2, two, quick.MATH_POW),
+    method("random", 0, math_random, quick.MATH_RANDOM),
+    method("sin", 1, one, quick.MATH_SIN),
+    method("sinh", 1, one, quick.MATH_SINH),
+    method("sumPrecise", 1, math_sum_precise),
+    method("tan", 1, one, quick.MATH_TAN),
+    method("tanh", 1, one, quick.MATH_TANH),
+    tag("Math")
+]
+
+const ONES: [static fn(f64) -> f64; 32] = [
+    math.floor, math.ceil, math.trunc, math.round, math.sqrt, math.abs, math.sign, math.fround,
+    math.f16round, math.acos, math.acosh, math.asin, math.asinh, math.atan, math.atanh, math.cbrt,
+    math.expm1, math.cos, math.cosh, math.exp, math.ln, math.log1p, math.log2, math.log10,
+    math.sin, math.sinh, math.tan, math.tanh, math.abs, math.abs, math.abs, math.abs
+]
+
+fn one(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let which = called(vm) -% quick.MATH_FLOOR
+    let x = vm.to_number(arg(args, 0))?
+    let f = ONES[(which % 32) as usize]
+    Value.number(f(x))
+}
+
+fn two(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let which = called(vm)
+    let x = vm.to_number(arg(args, 0))?
+    let y = vm.to_number(arg(args, 1))?
+    Value.number(if which == quick.MATH_POW {
+        math.pow(x, y)
+    } else {
+        math.atan2(x, y)
+    })
+}
+
+fn math_imul(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let x = vm.to_int32(arg(args, 0))?
+    Value.int(math.imul(x, vm.to_int32(arg(args, 1))?))
+}
+
+fn math_clz32(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.int(math.clz32(vm.to_int32(arg(args, 0))?))
+}
+
+fn extremum(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let largest = called(vm) == quick.MATH_MAX
+    let turn = if largest { 0i32 } else { -1 }
+    var top = i32.MIN
+    var first = 0usize
+    for v in args {
+        if !v.is_int() { break }
+        top = max(top, v.to_int() ^ turn)
+        first += 1
+    }
+    top ^= turn
+    if first == args.len && first > 0 { return Value.int(top) }
+    var best = if first > 0 {
+        top as f64
+    } else if largest {
+        -f64.INFINITY
+    } else {
+        f64.INFINITY
+    }
+    for i in first..args.len {
+        let x = vm.to_number(args[i])?
+        best = if largest { math.greater(best, x) } else { math.lesser(best, x) }
+    }
+    Value.number(best)
+}
+
+fn math_hypot(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    var known = true
+    for v in args { known = known && v.is_number() }
+    Value.number(math.hypot(if known { args } else { numbers_of(mut vm, args)? }))
+}
+
+@cold
+@noinline
+fn numbers_of(mut vm: Vm, args: [Value]) -> [Value]
+    fails Thrown
+{
+    let list = vm.array_of(args)?
+    for (j, v) in args.iter().enumerate() {
+        list.element_put(j as u32, Value.number(vm.to_number(v)?))
+    }
+    Regs { at: list.element(0).at }.values(args.len as u64)
+}
+
+fn math_random(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if vm.random.first | vm.random.second == 0 { vm.random = Random.new(random_seed()) }
+    Value.double(vm.random.next())
+}
+
+fn math_sum_precise(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let items = arg(args, 0)
+    if items.is_nullish() { fail type_error(mut vm, "% is not iterable", items) }
+    var it = iterate_open(mut vm, items)?
+    var sum = ExactSum {}
+    while iterate_next(mut vm, mut it)? is Some(v) {
+        let Some(x) = v.as_number() else {
+            let wrong = type_error(mut vm, "% is not a number", v)
+            fail iterate_close(mut vm, it, wrong)
+        }
+        sum.add(x)
+    }
+    Value.number(sum.total())
+}

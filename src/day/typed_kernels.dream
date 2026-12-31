@@ -1,0 +1,593 @@
+use std.cpu.likely
+use day.bigint.{bigint_equal, bigint_from_i64, bigint_from_u64, bigint_to_u64}
+use day.buffer.{is_big, is_float}
+use day.convert.f64_to_int32
+use day.element.{
+    BIGINT64, BIGUINT64, FLOAT16, FLOAT32, FLOAT64, INT16, INT32, INT8, NEAR, TURN, UINT16, UINT32,
+    UINT8, UINT8_CLAMPED, load_element, load_number, number_in, shift_of, store_number
+}
+use day.layout.Thrown
+use day.raw.{
+    Spot, load, load_lanes, load_nth, move_bytes, place, room, store, store_lanes, words_of
+}
+use day.sort.{Form, RANKED_MOST, sort_bytes, sort_doubles, sort_halves, sort_singles}
+use day.value.{NAN_BITS, TAG_INT, Value}
+use day.vm.Vm
+
+const LANES: usize = 8
+const CHUNK: usize = 128
+
+type Doubles = Simd<f64, LANES>
+type Words = Simd<u64, LANES>
+
+@inline
+fn low_halves(x: Simd<u64, LANES>) -> Simd<u32, LANES> {
+    x.low<4>().view_as<u32, LANES>().evens(x.high<4>().view_as())
+}
+
+@inline
+fn doubles_of_halves(halves: Simd<u16, LANES>) -> Simd<f64, LANES> {
+    let words: Simd<u32, LANES> = halves.to()
+    let size = (words & Simd.splat(0x7fff)) << 13
+    let scaled = size.view_as<f32, LANES>() * Simd.splat(f32.from_bits(0x7780_0000))
+    let whole: Simd<u32, LANES> = Simd.splat(0x7f80_0000)
+    let endless = size.lanes_ge(Simd.splat(0x0f80_0000)) & whole
+    let sign = (words & Simd.splat(0x8000)) << 16
+    let x = (scaled.view_as<u32, LANES>() | endless | sign).view_as<f32, LANES>().to<f64>()
+    x.lanes_eq(x).select(x, Simd.splat(f64.NAN))
+}
+
+@inline
+fn halves_of_doubles(x: Simd<f64, LANES>) -> Simd<u16, LANES> {
+    let sound = x.lanes_eq(x)
+    let size = sound.select(x.abs().min(Simd.splat(65536.0)), Simd.splat(98304.0))
+    let power: Simd<u64, LANES> = size.view_as() & Simd.splat(0x7ff0_0000_0000_0000)
+    let least: Simd<f64, LANES> = Simd.splat(0.00006103515625)
+    let coarse = power.view_as<f64, LANES>().max(least) * Simd.splat(4398046511104.0)
+    let scaled = (size + coarse - coarse) * Simd.splat(f64.from_bits(0x38f0_0000_0000_0000))
+    let sign = sound.view_as<u64, LANES>() & x.view_as() & Simd.splat(1 << 63)
+    let signed = (scaled.view_as<u64, LANES>() | sign).view_as<f64, LANES>()
+    let bits: Simd<u32, LANES> = signed.to<f32>().view_as()
+    (bits >> 13 & Simd.splat(0x7fff) | bits >> 16 & Simd.splat(0x8000)).to()
+}
+
+@cold
+@noinline
+fn wrapped_each(x: Doubles) -> Doubles {
+    var each = x.to_array()
+    for i in 0..LANES { each[i] = f64_to_int32(each[i]) as f64 }
+    Simd.load(each)
+}
+
+@noinline
+fn to_doubles(mut to: [f64], from: u64, elem: u8) {
+    let shift = shift_of(elem)
+    var i = 0usize
+    while to.len - i >= LANES
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        let at = from +% ((i as u64) << shift)
+        let x: Doubles = match elem {
+            INT8 => load_lanes<i8, LANES>(at).to()
+            UINT8 | UINT8_CLAMPED => load_lanes<u8, LANES>(at).to()
+            INT16 => load_lanes<i16, LANES>(at).to()
+            UINT16 => load_lanes<u16, LANES>(at).to()
+            INT32 => load_lanes<i32, LANES>(at).to()
+            UINT32 => load_lanes<u32, LANES>(at).to()
+            FLOAT16 => doubles_of_halves(load_lanes<u16, LANES>(at))
+            FLOAT32 => load_lanes<f32, LANES>(at).to()
+            _ => load_lanes<f64, LANES>(at)
+        }
+        x.store(mut to[i..])
+        i += LANES
+    }
+    let left = to.len - i
+    if left == 0 { return }
+    var (rest, out) = ([0u64; LANES], [0.0f64; LANES])
+    move_bytes(room(mut rest), from +% ((i as u64) << shift), left << shift)
+    to_doubles(mut out, room(mut rest), elem)
+    to[i..].copy_from(out[..left])
+}
+
+fn from_doubles(to: u64, elem: u8, from: [f64]) {
+    let shift = shift_of(elem)
+    var i = 0usize
+    while from.len - i >= LANES
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let x = Doubles.load(from[i..])
+        let at = to +% ((i as u64) << shift)
+        if elem == FLOAT64 {
+            store_lanes(at, x)
+        } else if elem == FLOAT32 {
+            store_lanes(at, x.to<f32>())
+        } else if elem == FLOAT16 {
+            store_lanes(at, halves_of_doubles(x))
+        } else {
+            let whole = if elem == UINT8_CLAMPED {
+                let none: Doubles = Simd.splat(0.0)
+                x.lanes_gt(none).select(x.min(Simd.splat(255.0)), none)
+            } else if likely(x.abs().lanes_lt(Simd.splat(NEAR)).all()) {
+                x.trunc()
+            } else {
+                wrapped_each(x)
+            }
+            let turned: Words = (whole + Simd.splat(TURN)).view_as()
+            store_low(at, shift, low_halves(turned))
+        }
+        i += LANES
+    }
+    let left = from.len - i
+    if left == 0 { return }
+    var (rest, more) = ([0u64; LANES], [0.0f64; LANES])
+    more[..left].copy_from(from[i..])
+    from_doubles(room(mut rest), elem, more)
+    move_bytes(to +% ((i as u64) << shift), room(mut rest), left << shift)
+}
+
+@inline
+fn store_twice(to: u64, shift: u32, x: Simd<u32, LANES>, y: Simd<u32, LANES>) {
+    if shift == 2 {
+        store_lanes(to, x)
+        store_lanes(to +% 32, y)
+        return
+    }
+    let halves = x.view_as<u16, 16>().evens(y.view_as())
+    if shift == 1 { store_lanes(to, halves) } else { store_lanes(to, halves.to<u8>()) }
+}
+
+@inline
+fn store_low(to: u64, shift: u32, x: Simd<u32, LANES>) {
+    match shift {
+        0 => store_lanes(to, x.to<u8>())
+        1 => store_lanes(to, x.to<u16>())
+        _ => store_lanes(to, x)
+    }
+}
+
+pub fn same_bits(to: u8, from: u8) -> bool {
+    if to == from { return true }
+    match to {
+        INT8 | UINT8 => from <= UINT8_CLAMPED
+        UINT8_CLAMPED => from == UINT8
+        INT16 | UINT16 => from == INT16 || from == UINT16
+        INT32 | UINT32 => from == INT32 || from == UINT32
+        BIGINT64 | BIGUINT64 => is_big(from)
+        _ => false
+    }
+}
+
+pub fn elems_copy(to: u64, into: u8, from: u64, elem: u8, n: usize) {
+    if same_bits(into, elem) { return move_bytes(to, from, n << shift_of(elem)) }
+    var chunk = [0.0; CHUNK]
+    var i = 0usize
+    while i < n
+        decreases n - i
+    {
+        let m = min(CHUNK, n - i)
+        to_doubles(mut chunk[..m], from +% ((i as u64) << shift_of(elem)), elem)
+        from_doubles(to +% ((i as u64) << shift_of(into)), into, chunk[..m])
+        i += m
+    }
+}
+
+fn bigs_into(to: u64, from: [Value]) -> usize
+    ensures result <= from.len
+{
+    for i in 0..from.len {
+        if !from[i].is_bigint() { return i }
+        store(to +% i as u64 *% 8, bigint_to_u64(from[i]))
+    }
+    from.len
+}
+
+pub fn from_values(to: u64, elem: u8, from: [Value]) -> usize
+    ensures result <= from.len
+{
+    if is_big(elem) { return bigs_into(to, from) }
+    let (at, shift) = (place(from), shift_of(elem))
+    let tags: Words = Simd.splat(TAG_INT)
+    var i = 0usize
+    if elem < FLOAT16 && elem != UINT8_CLAMPED {
+        while from.len - i >= 2 * LANES
+            invariant i <= from.len
+            decreases from.len - i
+        {
+            let source = at +% i as u64 *% 8
+            let (x, y): (Words, Words) = (load_lanes(source), load_lanes(source +% 64))
+            let both = x & y
+            if (both.low<4>() & both.high<4>() & tags.low()).lanes_ne(tags.low()).any() { break }
+            store_twice(to +% ((i as u64) << shift), shift, low_halves(x), low_halves(y))
+            i += 2 * LANES
+        }
+        while i < from.len && from[i].bits >= TAG_INT
+            invariant i <= from.len
+            decreases from.len - i
+        {
+            let at = to +% ((i as u64) << shift)
+            match shift {
+                0 => store(at, from[i].bits as u8)
+                1 => store(at, from[i].bits as u16)
+                _ => store(at, from[i].bits as u32)
+            }
+            i += 1
+        }
+        if i == from.len { return i }
+    }
+    numbers_into(to, elem, from, i)
+}
+
+fn numbers_into(to: u64, elem: u8, from: [Value], done: usize) -> usize
+    requires done <= from.len
+    ensures result <= from.len
+{
+    let shift = shift_of(elem)
+    var i = done
+    var chunk = [0.0; CHUNK]
+    while i < from.len
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let most = min(CHUNK, from.len - i)
+        let m = doubles_into(mut chunk[..most], from[i..i + most])
+        from_doubles(to +% ((i as u64) << shift), elem, chunk[..m])
+        i += m
+        if m < most { break }
+    }
+    i
+}
+
+@noinline
+fn doubles_into(mut to: [f64], from: [Value]) -> usize
+    requires to.len == from.len
+    ensures result <= from.len && to.len == old(to.len)
+{
+    let words = words_of(from)
+    let tags: Words = Simd.splat(TAG_INT)
+    var i = 0usize
+    while from.len - i >= LANES
+        invariant i <= from.len && to.len == old(to.len)
+        decreases from.len - i
+    {
+        let x = Words.load(words[i..])
+        let tagged = x & tags
+        if tagged.lanes_eq(Simd.splat(0)).any() { break }
+        let whole: Words = low_halves(x).view_as<i32, LANES>().to<f64>().view_as()
+        let both: Doubles = tagged.lanes_eq(tags).select(whole, x + tags).view_as()
+        both.store(mut to[i..])
+        i += LANES
+    }
+    while i < from.len && from[i].is_number()
+        invariant i <= from.len && to.len == old(to.len)
+        decreases from.len - i
+    {
+        to[i] = number_in(from[i], TAG_INT)
+        i += 1
+    }
+    i
+}
+
+fn boxed(mut words: [u64], from: [f64], float: bool)
+    requires words.len == from.len
+{
+    let tags: Words = Simd.splat(TAG_INT)
+    var i = 0usize
+    while from.len - i >= LANES
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let x = Doubles.load(from[i..])
+        let low: Words = (x + Simd.splat(TURN)).view_as()
+        let whole = low & Simd.splat(0xffff_ffff) | tags
+        let far = x.lanes_ge(Simd.splat(2147483648.0)).view_as<u64, LANES>()
+        let sound = x.lanes_eq(x).view_as<u64, LANES>()
+        let apart = sound.select(x.view_as(), Simd.splat(NAN_BITS)) - tags
+        (if float { apart } else { far.select(apart, whole) }).store(mut words[i..])
+        i += LANES
+    }
+    for j in i..from.len {
+        words[j] = (if float { Value.double(from[j]) } else { Value.number(from[j]) }).bits
+    }
+}
+
+fn small_boxed(mut to: [u64], from: u64, elem: u8) {
+    let (tags, shift): (Words, u32) = (Simd.splat(TAG_INT), shift_of(elem))
+    var i = 0usize
+    while to.len - i >= LANES
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        let at = from +% ((i as u64) << shift)
+        let x: Simd<u32, LANES> = match elem {
+            INT8 => load_lanes<i8, LANES>(at).to<i32>().view_as()
+            INT16 => load_lanes<i16, LANES>(at).to<i32>().view_as()
+            UINT16 => load_lanes<u16, LANES>(at).to()
+            INT32 => load_lanes(at)
+            _ => load_lanes<u8, LANES>(at).to()
+        }
+        (x.to<u64>() | tags).store(mut to[i..])
+        i += LANES
+    }
+    let left = to.len - i
+    if left == 0 { return }
+    var (rest, out) = ([0u64; LANES], [0u64; LANES])
+    move_bytes(room(mut rest), from +% ((i as u64) << shift), left << shift)
+    small_boxed(mut out, room(mut rest), elem)
+    to[i..].copy_from(out[..left])
+}
+
+pub fn to_values(mut to: [Value], from: u64, elem: u8) {
+    if elem < FLOAT16 && elem != UINT32 {
+        return small_boxed(mut Spot { at: room(mut to) }.items<u64>(to.len), from, elem)
+    }
+    var chunk = [0.0; CHUNK]
+    var i = 0usize
+    while i < to.len
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        let m = min(CHUNK, to.len - i)
+        to_doubles(mut chunk[..m], from +% ((i as u64) << shift_of(elem)), elem)
+        boxed(mut Spot { at: room(mut to[i..]) }.items<u64>(m), chunk[..m], is_float(elem))
+        i += m
+    }
+}
+
+pub fn elems_have_nan(at: u64, elem: u8, n: usize) -> bool {
+    var chunk = [0.0; CHUNK]
+    var i = 0usize
+    while i < n
+        decreases n - i
+    {
+        let m = min(CHUNK, n - i)
+        to_doubles(mut chunk[..m], at +% ((i as u64) << shift_of(elem)), elem)
+        if any_nan(chunk[..m]) { return true }
+        i += m
+    }
+    false
+}
+
+@inline
+fn any_nan(from: [f64]) -> bool {
+    var i = 0usize
+    while from.len - i >= LANES
+        invariant i <= from.len
+        decreases from.len - i
+    {
+        let x = Doubles.load(from[i..])
+        if x.lanes_ne(x).any() { return true }
+        i += LANES
+    }
+    from[i..].iter().any(|f| f != f)
+}
+
+pub fn fill(mut to: [u8], shift: u32, bits: u64) {
+    let x = match shift {
+        0 => bits % 0x100 * 0x0101_0101_0101_0101
+        1 => bits % 0x1_0000 * 0x0001_0001_0001_0001
+        2 => bits % 0x1_0000_0000 * 0x0000_0001_0000_0001
+        _ => bits
+    }
+    if x == x % 0x100 *% 0x0101_0101_0101_0101 { return to.fill(x as u8) }
+    let wide: Simd<u8, 32> = Simd<u64, 4>.splat(x).view_as()
+    var i = 0usize
+    while to.len - i >= 32
+        invariant i <= to.len
+        decreases to.len - i
+    {
+        wide.store(mut to[i..])
+        i += 32
+    }
+    if i == to.len { return }
+    if i > 0 { return wide.store(mut to[to.len - 32..]) }
+    for j in 0..to.len { to[j] = (x >> (j % 8 * 8) as u32) as u8 }
+}
+
+pub struct Pattern {
+    pub bits: u64 = 0
+    pub mask: u64 = u64.MAX
+    pub possible: bool = false
+    pub nan: bool = false
+}
+
+pub fn pattern_for(mut vm: Vm, elem: u8, v: Value) -> Pattern
+    fails Thrown
+{
+    var x = [0u64]
+    let at = room(mut x)
+    if is_big(elem) {
+        if !v.is_bigint() { return Pattern {} }
+        x[0] = bigint_to_u64(v)
+        let back = load_element(mut vm, at, elem)?
+        return Pattern { bits: x[0], possible: bigint_equal(back, v) }
+    }
+    let Some(f) = v.as_number() else { return Pattern {} }
+    if f != f { return Pattern { nan: is_float(elem) } }
+    store_number(at, elem, v)
+    let back = load_number(at, elem).as_number() else { f64.NAN }
+    let mask = if f == 0.0 && is_float(elem) {
+        ~(1u64 << ((8 << shift_of(elem)) - 1) as u32)
+    } else {
+        u64.MAX
+    }
+    Pattern { bits: load<u64>(at), mask, possible: back == f }
+}
+
+type Bytes = Simd<u8, 32>
+
+const BLOCK: usize = 128
+
+@inline
+fn hits<T: Int + Copy, const N: usize>(at: u64, masks: Bytes, all: Bytes) -> Bytes
+    requires 0 < N && N <= 32
+{
+    let wanted: Simd<T, N> = all.view_as()
+    (load_lanes<T, N>(at) & masks.view_as()).lanes_eq(wanted).view_as()
+}
+
+@inline
+fn block_hits<T: Int + Copy, const N: usize>(at: u64, masks: Bytes, all: Bytes) -> bool
+    requires 0 < N && N <= 32
+{
+    let (a, b) = (hits<T, N>(at, masks, all), hits<T, N>(at +% 32, masks, all))
+    let (c, d) = (hits<T, N>(at +% 64, masks, all), hits<T, N>(at +% 96, masks, all))
+    (a | b | c | d).any()
+}
+
+const LOOKED_AT_ONE_BY_ONE: usize = 12
+
+fn few_find<U: Int + Copy>(at: u64, n: usize, p: Pattern, last: bool) -> usize?
+    ensures result is Some(i) implies i < n
+{
+    let (mask, bits) = (U.wrap_from(p.mask), U.wrap_from(p.bits & p.mask))
+    var left = n
+    while left > 0
+        invariant left <= n
+        decreases left
+    {
+        let i = if last { left - 1 } else { n - left }
+        if load_nth<U>(at, i as u64) & mask == bits { return Some(i) }
+        left -= 1
+    }
+    None
+}
+
+pub fn elems_find(at: u64, shift: u32, n: usize, p: Pattern, last: bool = false) -> usize?
+    requires shift <= 3
+    ensures result is Some(i) implies i < n
+{
+    if n <= LOOKED_AT_ONE_BY_ONE {
+        return match shift {
+            0 => few_find<u8>(at, n, p, last)
+            1 => few_find<u16>(at, n, p, last)
+            2 => few_find<u32>(at, n, p, last)
+            _ => few_find<u64>(at, n, p, last)
+        }
+    }
+    let wide = shift * 8 % 32
+    let spread = [0x0101_0101_0101_0101u64, 0x0001_0001_0001_0001, 0x1_0000_0001, 1][shift as usize]
+    let low = u64.MAX >> [56u32, 48, 32, 0][shift as usize]
+    let mask = (p.mask & low) *% spread
+    let masks: Bytes = Simd<u64, 4>.splat(mask).view_as()
+    let all: Bytes = Simd<u64, 4>.splat((p.bits & low) *% spread & mask).view_as()
+    let size = n << shift
+    var blocks = size / BLOCK
+    var block = at +% if last { size as u64 -% BLOCK as u64 } else { 0 }
+    let step = if last { 0 -% BLOCK as u64 } else { BLOCK as u64 }
+    while blocks > 0
+        invariant blocks <= size / BLOCK
+        decreases blocks
+    {
+        let found = match shift {
+            0 => block_hits<u8, 32>(block, masks, all)
+            1 => block_hits<u16, 16>(block, masks, all)
+            2 => block_hits<u32, 8>(block, masks, all)
+            _ => block_hits<u64, 4>(block, masks, all)
+        }
+        if found { break }
+        block +%= step
+        blocks -= 1
+    }
+    let done = min((size / BLOCK - blocks) * BLOCK, size)
+    var (from, to) = if last { (0, size - done) } else { (done, size) }
+    while from < to
+        invariant from <= to && to <= size
+        decreases to - from
+    {
+        let some = min(to - from, 32)
+        let start = if last { to - some } else { from }
+        var rest = [0u64; 4]
+        var part = at +% start as u64
+        if some < 32 {
+            move_bytes(room(mut rest), part, some)
+            part = room(mut rest)
+        }
+        let found = match shift {
+            0 => hits<u8, 32>(part, masks, all)
+            1 => hits<u16, 16>(part, masks, all)
+            2 => hits<u32, 8>(part, masks, all)
+            _ => hits<u64, 4>(part, masks, all)
+        }
+        let bits = found.mask() & (u32.MAX >> (32 - some as u32) % 32)
+        if bits != 0 {
+            let place = if last { 31 - bits.leading_zeros() } else { bits.trailing_zeros() }
+            let i = (start + place as usize) >> shift
+            return if i < n { Some(i) } else { None }
+        }
+        if last { to = start } else { from += some }
+    }
+    None
+}
+
+pub fn elems_turned(to: u64, from: u64, shift: u32, n: usize) {
+    let size = n << shift
+    if size < 32 {
+        move_bytes(to, from, size)
+        return elems_reverse(to, shift, n)
+    }
+    let steps: Simd<u8, 16> = Simd.steps()
+    let turn = steps ^ Simd.splat(15 ^ ((1u8 << shift % 8) - 1))
+    let turns = turn.join<32>(turn)
+    var i = 0usize
+    while i < size
+        decreases size - i
+    {
+        let at = min(i, size - 32)
+        let x = load_lanes<u8, 32>(from +% (size - 32 - at) as u64).lookup(turns)
+        store_lanes(to +% at as u64, x.high<16>().join<32>(x.low<16>()))
+        i += 32
+    }
+}
+
+pub fn elems_reverse(at: u64, shift: u32, n: usize) {
+    let steps: Simd<u8, 16> = Simd.steps()
+    let turn = steps ^ Simd.splat(15 ^ ((1u8 << shift % 8) - 1))
+    let turns = turn.join<32>(turn)
+    var (from, to) = (at, at +% ((n as u64) << shift))
+    while to -% from >= 64
+        decreases to -% from
+    {
+        let (a, b) = (
+            load_lanes<u8, 32>(from).lookup(turns),
+            load_lanes<u8, 32>(to -% 32).lookup(turns)
+        )
+        store_lanes(from, b.high<16>().join<32>(b.low<16>()))
+        store_lanes(to -% 32, a.high<16>().join<32>(a.low<16>()))
+        from +%= 32
+        to -%= 32
+    }
+    let left = (to -% from) as usize
+    var rest = [0u64; 16]
+    let middle = room(mut rest) +% 32
+    move_bytes(middle, from, min(left, 64))
+    let (a, b) = (
+        load_lanes<u8, 32>(middle).lookup(turns),
+        load_lanes<u8, 32>(middle +% 32).lookup(turns)
+    )
+    store_lanes(middle, b.high<16>().join<32>(b.low<16>()))
+    store_lanes(middle +% 32, a.high<16>().join<32>(a.low<16>()))
+    move_bytes(from, middle +% 64 -% min(left, 64) as u64, min(left, 64))
+}
+
+fn form_of(elem: u8) -> Form {
+    match elem {
+        INT8 | INT16 | INT32 | BIGINT64 => Signed
+        FLOAT16 | FLOAT32 | FLOAT64 => Float
+        _ => Unsigned
+    }
+}
+
+pub fn elems_sort(at: u64, elem: u8, n: usize, mut scratch: [i64]) {
+    let held = scratch.len * 8 >> shift_of(elem)
+    if n > RANKED_MOST && held < n && shift_of(elem) != 0 { return }
+    let (to, spare) = (Spot { at }, Spot { at: room(mut scratch) })
+    let form = form_of(elem)
+    match shift_of(elem) {
+        0 => sort_bytes(mut to.items<u8>(n), form)
+        1 => sort_halves(mut to.items<i16>(n), form, mut spare.items<i16>(held))
+        2 => sort_singles(mut to.items<i32>(n), form, mut spare.items<i32>(held))
+        _ => sort_doubles(mut to.items<i64>(n), form, mut spare.items<i64>(held))
+    }
+}

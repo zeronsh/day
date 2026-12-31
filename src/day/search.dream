@@ -1,0 +1,218 @@
+use day.near.{lanes_at, load_at, place}
+use std.cpu.before_avx
+
+pub const NOWHERE: u64 = u32.MAX as u64
+
+@inline
+pub fn same_near(a: u64, b: u64, n: u64) -> bool {
+    if before_avx() { same_by<16>(a, b, n) } else { same_by<32>(a, b, n) }
+}
+
+@inline
+fn same_by<const N: usize>(a: u64, b: u64, n: u64) -> bool
+    requires N > 0 && N <= 32
+{
+    var i = 0u64
+    loop
+        decreases n -| i
+    {
+        let same = lanes_at<u8, N>(a +% i).lanes_eq(lanes_at<u8, N>(b +% i)).mask()
+        let left = n -| i
+        if left <= N as u64 { return same as u64 | u64.MAX << (left % 64) as u32 == u64.MAX }
+        if same != u32.MAX >> (32 -% N as u32) { return false }
+        i +|= N as u64
+    }
+}
+
+@inline
+fn lanes_of<const W: usize>(at: u64) -> Simd<u8, 32> {
+    if before_avx() {
+        let half = apart_of<W>(at)
+        return half.join(half)
+    }
+    if W == 1 { return Simd.splat(load_at<u8>(at)) }
+    Simd<u16, 16>.splat(load_at<u16>(at)).view_as()
+}
+
+@inline
+fn apart_of<const W: usize>(at: u64) -> Simd<u8, 16> {
+    if W == 1 {
+        return Simd<u8, 16>.splat(0).with_lane(0, load_at<u8>(at)).lookup(Simd.splat(0))
+    }
+    let one = Simd<u16, 8>.splat(0).with_lane(0, load_at<u16>(at))
+    one.view_as<u8, 16>().lookup(Simd<u16, 8>.splat(0x100).view_as())
+}
+
+@inline
+fn are<const W: usize>(at: u64, all: Simd<u8, 32>) -> Simd<u8, 32> {
+    let v = lanes_at<u8, 32>(at)
+    if W == 1 { return v.lanes_eq(all) }
+    v.view_as<u16, 16>().lanes_eq(all.view_as<u16, 16>()).view_as()
+}
+
+@inline
+pub fn all_units(unit: u32, wide: bool) -> Simd<u8, 32> {
+    if wide { Simd<u16, 16>.splat(unit as u16).view_as() } else { Simd.splat(unit as u8) }
+}
+
+@inline
+pub fn same_units(at: u64, all: Simd<u8, 32>, wide: bool) -> u32 {
+    (if wide { are<2>(at, all) } else { are<1>(at, all) }).mask()
+}
+
+macro ends(i: Tokens) -> Code {
+    let (text, gap) = (Code.ident("text"), Code.ident("gap"))
+    let (first, last) = (Code.ident("first"), Code.ident("last"))
+    quote { are<W>($text +% $i, $first) & are<W>($text +% $i +% $gap, $last) }
+}
+
+pub const FIRSTS: u32 = 0x5555_5555
+
+@inline
+pub fn first_near<const W: usize>(text: u64, n: u64, wanted: u64, w: u64, from: u64) -> u64
+    ensures result == NOWHERE || result >= from
+{
+    let gap = w -% W as u64
+    let (first, last) = (lanes_of<W>(wanted), lanes_of<W>(wanted +% gap))
+    let end = n -| w +| 1
+    var i = from
+    while i < end
+        invariant i >= from
+        decreases end -| i
+    {
+        var bits = (ends! { i }).mask()
+        if W == 2 { bits &= FIRSTS }
+        while bits != 0 {
+            let at = i +| bits.trailing_zeros() as u64
+            if at >= end { return NOWHERE }
+            if gap == 0 || same_near(text +% at, wanted, w) { return at }
+            bits &= bits -% 1
+        }
+        i +|= 32
+        while end -| i >= 128
+            invariant i >= from
+            decreases end -| i
+        {
+            let near = ends! { i } | ends! { i +% 32 }
+            if (near | ends! { i +% 64 } | ends! { i +% 96 }).any() { break }
+            i +|= 128
+        }
+    }
+    NOWHERE
+}
+
+@inline
+pub fn last_near<const W: usize>(text: u64, n: u64, wanted: u64, w: u64) -> u64 {
+    let gap = w -% W as u64
+    let (first, last) = (lanes_of<W>(wanted), lanes_of<W>(wanted +% gap))
+    var end = n -| w +| W as u64
+    while end > 0
+        decreases end
+    {
+        let from = end -| 32
+        var bits = (ends! { from }).mask() & u32.MAX >> (32 -% (end - from) as u32) % 32
+        if W == 2 { bits &= FIRSTS }
+        while bits != 0 {
+            let high = 31 -% bits.leading_zeros()
+            if same_near(text +% from +% high as u64, wanted, w) { return from +% high as u64 }
+            bits &= ~(1u32 << high % 32)
+        }
+        end = from
+    }
+    NOWHERE
+}
+
+pub const STARTS: u8 = 0
+pub const ENDS: u8 = 1
+pub const HOLDS: u8 = 2
+pub const FIRST: u8 = 3
+pub const LAST: u8 = 4
+pub const WIDENED: u64 = 16
+
+@inline
+fn clear_of(text: u64, n: u64, wanted: u64, from: u64) -> u64 {
+    let all = lanes_of<2>(wanted)
+    var i = from
+    while n -| i >= 128
+        decreases n -| i
+    {
+        let near = are<2>(text +% i, all) | are<2>(text +% i +% 32, all)
+        if (near | are<2>(text +% i +% 64, all) | are<2>(text +% i +% 96, all)).any() { break }
+        i +|= 128
+    }
+    i
+}
+
+@noinline
+pub fn near_wide(how: u8, text: u64, n: u64, wanted: u64, w: u64, from: u64, widens: bool) -> u64 {
+    var room: [u16; 16] = [0; 16]
+    var wanted = wanted
+    if widens {
+        lanes_at<u8, 16>(wanted).to<u16>().store(mut room)
+        wanted = place(room)
+    }
+    let (n, w, from) = (n *% 2, w *% 2, from *% 2)
+    let at = if how <= ENDS {
+        let at = if how == ENDS { n -% w } else { from }
+        if same_near(text +% at, wanted, w) { at } else { NOWHERE }
+    } else if how == LAST {
+        last_near<2>(text, n, wanted, w)
+    } else {
+        let from = if w == 2 { clear_of(text, n, wanted, from) } else { from }
+        first_near<2>(text, n, wanted, w, from)
+    }
+    if at == NOWHERE { NOWHERE } else { at / 2 }
+}
+
+const SPREAD: usize = 32
+const LONGEST: usize = 71
+
+fn alike(a: u64, b: u64, n: usize) -> bool {
+    let (short, long) = (same_by<16>(a, b, n as u64), same_by<32>(a, b, n as u64))
+    expect short == long
+    short
+}
+
+test "bytes are compared up to the length asked for, wherever they lie" {
+    var a = [0u8; 160]
+    for i in 0..a.len { a[i] = (i * 37) as u8 }
+    for n in 0..LONGEST {
+        for from in 0..SPREAD {
+            let to = (from * 7 + n) % SPREAD
+            var b = [0u8; 160]
+            for i in 0..b.len {
+                let inside = i >= to && i < to + n
+                b[i] = a[(i + from + a.len - to) % a.len] ^ if inside { 0 } else { 0x80 }
+            }
+            let (x, y) = (place(a) +% from as u64, place(b) +% to as u64)
+            expect alike(x, y, n)
+            for i in 0..n {
+                let bit = 1u8 << ((i + from) % 8) as u32
+                b[to + i] ^= bit
+                expect !alike(x, y, n)
+                b[to + i] ^= bit
+            }
+        }
+    }
+}
+
+test "every byte is like itself only" {
+    var (a, b) = ([0u8; SPREAD], [0u8; SPREAD])
+    for i in 0..256 {
+        for k in 0..256 {
+            a[0] = i as u8
+            b[0] = k as u8
+            expect alike(place(a), place(b), 1) == (i == k)
+        }
+    }
+}
+
+test "every unit is spread over all lanes" {
+    for unit in 0..0x10000 {
+        let units = [unit as u16]
+        let wide: Simd<u8, 16> = Simd<u16, 8>.splat(unit as u16).view_as()
+        expect apart_of<2>(place(units)).lanes_eq(wide).all()
+        let narrow = Simd<u8, 16>.splat(unit as u8)
+        expect unit > 0xff || apart_of<1>(place(units)).lanes_eq(narrow).all()
+    }
+}

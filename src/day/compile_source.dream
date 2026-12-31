@@ -1,0 +1,195 @@
+use day.ast.FuncKind
+use day.resolve.BindingId
+use day.resolve.FnId
+use day.names.Name
+use day.compiler.{Compiler, generate}
+use day.names.Names
+use day.raw.{here, place, top}
+use day.parser.{Form, Options, parse, parse_again}
+use day.resolve.{EnvId, Resolver, World}
+use day.unit.{
+    EVAL_FIELD_INIT, EVAL_NEW_TARGET, EVAL_STRICT, EVAL_SUPER_CALL, EVAL_SUPER_PROPERTY, EvalScope,
+    FRESH, Free, Told, Unit
+}
+
+const NODE_WEIGHT: usize = 36
+pub const LAZY_FROM: usize = 4096
+
+pub struct Compiled {
+    pub from: usize
+    pub done: usize
+    pub unit: Unit
+    pub names: Names
+    pub rest: Compiler? = None
+    pub first: usize = 0
+    pub last: usize = 0
+}
+
+impl Compiled {
+    pub fn text(self, at: u32) -> [u8] {
+        if at < FRESH { return self.names.bytes(Name { at }) }
+        if self.unit.texts.at((at - FRESH) as usize) is Some(text) {
+            self.names.text(text)
+        } else {
+            []
+        }
+    }
+
+    pub fn weight(self) -> usize {
+        if self.rest is Some(c) { c.r.tree.nodes.len * NODE_WEIGHT } else { 0 }
+    }
+
+    @noinline
+    pub fn one_more(mut self, f: u32, stack: usize)
+        needs Alloc, World
+        fails Refused
+    {
+        match mut self.rest {
+            Some(c) => {
+                swap(mut c.unit, mut self.unit)
+                swap(mut c.r.tree.names, mut self.names)
+                c.r.floor = here() -| stack
+                c.one_more(FnId { at: f })
+                swap(mut c.r.tree.names, mut self.names)
+                swap(mut c.unit, mut self.unit)
+                if c.refused is Some(e) {
+                    fail Refused { pos: e.pos, message: e.message.bytes().to_vec() }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+pub struct Refused {
+    pub pos: u32
+    pub message: Vec<u8>
+}
+
+fn close(move c: Compiler) -> Compiled
+    needs Alloc
+{
+    var c = move c
+    let (from, to) = (place(c.r.tree.nodes) as usize, c.first)
+    let first = c.first
+    let done = if c.r.tree.names.is_within(from, to) { 0 } else { to -| from }
+    let waits = c.unit.waiting.len != 0 && !c.r.module && !c.r.again
+    let last = if waits && c.r.lies_before(c.last) {
+        top()
+    } else {
+        c.last
+    }
+    if !waits {
+        return Compiled { unit: move c.unit, names: move c.r.tree.names, from, done, first, last }
+    }
+    let names = replace(mut c.r.tree.names, Names.new([]))
+    Compiled {
+        unit: move c.unit
+        names: move names
+        from
+        done
+        first
+        last
+        rest: Some(Compiler.new(move c.r))
+    }
+}
+
+fn finish(
+    move r: Resolver,
+    root: FnId,
+    move given: Vec<BindingId> = [],
+    name: Name = Name {}
+) -> Compiled
+    needs Alloc
+    fails Refused
+{
+    let c = generate(move r, root, move given, name) catch {
+        e => fail Refused { pos: e.pos, message: e.message.bytes().to_vec() }
+    }
+    close(move c)
+}
+
+pub fn compile(text: [u8], options: Options = Options {}, whole: bool = false) -> Compiled from (text, Alloc)
+    needs Alloc, World
+    fails Refused
+{
+    let tree = parse(text, options) catch {
+        e => fail Refused { pos: e.pos, message: move e.message }
+    }
+    var r = Resolver.new(move tree, options.stack, options.ground)
+    r.defers = !whole && text.len >= LAZY_FROM
+    r.defers_late = !whole
+    var root = r.resolve_program(EnvId {})
+    if options.goal == FunctionBody { root = r.fn_of[r.tree.root.at as usize + 1] }
+    finish(move r, root)?
+}
+
+pub struct Inside {
+    pub form: Form
+    pub host: FuncKind
+    pub free: [Free]
+    pub upvalues: usize
+    pub known: [u32] = []
+}
+
+pub fn compile_waiting(
+    text: [u8],
+    inside: Inside,
+    told: Told,
+    stack: usize,
+    ground: usize = 0
+) -> Compiled from (text, inside, Alloc)
+    needs Alloc
+    fails Refused
+{
+    let tree = parse_again(text, inside.form, inside.known, stack, ground) catch {
+        e => fail Refused { pos: e.pos, message: move e.message }
+    }
+    let func = tree.root
+    var given: Vec<BindingId> = []
+    var r = Resolver.new(move tree, stack, ground)
+    let out = r.rebuild_outside(inside.free, inside.upvalues, inside.host, told)
+    r.module = inside.form.module
+    r.known = inside.known
+    let f = r.resolve_function(func, out.env, out.parent, out.itself)
+    let name = r.tree.names.intern(inside.form.name)
+    given.extend(out.given)
+    finish(move r, f, move given, name)?
+}
+
+pub fn compile_eval(
+    text: [u8],
+    scope: EvalScope,
+    told: Told,
+    stack: usize,
+    ground: usize = 0
+) -> Compiled from (text, Alloc)
+    needs Alloc, World
+    fails Refused
+{
+    var names: Vec<[u8]> = []
+    for p in scope.privates { names.push(told.of(p.name)) }
+    let tree = parse(text, Options {
+        goal: Eval
+        strict: scope.modes & EVAL_STRICT != 0
+        allow_new_target: scope.modes & EVAL_NEW_TARGET != 0
+        allow_super_prop: scope.modes & EVAL_SUPER_PROPERTY != 0
+        allow_super_call: scope.modes & EVAL_SUPER_CALL != 0
+        in_class_field: scope.modes & EVAL_FIELD_INIT != 0
+        private_names: names
+        stack
+        ground
+    }) catch { e => fail Refused { pos: e.pos, message: move e.message } }
+    var r = Resolver.new(move tree, stack, ground)
+    r.defers = text.len >= LAZY_FROM
+    let outer = r.rebuild_scope(scope, told)
+    let taken = r.hoist_conflict(outer)
+    if taken.is_some() {
+        var message = b"Identifier '".to_vec()
+        message.extend(r.tree.name_bytes(taken))
+        message.extend(b"' has already been declared")
+        fail Refused { pos: 0, message: move message }
+    }
+    let root = r.resolve_program(outer)
+    finish(move r, root)?
+}

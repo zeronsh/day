@@ -1,0 +1,125 @@
+use day.array_change.TRIM_LEAST
+use day.bytecode.Ins
+use day.calls.op_call_instead
+use day.frame.{Regs, Slot, kind_and_flags}
+use day.layout.{
+    Thrown, ARRAY, Gc, IS_PROTO, NON_EXTENSIBLE, OWN_ELEMENTS, Object, PROXY, SLOW_ELEMENTS
+}
+use day.property.{grown_by, op_barrier_at}
+use std.cpu.unlikely
+use day.step
+use day.step.{go, jump, op, slow_past}
+use day.value.{EMPTY, FALSE, TRUE, Value}
+use day.vm.Vm
+
+const KINDS: u32 = 0x1ff
+const BLACK: u32 = 1 << 16
+const GC_BYTE: u64 = 0xff << 48
+
+const FIXED: u32 = (SLOW_ELEMENTS | NON_EXTENSIBLE | IS_PROTO) as u32 << 8
+
+@op
+pub fn op_array_push() {
+    let f = r.above(pc.second(i) as u64)
+    let v = f.get(4)
+    if v.bits & m != 0 || pc.third(i) as u64 != 1 { jump! { op_call_instead } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    let head = kind_and_flags(o)
+    if head & (KINDS | FIXED) != ARRAY as u32 { jump! { op_call_instead } }
+    let held = o.extent()
+    let n = held.len
+    if unlikely(vm.shapes.indexed_protos) &&
+        o.cell.shape != vm.array_header as u32
+    {
+        jump! { op_call_instead }
+    }
+    if unlikely(n as i32 >= held.cap as i32) { jump! { op_push_grow } }
+    let (x, grown) = (f.get(5), n +% 1)
+    o.element_put(n, x)
+    held.now().len = grown
+    if unlikely(head & BLACK != 0) && x.bits & m == 0 { jump! { op_barrier_pushed } }
+    r.set(i.target(), Value { bits: t | grown as u64 })
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@noinline
+fn op_push_grow() {
+    if vm.widened(Gc.at(r.above(pc.second(i) as u64).get(4).bits)) { jump! { op_array_push } }
+    jump! { op_push_grow_far }
+}
+
+@op
+@cold
+fn op_push_grow_far() { slow_past! { 1, pushed(mut vm, r.above(i.b() as u64 + 4)) } }
+
+fn pushed(mut vm: Vm, f: Regs) -> Value
+    fails Thrown
+{
+    let v = f.get(0)
+    grown_by(mut vm, v, f.get(1))?
+    Value.int(Gc<Object>.at(v.bits).extent().len as i32)
+}
+
+@op
+@noinline
+fn op_barrier_pushed() {
+    let o: Gc<Object> = Gc.at(r.above(pc.second(i) as u64).get(4).bits)
+    let n = o.extent().len
+    r.set(i.target(), Value { bits: t | n as u64 })
+    let pc = pc.on(1)
+    let (i, k) = (Ins { bits: o.bits }, Regs { at: o.element(n -% 1).at })
+    jump! { op_barrier_at }
+}
+
+@op
+pub fn op_array_pop() {
+    let v = r.above(pc.second(i) as u64).get(4)
+    if v.bits & m != 0 { jump! { op_call_instead } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if kind_and_flags(o) & (KINDS | FIXED) != ARRAY as u32 { jump! { op_call_instead } }
+    let held = o.extent()
+    let n = held.len
+    if n == 0 { jump! { op_call_instead } }
+    let slot = o.element(n - 1)
+    let last = slot.get()
+    if last == EMPTY { jump! { op_call_instead } }
+    slot.set(EMPTY)
+    held.now().len = n - 1
+    r.set(i.target(), last)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_array_shift() {
+    let v = r.above(pc.second(i) as u64).get(4)
+    if v.bits & m != 0 { jump! { op_call_instead } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if (Gc<u64>.at(v.bits).it() ^ vm.array_header) & ~GC_BYTE != 0 { jump! { op_call_instead } }
+    let bf = o.bf as u64
+    let last = Slot { at: bf }.get()
+    if o.extent().len < TRIM_LEAST as u32 || bf -% v.bits == OWN_ELEMENTS || last == EMPTY {
+        jump! { op_call_instead }
+    }
+    o.advance(bf, 1)
+    r.set(i.target(), last)
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+pub fn op_is_array() {
+    let v = r.above(pc.second(i) as u64).get(5)
+    if i.bits >> 48 == 0 { jump! { op_call_instead } }
+    var yes = FALSE
+    if v.bits & m == 0 {
+        let kind = Gc<Object>.at(v.bits).kind()
+        if kind == PROXY { jump! { op_call_instead } }
+        if kind == ARRAY { yes = TRUE }
+    }
+    r.set(i.target(), yes)
+    let pc = pc.on(1)
+    go! {}
+}

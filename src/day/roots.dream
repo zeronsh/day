@@ -1,0 +1,192 @@
+use day.atom.{CHARS, COUNTED_BYTES, NUMBERS, SMALL, YOUNG_BYTES, YOUNG_FIRST}
+use day.cache.{caches_drop_dead, instances_drop_dead}
+use day.embed.embed_mark
+use day.function.FunctionShapes
+use day.heap.{Heap, NEAR_BYTES}
+use day.jobs.{jobs_mark, jobs_rest}
+use day.json_node.Nodes
+use day.json_plan.Writers
+use day.known.Known
+use day.protos.Protos
+use day.later.{later_age, later_drop}
+use day.layout.{Gc, Link, SHAPE_MANY_CHILDREN, SHAPE_UNBUILT, Shape, Thrown}
+use day.mark.{mark_ids, mark_range}
+use day.platform.{pages_empty, page_size, pages_give_back, stack_wipe}
+use day.seen_code.SeenCode
+use day.sizes.Words
+use day.space.{bytes_of, place_of, put_word, word_at}
+use day.halting.stop_throw
+use day.throw.range_error
+use day.value.UNDEFINED
+use day.regexp_room.shared_trim
+use day.vm.{CACHE_BYTES, DROPPED_BYTES, STACK_BYTES, Vm}
+
+const CHUNK: u64 = 4096
+
+struct Part {
+    from: u64
+    bytes: u64
+    exact: bool
+}
+
+pub fn roots_mark(mut vm: Vm, first: bool) {
+    vm.seen_code = SeenCode {}
+    if vm.atoms.counted { vm.atoms.numbers.clear(NUMBERS) }
+    if vm.heap.cycle.full {
+        vm.atoms.wide = [Link.none(); 128]
+        if vm.atoms.counted { vm.atoms.small.clear(SMALL) }
+        vm.atoms.counted = false
+        if first {
+            vm.regexps.age()
+            vm.writers = Writers {}
+            vm.functions = FunctionShapes {}
+        }
+    }
+    jobs_mark(mut vm.heap, mut vm.jobs, first)
+    embed_mark(mut vm.heap, vm.embed)
+    fields_mark(mut vm)
+}
+
+pub fn fields_mark(mut vm: Vm) {
+    let (shared, own) = vm.stop.shared()
+    let parts = [
+        Part { from: place_of(vm.heap), bytes: bytes_of<Heap>(), exact: false },
+        Part { from: place_of(vm.atoms.chars), bytes: CHARS * 8, exact: true },
+        Part { from: place_of(vm.names), bytes: bytes_of<Known>(), exact: true },
+        Part { from: place_of(vm.protos), bytes: bytes_of<Protos>(), exact: true },
+        Part { from: place_of(vm.ctors), bytes: bytes_of<Protos>(), exact: true },
+        Part { from: shared, bytes: own -| shared, exact: false },
+        Part { from: place_of(vm) + bytes_of<Vm>(), bytes: 0, exact: false }
+    ]
+    var from = place_of(vm)
+    for part in parts {
+        if part.from < from { panic("the heap is damaged") }
+        span_mark(mut vm.heap, from, part.from)
+        if part.exact { vm.heap.mark_words(part.from, Words { n: part.bytes / 8 }) }
+        from = part.from + part.bytes
+    }
+    if vm.atoms.counted {
+        let counted = vm.atoms.small.at as u64
+        mark_range(mut vm.heap, counted, counted + COUNTED_BYTES as u64)
+    }
+}
+
+pub fn stack_mark(mut vm: Vm, from: u64, to: u64) {
+    let own = place_of(vm)
+    let rest = own + bytes_of<Vm>()
+    if own < from || rest > to { return around_heap(mut vm.heap, from, to) }
+    span_mark(mut vm.heap, from, own)
+    span_mark(mut vm.heap, rest, to)
+}
+
+fn around_heap(mut h: Heap, from: u64, to: u64) {
+    let own = place_of(h)
+    let rest = own + bytes_of<Heap>()
+    if own < from || rest > to { return span_mark(mut h, from, to) }
+    span_mark(mut h, from, own)
+    span_mark(mut h, rest, to)
+}
+
+@noinline
+fn span_mark(mut h: Heap, from: u64, to: u64) {
+    mark_range(mut h, from, to)
+    if h.cycle.full { mark_ids(mut h, from, to) }
+}
+
+pub fn roots_drop_dead(mut vm: Vm) {
+    instances_drop_dead(mut vm)
+    vm.atoms.seen_drop()
+    later_age(mut vm)
+    if !vm.heap.cycle.full { return }
+    vm.shapes.drop_dead_roots(vm.heap)
+    caches_drop_dead(mut vm)
+}
+
+pub fn roots_forget(mut vm: Vm) {
+    vm.nodes = Nodes {}
+    vm.writers = Writers {}
+}
+
+pub fn roots_trim(mut vm: Vm) {
+    let caches = vm.megas as usize
+    let young = vm.near + NEAR_BYTES
+    if vm.atoms.young.len == 0 { vm.atoms.young.back_to(young, YOUNG_FIRST) }
+    vm.heap.rest(vm.near, young + YOUNG_BYTES, caches + CACHE_BYTES)
+    jobs_rest(mut vm, 1)
+    let used = if vm.top == vm.stack { vm.instances.at } else { vm.top }
+    span_clear(used as usize, caches, page_size())
+    pages_empty(caches, DROPPED_BYTES)
+    vm.atoms.counted = false
+    vm.cached = false
+    vm.caches_blank()
+    vm.regexps.room.trim()
+    later_drop(mut vm)
+    shared_trim(vm.scratch.sharing)
+    vm.scratch.rest()
+}
+
+@cold
+@noinline
+pub fn scrub(mut vm: Vm, from: u64) {
+    vm.heap.refused = 0
+    stack_wipe<512>()
+    var at = from
+    let end = vm.stack + STACK_BYTES as u64
+    while at + CHUNK <= end {
+        var used = 0u64
+        for i in 0..CHUNK / 8 {
+            used |= word_at(at + i * 8)
+            put_word(at + i * 8, 0)
+        }
+        if used == 0 { return }
+        at += CHUNK
+    }
+}
+
+pub fn is_refusal(vm: Vm) -> bool {
+    vm.heap.refused != 0 && vm.exception.bits == vm.heap.refused
+}
+
+fn span_clear(from: usize, to: usize, page: usize) {
+    let first = (from +| page - 1) / page * page
+    let last = to / page * page
+    if first < last { pages_give_back(first, last - first) }
+}
+
+pub fn shape_drop_dead(h: Heap, shape: Gc<Shape>) {
+    if shape.child == 0 || shape.sflags & SHAPE_UNBUILT != 0 { return }
+    if shape.sflags & SHAPE_MANY_CHILDREN != 0 {
+        shape.drop_dead_children(h)
+    } else if !h.is_live(shape.child) {
+        shape.now().child = 0
+    }
+}
+
+@cold
+pub fn starved(mut vm: Vm) -> Thrown {
+    vm.heap.starved = true
+    ran_out(mut vm)
+}
+
+@cold
+@noinline
+pub fn ran_out(mut vm: Vm) -> Thrown {
+    if vm.stop_wanted() && !vm.heap.refusing {
+        vm.heap.refusing = true
+        let thrown = stop_throw(mut vm)
+        vm.heap.refusing = false
+        return thrown
+    }
+    if vm.heap.refusing {
+        vm.exception = vm.spare_error
+        return Thrown {}
+    }
+    vm.heap.refusing = true
+    later_drop(mut vm)
+    let message = if vm.heap.starved { "Out of memory" } else { "Heap limit exceeded" }
+    vm.heap.starved = false
+    let thrown = range_error(mut vm, message)
+    vm.heap.refusing = false
+    vm.heap.refused = vm.exception.bits
+    thrown
+}

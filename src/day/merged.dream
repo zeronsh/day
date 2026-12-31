@@ -1,0 +1,126 @@
+use day.callback.{Callback, callback_idle}
+use day.gc.{alloc_leaf, barrier_cell, barrier_moved}
+use day.layout.{BYTES, Gc, Link, Object, Thrown}
+use day.raw.room
+use day.sort.merge_sort
+use day.space.Row
+use std.cpu.likely
+use day.string.compare
+use day.value.Value
+use day.vm.Vm
+
+pub struct Entry {
+    pub head: u64
+    pub at: u32
+}
+
+pub struct Judge {
+    calls: bool
+    by: Callback
+    list: Link<Object>
+    spare: Link<Object>
+    entries: Row<Entry>
+}
+
+pub fn judge_called(by: Callback, list: Gc<Object>, spare: Gc<Object>) -> Judge {
+    Judge { calls: true, by, list: list.link(), spare: spare.link(), entries: Row.over(0, 0) }
+}
+
+impl Judge {
+    fn is_after(self, mut vm: Vm, x: u64, y: u64) -> bool
+        fails Thrown
+    {
+        if self.calls {
+            barrier_moved(mut vm, Gc.at(self.list.bits))
+            barrier_cell(mut vm, Gc.at(self.spare.bits))
+            let r = self.by.compared(mut vm, Value { bits: x }, Value { bits: y })?
+            if likely(r.is_int()) { return r.to_int() > 0 }
+            self.by.back(mut vm)
+            return vm.to_number(r)? > 0.0
+        }
+        let (a, b) = (self.entries.read(x as usize), self.entries.read(y as usize))
+        if a.head != b.head { return a.head > b.head }
+        let Some(list) = self.list.get() else { return false }
+        let (p, q) = (list.element_get(a.at), list.element_get(b.at))
+        compare(mut vm, Gc.at(p.bits), Gc.at(q.bits))? > 0
+    }
+}
+
+@noinline
+pub fn merged(mut vm: Vm, mut items: [u64], mut scratch: [u64], judge: Judge)
+    fails Thrown
+{
+    if scratch.len < items.len / 2 { return }
+    merge_sort(mut items, mut scratch, |x, y| judge.is_after(mut vm, x, y)?)?
+}
+
+const FEW: usize = 48
+const FEWEST: usize = 14
+
+fn permuted(
+    mut vm: Vm,
+    mut entries: [Entry],
+    mut scratch: [Entry],
+    mut ids: [u64],
+    texts: Gc<Object>?
+)
+    fails Thrown
+{
+    let n = entries.len
+    if scratch.len < n || ids.len < n { return }
+    for i in 0..n { ids[i] = i as u64 }
+    scratch[..n].copy_from(entries)
+    let judge = Judge {
+        calls: false,
+        by: callback_idle(vm),
+        list: if texts is Some(list) { list.link() } else { Link.none() },
+        spare: Link.none(),
+        entries: Row.over(room(mut scratch) as usize, n)
+    }
+    ids.split_change(n, |mut items, mut spare| try merged(mut vm, mut items, mut spare, judge))?
+    for i in 0..n {
+        let from = ids[i] as usize
+        if from < n { entries[i] = scratch[from] }
+    }
+}
+
+@inline
+fn precedes(mut vm: Vm, a: Entry, b: Entry, texts: Gc<Object>?) -> bool
+    fails Thrown
+{
+    if a.head != b.head { return a.head < b.head }
+    let Some(list) = texts else { return false }
+    let (p, q) = (list.element_get(a.at), list.element_get(b.at))
+    compare(mut vm, Gc.at(p.bits), Gc.at(q.bits))? < 0
+}
+
+fn inserted(mut vm: Vm, mut entries: [Entry], texts: Gc<Object>?)
+    fails Thrown
+{
+    for i in 1..entries.len {
+        let e = entries[i]
+        var j = i
+        while j > 0 && precedes(mut vm, e, entries[j - 1], texts)?
+            invariant j <= i
+            decreases j
+        {
+            entries[j] = entries[j - 1]
+            j -= 1
+        }
+        entries[j] = e
+    }
+}
+
+pub fn entries_merged(mut vm: Vm, mut entries: [Entry], mut scratch: [Entry], texts: Gc<Object>?)
+    fails Thrown
+{
+    let n = entries.len
+    if n <= FEWEST { return inserted(mut vm, mut entries, texts)? }
+    if n <= FEW {
+        var ids = [0u64; FEW + FEW / 2]
+        return permuted(mut vm, mut entries, mut scratch, mut ids, texts)?
+    }
+    let words = n + n / 2
+    let made = alloc_leaf(mut vm, 8 + words * 8, BYTES)?
+    permuted(mut vm, mut entries, mut scratch, mut made.room<u64>(8, words), texts)?
+}

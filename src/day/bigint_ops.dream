@@ -1,0 +1,191 @@
+use day.bigint.bigint_binary
+use day.bytecode.Ins
+use day.frame.Regs
+use day.interp.{ADD, AND, DEC, DIV, INC, KR, MOD, MUL, NEG, OR, PLUS, RR, SHL, SHR, SUB, XOR}
+use day.layout.{BIGINT, Cell, Gc, STRING, Thrown}
+use day.numbers.digits_of
+use day.sizes.CLASS_LEAF
+use day.slow.{left_of, op_arith_any, op_unary_any, right_of}
+use std.cpu.unlikely
+use day.step
+use day.step.{go, jump, op, slow_set}
+use day.value.Value
+use day.vm.Vm
+
+const HEAD: u64 = BIGINT as u64 << 32
+const SIGN: u64 = 0x100_0000_0000_0000
+const UNITS: usize = 2
+const CLASS: usize = CLASS_LEAF - 1 + UNITS
+
+@ordered
+pub struct Small {
+    cell: Cell
+    n: u32
+    spare: u32
+    low: u64
+    high: u64
+}
+
+@inline
+fn small(v: Value) -> Gc<Small> { Gc.at(v.bits) }
+
+@inline
+pub fn is_big(v: Value, m: u64) -> bool { v.bits & m == 0 && small(v).cell().kind == BIGINT }
+
+@inline
+pub fn both_big(a: Value, b: Value, m: u64) -> bool {
+    (a.bits | b.bits) & m == 0 && small(a).cell().kind == BIGINT && small(b).cell().kind == BIGINT
+}
+
+@inline
+fn small_fill(s: Gc<Small>, low: u64, high: u64) {
+    s.now().n = (high != 0) as u32 + (low | high != 0) as u32
+    s.now().low = low
+    s.now().high = high
+}
+
+@inline
+pub fn small_new(mut vm: Vm, low: u64, high: u64, minus: u8) -> Gc<Small>? {
+    let s: Gc<Small> = vm.heap.bump_run(CLASS, UNITS, HEAD + SIGN * minus as u64)?.to()
+    small_fill(s, low, high)
+    Some(s)
+}
+
+@inline
+fn is_even<const A: usize>() -> bool { A == ADD || A == MUL || A == AND || A == OR }
+
+@op
+@noinline
+pub fn op_arith_cells<const A: usize>() {
+    let (form, code) = (i.op_byte() as usize / 16, i.op_byte() as usize % 16)
+    let (u, v) = (r.get(i.b()), if form == RR { r.get(i.c()) } else { k.get(i.c()) })
+    let is_swapped = !is_even<A>() && form == KR
+    let (a, b) = (if is_swapped { v } else { u }, if is_swapped { u } else { v })
+    if !both_big(a, b, m) { jump! { op_arith_any } }
+    let (p, q) = (small(a), small(b))
+    var (low, high, sign) = (0u64, 0u64, 0u8)
+    if A == ADD || A == SUB {
+        if max(p.n, q.n) > 2 { jump! { op_arith_big } }
+        let (x, y, minus) = (p.low, q.low, p.cell.aux)
+        let flipped = q.cell.aux ^ (A == SUB) as u8
+        if minus == flipped {
+            let (sum, c) = x.carrying_add(y, false)
+            let (more, over) = p.high.carrying_add(q.high, c)
+            if over { jump! { op_arith_big } }
+            low = sum
+            high = more
+            sign = minus
+        } else {
+            let (rest, c) = x.borrowing_sub(y, false)
+            let (more, over) = p.high.borrowing_sub(q.high, c)
+            low = if over { 0 -% rest } else { rest }
+            high = if over { ~more +% (rest == 0) as u64 } else { more }
+            sign = if over { flipped } else { minus } & (low | high != 0) as u8
+        }
+    } else if A == MUL {
+        if max(p.n, q.n) > 1 { jump! { op_arith_big } }
+        let (l, h) = p.low.mul_full(q.low)
+        low = l
+        high = h
+        sign = (p.cell.aux ^ q.cell.aux) & (l | h != 0) as u8
+    } else if A == DIV {
+        let (x, y) = (p.low, q.low)
+        if max(p.n, q.n) > 1 || y == 0 { jump! { op_arith_big } }
+        low = if code == DIV { x / y } else { x % y }
+        sign = (p.cell.aux ^ (q.cell.aux & (code == DIV) as u8)) & (low != 0) as u8
+    } else if A == SHL {
+        let (left, y) = (code == SHL, q.low)
+        let most = if left { 1 } else { 2 }
+        let odd = q.cell.aux | (p.cell.aux & (code == SHR) as u8)
+        if p.n > most || q.n > 1 || y >= 64 || odd != 0 { jump! { op_arith_big } }
+        let by = y as u32 & 63
+        low = if left { p.low << by } else { p.low >> by | p.high << 1 << (63 - by) }
+        high = if left { p.low >> 1 >> (63 - by) } else { p.high >> by }
+        sign = p.cell.aux
+    } else {
+        let most = if A == AND { min(p.n, q.n) } else { max(p.n, q.n) }
+        if p.cell.aux | q.cell.aux != 0 || most > 2 { jump! { op_arith_big } }
+        let both = if A == AND || code == OR { u64.MAX } else { 0 }
+        low = p.low & q.low & both
+        high = p.high & q.high & both
+        if A == OR {
+            low |= p.low ^ q.low
+            high |= p.high ^ q.high
+        }
+    }
+    let Some(z) = small_new(mut vm, low, high, sign) else { jump! { op_arith_big } }
+    r.set(i.a(), z.value())
+    go! {}
+}
+
+@op
+@noinline
+fn op_arith_big() {
+    slow_set! { bigint_binary_of(mut vm, i, i.op_byte() as usize / 16, r, k) }
+}
+
+fn bigint_binary_of(mut vm: Vm, i: Ins, form: usize, r: Regs, k: Regs) -> Value
+    fails Thrown
+{
+    bigint_binary(
+        mut vm,
+        i.op_byte() as usize % 16,
+        left_of(i, r, k, form),
+        right_of(i, r, k, form)
+    )?
+}
+
+@op
+@noinline
+pub fn op_raise_cells() {
+    let a = r.get(i.b())
+    if !is_big(a, m) { jump! { op_unary_any } }
+    let x = small(a).low
+    if small(a).n > 1 || small(a).cell.aux != 0 || x == u64.MAX { jump! { op_unary_cells } }
+    let Some(z) = small_new(mut vm, x +% 1, 0, 0) else { jump! { op_unary_any } }
+    r.set(i.a(), z.value())
+    go! {}
+}
+
+@op
+@noinline
+pub fn op_unary_cells() {
+    let (code, a) = (i.op_byte() as usize, r.get(i.b()))
+    if code == PLUS {
+        if a.bits & m == 0 && small(a).cell.kind == STRING && digits_of(Gc.at(a.bits)) is Some(n) {
+            r.set(i.a(), Value.int(n as i32))
+            go! {}
+        }
+        jump! { op_unary_any }
+    }
+    if !both_big(a, a, m) { jump! { op_unary_any } }
+    let (x, minus) = (small(a).low, small(a).cell.aux)
+    if small(a).n > 1 || x == u64.MAX { jump! { op_unary_any } }
+    var (low, sign) = (x, minus ^ 1)
+    if code != NEG {
+        let away = if code == INC {
+            minus == 0
+        } else if code == DEC {
+            minus != 0 || x == 0
+        } else {
+            minus == 0
+        }
+        low = if away { x +% 1 } else { x -% 1 }
+        sign = if code == INC || code == DEC && x != 0 { minus } else { minus ^ 1 }
+    }
+    let Some(z) = small_new(mut vm, low, 0, sign & (low != 0) as u8) else { jump! { op_unary_any } }
+    r.set(i.a(), z.value())
+    go! {}
+}
+
+@inline
+pub fn are_small(a: Value, b: Value) -> bool {
+    small(a).n | small(b).n <= 1 && small(a).cell.aux | small(b).cell.aux == 0
+}
+
+@inline
+pub fn small_place(a: Value, b: Value) -> u32
+    ensures result <= 2
+{
+    (small(a).low >= small(b).low) as u32 + (small(a).low > small(b).low) as u32
+}

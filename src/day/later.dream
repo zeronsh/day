@@ -1,0 +1,81 @@
+use day.layout.{Cell, Link, Source}
+use day.parser.MOSTLY_CALLED
+use day.vm.Vm
+
+const SLACK: i64 = 0x40_0000
+const SLACK_LEAST: i64 = 0x8_0000
+const SAME_LENGTH: u64 = 16
+const AGE_MOST: u32 = 8
+const GROWN_MOST: usize = 0x10_0000
+
+pub struct Later {
+    pub source: Link<Source> = Link.none()
+    pub memo: Link<Cell> = Link.none()
+    pub covered: u32 = 0
+    pub at: usize = 0
+    pub used: usize = 0
+    pub weight: i64 = 0
+    most: usize = 0
+    age: u32 = 0
+    busy: bool = false
+    highest: i64 = 0
+}
+
+impl Later {
+    pub fn has(self, source: Link<Source>) -> bool {
+        self.at != 0 && self.source.bits == source.bits
+    }
+    pub fn begin(mut self) -> usize {
+        self.busy = true
+        self.age = 0
+        self.at
+    }
+    pub fn end(mut self, used: usize) -> bool {
+        self.busy = false
+        self.used = used
+        used < self.most
+    }
+}
+
+pub fn later_fits(vm: Vm, bytes: u64, weight: usize) -> bool {
+    bytes < MOSTLY_CALLED as u64 ||
+        vm.heap.total() +| vm.heap.young +| weight as i64 +| bytes as i64 <= vm.later.highest
+}
+
+pub fn later_keep(mut vm: Vm, later: Later) {
+    let slack = (later.weight * 2).clamp(SLACK_LEAST, SLACK)
+    let full = vm.heap.total() +| vm.heap.young +| later.weight +| slack
+    let highest = max(vm.later.highest, full)
+    vm.later = Later { ..later, highest, most: later.used +| later.used / 2 +| GROWN_MOST }
+}
+
+fn forget(mut vm: Vm) {
+    vm.later = Later { highest: vm.later.highest }
+}
+
+pub fn later_drop(mut vm: Vm) {
+    if vm.later.at == 0 || vm.later.busy { return }
+    let used = vm.later.used
+    forget(mut vm)
+    vm.scratch.drop_aside(used)
+}
+
+pub fn later_leaves(mut vm: Vm, bytes: u64) {
+    if vm.later.at == 0 || vm.later.busy { return }
+    let Some(source) = vm.later.source.get() else { return later_drop(mut vm) }
+    if source.bytes.abs_diff(bytes) > bytes / SAME_LENGTH { return later_drop(mut vm) }
+    forget(mut vm)
+    vm.scratch.take_aside()
+}
+
+pub fn later_check(mut vm: Vm) {
+    let full = vm.heap.total() +| vm.heap.young +| vm.later.weight
+    let highest = vm.later.highest
+    vm.later.highest = max(highest, full)
+    if vm.later.age > AGE_MOST || full > highest { later_drop(mut vm) }
+}
+
+pub fn later_age(mut vm: Vm) {
+    vm.later.age += 1
+    later_check(mut vm)
+}

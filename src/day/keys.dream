@@ -1,0 +1,455 @@
+use day.calls.op_unwind
+use day.bytecode.Ins
+use day.cache.caches_worn
+use day.elements.{DENSE_MOST, nothing}
+use day.namespace.namespace_keys
+use day.exotic.{proxy_above, proxy_keys, proxy_put_above, typed_count}
+use day.frame.Regs
+use day.gc.{alloc, barrier_cell}
+use day.key.Key
+use day.layout.{
+    ARGUMENTS, ARRAY, Box, Cell, EXOTIC, FUNCTION, GLOBAL, Gc, INTERNAL, Link, MODULE_NAMESPACE,
+    NON_EXTENSIBLE, OBJECT, Object, PROTO_CACHED, PROXY, PropEntry, SLOW_ELEMENTS, STRING_OBJECT,
+    Shape, TYPED_ARRAY, Text, Thrown, Wrapper
+}
+use day.property.cache_epoch
+use day.shape.{ACCESSOR, ENUMERABLE, PLAIN}
+use std.cpu.{likely, unlikely}
+use std.intrinsics.size_of
+use day.step
+use day.step.{go, jump, op, slow, sync, slow_by}
+use day.value.{EMPTY, TRUE, UNDEFINED, Value}
+use day.vm.Vm
+
+pub const STRINGS: u8 = 1
+pub const SYMBOLS: u8 = 2
+pub const EVERY: u8 = 3
+
+const LISTS: usize = 64
+
+@ordered
+pub struct Listed {
+    shape: u32 = 0
+    epoch: u32 = 0
+    keys: Link<Object> = Link.none()
+}
+
+@inline
+fn place_of(o: Gc<Object>) -> usize
+    ensures result < LISTS
+{
+    o.cell.shape as usize / 4 % LISTS
+}
+
+pub fn names_listed(vm: Vm, o: Gc<Object>) -> Gc<Object>? {
+    let known = vm.lists[place_of(o)]
+    if known.shape == o.cell.shape { known.keys.get() } else { None }
+}
+
+pub fn names_noted(mut vm: Vm, o: Gc<Object>, names: Gc<Object>)
+    fails Thrown
+{
+    let place = place_of(o)
+    if vm.lists[place].shape != o.cell.shape {
+        vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys: Link.none() }
+        return
+    }
+    vm.shape_of(o).watch()
+    let keys = vm.array_of(names.values())?.link()
+    vm.lists[place] = Listed { shape: o.cell.shape, epoch: 0, keys }
+}
+
+pub type Lists = [Listed; LISTS]
+
+pub const NO_LISTS: Lists = [Listed {}; LISTS]
+
+@ordered
+struct Visit {
+    cell: Cell
+    object: Gc<Object>
+    keys: Gc<Object>
+    layout: Gc<Shape>
+    shape: u32
+    at: u32
+    n: u32
+    from: u32
+    to: u32
+}
+
+const VISIT_UNITS: usize = 4
+
+test "a visit fills its cell" { expect size_of<Visit>() + 8 == VISIT_UNITS * 16 }
+
+@inline
+fn key_in(list: Gc<Object>, i: u32) -> Key { Key { bits: list.element_get(i).bits } }
+
+fn indexes_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
+    fails Thrown
+{
+    let units = if o.kind() == STRING_OBJECT {
+        Gc<Text>.at(o.to<Wrapper>().value.bits).len as i64
+    } else if o.kind() == TYPED_ARRAY {
+        typed_count(mut vm, o)
+    } else {
+        0
+    }
+    for i in 0..units { vm.array_push(out, vm.key_of_long(i)?.value())? }
+    if o.is_sparse() {
+        let sorted = vm.sparse_sorted(o.sparse())?
+        for i in 0..sorted.len { vm.array_push(out, Key.of_index(sorted.read(i)).value())? }
+    } else {
+        for i in 0..o.extent().len {
+            if o.element_get(i) != EMPTY { vm.array_push(out, Key.of_index(i).value())? }
+        }
+    }
+    if o.kind() == ARRAY || o.kind() == STRING_OBJECT {
+        vm.array_push(out, vm.names.length.value())?
+    }
+}
+
+pub fn names_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, symbols: bool) -> bool
+    fails Thrown
+{
+    let entries = vm.shape_of(o).entries()
+    let is_global = o.kind() == GLOBAL
+    var at = out.extent().len
+    var room = entries.len
+    if symbols && (out.extent().cap as usize) < at as usize + room {
+        room = 0
+        for e in entries { room +%= (Key { bits: e.key }).is_symbol() as usize }
+        if room == 0 { return false }
+    }
+    vm.elements_reserve(out, at as usize + room, true)?
+    var skipped = false
+    if !symbols && !is_global {
+        let to = Regs { at: out.element(0).at }
+        for e in entries {
+            let key = Key { bits: e.key }
+            to.put(at as u64, key.value())
+            let apart = key.is_symbol()
+            skipped = skipped || apart
+            at +%= (!apart && !key.is_none()) as u32
+        }
+    } else if symbols {
+        let to = Regs { at: out.element(0).at }
+        for e in entries {
+            let key = Key { bits: e.key }
+            if !key.is_symbol() { continue }
+            to.put(at as u64, key.value())
+            at +%= !key.is_private() as u32
+        }
+    } else {
+        for e in entries {
+            let key = Key { bits: e.key }
+            if key.is_none() { continue }
+            if key.is_symbol() {
+                skipped = true
+                continue
+            }
+            if is_unset(o, e) { continue }
+            out.element_put(at, key.value())
+            at += 1
+        }
+    }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
+    skipped
+}
+
+fn is_unset(o: Gc<Object>, e: PropEntry) -> bool {
+    e.attrs & ACCESSOR == 0 && Gc<Box>.at(o.slot(e.slot).get().bits).value == EMPTY
+}
+
+pub fn own_keys(mut vm: Vm, o: Gc<Object>, which: u8 = EVERY) -> Gc<Object>
+    fails Thrown
+{
+    if o.kind() == PROXY || o.kind() == MODULE_NAMESPACE {
+        if o.kind() == PROXY { return proxy_keys(mut vm, o, which)? }
+        let all = namespace_keys(mut vm, o)?
+        return if which == EVERY { all } else { keys_only(mut vm, all, which)? }
+    }
+    vm.materialize(o)?
+    let named = vm.shape_of(o).count as usize
+    let held = if o.is_sparse() || which & STRINGS == 0 { 0 } else { o.extent().len as usize }
+    let room = if which & STRINGS == 0 { 0 } else { min(held + named, DENSE_MOST) }
+    let out = vm.array_new(0, room as u32)?
+    if which & STRINGS != 0 {
+        indexes_into(mut vm, o, out)?
+        let more = names_into(mut vm, o, out, false)?
+        if !more { return out }
+    }
+    if which & SYMBOLS != 0 { names_into(mut vm, o, out, true)? }
+    out
+}
+
+pub fn keys_only(mut vm: Vm, all: Gc<Object>, which: u8) -> Gc<Object>
+    fails Thrown
+{
+    let n = all.extent().len
+    let out = vm.array_new(0, min(n, DENSE_MOST as u32))?
+    vm.elements_reserve(out, n as usize, true)?
+    let (from, to) = (Regs { at: all.element(0).at }, Regs { at: out.element(0).at })
+    var at = 0u32
+    for i in 0..n {
+        let key = Key { bits: from.pick(i as u64).bits }
+        to.put(at as u64, key.value())
+        at +%= (key.is_symbol() == (which == SYMBOLS)) as u32
+    }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
+    out
+}
+
+pub fn keys_shown(mut vm: Vm, list: Gc<Object>, scattered: bool) -> Gc<Object>
+    fails Thrown
+{
+    let keys = Regs { at: list.element(0).at }
+    for i in 0..list.extent().len {
+        let key = Key { bits: keys.pick(i as u64).bits }
+        if !key.is_index() {
+            if scattered { continue } else { break }
+        }
+        let text = vm.key_value(key)?
+        list.element_put(i, text)
+        barrier_cell(mut vm, list.cell())
+    }
+    list
+}
+
+pub fn prototype_of(mut vm: Vm, o: Gc<Object>) -> Link<Object>
+    fails Thrown
+{
+    if unlikely(o.kind() == PROXY) { return proxy_above(mut vm, o)? }
+    vm.proto_of(o)
+}
+
+pub fn put_prototype(mut vm: Vm, o: Gc<Object>, above: Link<Object>) -> bool
+    fails Thrown
+{
+    if o.kind() == PROXY { return proxy_put_above(mut vm, o, above)? }
+    if vm.proto_of(o).bits == above.bits { return true }
+    if o.has(NON_EXTENSIBLE) || o.bits == vm.protos.object.bits || o.kind() == MODULE_NAMESPACE {
+        return false
+    }
+    var at = above
+    while at.get() is Some(p) && p.kind() != PROXY {
+        if p == o { return false }
+        at = vm.proto_of(p)
+    }
+    vm.set_proto(o, above)?
+    true
+}
+
+fn is_silent(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    match o.kind() {
+        PROXY | STRING_OBJECT | TYPED_ARRAY | MODULE_NAMESPACE | GLOBAL | ARGUMENTS => return false
+        _ => {}
+    }
+    if o.has(SLOW_ELEMENTS) || o.extent().len != 0 { return false }
+    vm.materialize(o)?
+    o.mark(PROTO_CACHED)
+    let s = vm.shape_of(o)
+    vm.shape_find(s, vm.names.empty)?
+    for e in s.entries() {
+        let key = Key { bits: e.key }
+        if !key.is_none() && e.attrs & ENUMERABLE != 0 && !key.is_symbol() { return false }
+    }
+    true
+}
+
+fn chain_is_silent(mut vm: Vm, o: Gc<Object>) -> bool
+    fails Thrown
+{
+    var at = vm.proto_of(o)
+    while at.get() is Some(p) {
+        if !is_silent(mut vm, p)? { return false }
+        at = vm.proto_of(p)
+    }
+    true
+}
+
+fn enumerables_plainly(mut vm: Vm, o: Gc<Object>, out: Gc<Object>)
+    fails Thrown
+{
+    vm.object_ready(o)?
+    let entries = vm.shape_of(o).entries()
+    var at = out.extent().len
+    vm.elements_reserve(out, at as usize + entries.len, true)?
+    for e in entries {
+        let key = Key { bits: e.key }
+        if key.is_none() || key.is_symbol() || e.attrs & ENUMERABLE == 0 { continue }
+        out.element_put(at, key.value())
+        at += 1
+    }
+    if at != 0 { out.extent().now().len = at }
+    barrier_cell(mut vm, out.cell())
+}
+
+@noinline
+fn enumerables_into(mut vm: Vm, o: Gc<Object>, out: Gc<Object>, seen: Gc<Object>?)
+    fails Thrown
+{
+    if o.kind() == OBJECT &&
+        !o.has(EXOTIC) &&
+        o.extent().len == 0 &&
+        !o.is_sparse() &&
+        seen is None
+    {
+        return enumerables_plainly(mut vm, o, out)?
+    }
+    let last = o.kind() != PROXY && vm.proto_of(o).is_none()
+    let keys = own_keys(mut vm, o, STRINGS)?
+    for i in 0..keys.extent().len {
+        let key = key_in(keys, i)
+        if o.kind() != PROXY {
+            let Some(own) = vm.get_own(o, key)? else { continue }
+            if own.attrs & ENUMERABLE == 0 {
+                if !last && seen is Some(s) { vm.put(s, key, TRUE, PLAIN)? }
+                continue
+            }
+        }
+        if seen is Some(s) {
+            if vm.get_own(s, key)? is Some(_) { continue }
+            if !last { vm.put(s, key, TRUE, PLAIN)? }
+        }
+        vm.array_push(out, key.value())?
+    }
+}
+
+@op
+@noinline
+pub fn op_for_in_open() {
+    let v = r.get(i.b())
+    if v.bits & m != 0 { jump! { op_for_in_open_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    let known = vm.lists[place_of(o)]
+    if o.kind() != OBJECT ||
+        known.shape != o.cell.shape ||
+        known.epoch != vm.proto_epoch ||
+        o.has(SLOW_ELEMENTS) ||
+        o.extent().len != 0
+    {
+        jump! { op_for_in_open_slow }
+    }
+    let Some(keys) = known.keys.get() else { jump! { op_for_in_open_slow } }
+    let Some(cell) = vm.heap.bump_run(VISIT_UNITS, VISIT_UNITS, INTERNAL as u64 << 32) else {
+        jump! { op_for_in_open_slow }
+    }
+    visit_begin(vm, cell.to(), o, keys, 0, keys.extent().len)
+    r.set(i.a(), cell.value())
+    go! {}
+}
+
+@op
+@cold
+fn op_for_in_open_slow() {
+    slow! { visit_open(mut vm, r.above(i.a() as u64), r.get(i.b())) }
+}
+
+@inline
+fn visit_begin(vm: Vm, to: Gc<Visit>, o: Gc<Object>, keys: Gc<Object>, from: u32, until: u32) {
+    let visit = mut to.now()
+    visit.object = o
+    visit.keys = keys
+    visit.layout = vm.shape_of(o)
+    visit.shape = o.cell.shape
+    visit.at = 0
+    visit.n = keys.extent().len
+    visit.from = from
+    visit.to = until
+}
+
+fn visit_open(mut vm: Vm, s: Regs, v: Value)
+    fails Thrown
+{
+    if v.is_nullish() { return s.put(0, EMPTY) }
+    let o = vm.to_object(v)?
+    vm.object_ready(o)?
+    let plain = (o.kind() == OBJECT || o.kind() == ARRAY) && !o.has(SLOW_ELEMENTS)
+    let shared = plain && o.extent().len == 0
+    let place = place_of(o)
+    let known = vm.lists[place]
+    var (from, to) = (0u32, 0u32)
+    var keys = o
+    if shared &&
+        known.shape == o.cell.shape &&
+        known.epoch == vm.proto_epoch &&
+        known.keys.get() is Some(list)
+    {
+        keys = list
+        to = keys.extent().len
+    } else {
+        keys = vm.array_new(0)?
+        let silent = (plain || o.kind() == FUNCTION) && chain_is_silent(mut vm, o)?
+        let seen = if silent { None } else { Some(vm.object_new(Link.none(), 0)?) }
+        var at = o.link()
+        while at.get() is Some(p) {
+            enumerables_into(mut vm, p, keys, seen)?
+            if silent { break }
+            at = prototype_of(mut vm, p)?
+        }
+        if silent {
+            to = keys.extent().len
+            while from < to && key_in(keys, from).is_index() { from += 1 }
+            let layout = vm.shape_of(o)
+            vm.shape_find(layout, vm.names.empty)?
+            if shared {
+                let epoch = cache_epoch(vm)
+                vm.lists[place] = Listed { shape: o.cell.shape, epoch, keys: keys.link() }
+            }
+        }
+    }
+    let visit: Gc<Visit> = alloc(mut vm, VISIT_UNITS * 16, INTERNAL)?.to()
+    visit_begin(vm, visit, o, keys, from, to)
+    s.put(0, visit.value())
+}
+
+@op
+pub fn op_for_in_next() {
+    let v = r.get(i.b())
+    if v == EMPTY { go! {} }
+    let visit: Gc<Visit> = Gc.at(v.bits)
+    let at = visit.at
+    if at >= visit.n { go! {} }
+    if at < visit.from || at >= visit.to || visit.object.cell.shape != visit.shape {
+        jump! { op_for_in_next_slow }
+    }
+    r.set(i.a(), visit.keys.element_get(at))
+    visit.now().at = at +% 1
+    let pc = pc.jump(i.far_c())
+    go! {}
+}
+
+@op
+@cold
+fn op_for_in_next_slow() {
+    slow_by! { visit_by(mut vm, i, r) }
+}
+
+fn visit_by(mut vm: Vm, i: Ins, r: Regs) -> i64
+    fails Thrown
+{
+    let visit: Gc<Visit> = Gc.at(r.get(i.b()).bits)
+    while visit.at < visit.n {
+        let key = key_in(visit.keys, visit.at)
+        visit.now().at += 1
+        if is_enumerated(mut vm, visit.object, key)? {
+            r.set(i.a(), vm.key_value(key)?)
+            return i.far_c()
+        }
+    }
+    0
+}
+
+fn is_enumerated(mut vm: Vm, o: Gc<Object>, key: Key) -> bool
+    fails Thrown
+{
+    var at = o.link()
+    while at.get() is Some(p) {
+        if vm.get_own(p, key)? is Some(own) { return own.attrs & ENUMERABLE != 0 }
+        at = prototype_of(mut vm, p)?
+    }
+    false
+}

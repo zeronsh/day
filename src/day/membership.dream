@@ -1,0 +1,184 @@
+use day.builtin_function.{instance_of, ordinary_has_instance}
+use day.dictionary.{dictionary_place, is_dictionary}
+use day.calls.op_unwind
+use day.exotic.proxy_has
+use day.frame.{Pc, Regs, Slot}
+use day.iterate.is_quick
+use day.key.Key
+use day.layout.{Cell, FUNCTION, Gc, NATIVE_FUNCTION, OBJECT, Object, PROTO_CACHED, PROXY, Thrown}
+use day.property.{
+    OWN, at_offset, cache_epoch, entry, getter_kept, is_ready_key, kept, known_slot, locate,
+    mega_fill, mega_has, neighbor, numbered, pack, recall, remember, shape_in, tag_of,
+    undefined_slot, verdict_tag
+}
+use day.quick
+use std.cpu.{likely, unlikely}
+use day.step
+use day.step.{go, jump, op, slow_set, sync, slow_past}
+use day.throw.type_error
+use day.value.{EMPTY, FALSE, TRUE, Value}
+use day.vm.Vm
+
+const PROTO: u64 = 2
+
+@op
+pub fn op_instance_of() {
+    let (v, c) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    let ic = pc.word(0)
+    if unlikely(c.bits & m != 0) { jump! { op_instance_of_slow } }
+    if unlikely(shape_in(c) != ic as u32) || unlikely(pc.word(1) as u32 != vm.proto_epoch) {
+        jump! { op_instance_of_slow }
+    }
+    if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT {
+        r.set(i.target(), FALSE)
+        let pc = pc.on(2)
+        go! {}
+    }
+    let wanted = at_offset(Gc.at(c.bits), ic as i64 >> 32).get()
+    let shapes = Regs { at: vm.heap.base }
+    var o: Gc<Object> = Gc.at(v.bits)
+    var above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
+    if above != wanted && !above.is_empty() {
+        o = Gc.at(above.bits)
+        above = shapes.pick(o.cell.shape as u64 *% 2 +% PROTO)
+    }
+    var verdict = TRUE
+    if above != wanted {
+        if above.is_empty() {
+            if o.kind() == PROXY || !wanted.is_object() { jump! { op_instance_of_slow } }
+            verdict = FALSE
+        } else {
+            let (tag, sets) = (verdict_tag(shape_in(v), wanted), vm.sets)
+            let e = entry(sets, tag)
+            if unlikely(e.tag != tag || e.epoch != vm.proto_epoch) {
+                jump! { op_instance_of_walk }
+            }
+            verdict = Value { bits: e.at }
+        }
+    }
+    r.set(i.target(), verdict)
+    let pc = pc.on(2)
+    go! {}
+}
+
+@op
+@noinline
+fn op_instance_of_walk() {
+    let (v, c) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    let wanted = at_offset(Gc.at(c.bits), pc.word(0) as i64 >> 32).get()
+    let sets = vm.sets
+    if !wanted.is_object() { jump! { op_instance_of_slow } }
+    let tag = verdict_tag(shape_in(v), wanted)
+    if entry(sets, tag).tag != tag && recall(sets, tag) { jump! { op_instance_of } }
+    let Some(yes) = is_above(vm, Gc.at(v.bits), wanted) else { jump! { op_instance_of_slow } }
+    let epoch = cache_epoch(vm)
+    remember(mut vm, sets, shape_in(v) +% 1, Key { bits: wanted.bits }, Value.bool(yes).bits, epoch)
+    r.set(i.target(), Value.bool(yes))
+    let pc = pc.on(2)
+    go! {}
+}
+
+fn is_above(vm: Vm, first: Gc<Object>, wanted: Value) -> bool? {
+    var o = first
+    vm.shape_of(o).watch()
+    loop {
+        if o.kind() == PROXY { return None }
+        let Some(above) = vm.proto_of(o).get() else { return Some(false) }
+        above.mark(PROTO_CACHED)
+        if above.value() == wanted { return Some(true) }
+        o = above
+    }
+}
+
+@op
+@cold
+fn op_instance_of_slow() {
+    slow_past! { 2, instance_asked(mut vm, pc, r.get(pc.second(i)), r.get(pc.third(i))) }
+}
+
+fn own_offset(mut vm: Vm, v: Value, key: Key) -> i64?
+    fails Thrown
+{
+    let tag = tag_of(shape_in(v), key)
+    if kept(vm.gets, tag) is Some(e) && e.epoch == OWN { return Some(e.at as i64) }
+    let found = locate(mut vm, v, key)?
+    if found.how != Own { return None }
+    mega_fill(mut vm, v, key, found)
+    Some(found.offset)
+}
+
+fn instance_asked(mut vm: Vm, pc: Pc, v: Value, c: Value) -> Value
+    fails Thrown
+{
+    let Some(o) = c.object() else {
+        fail type_error(mut vm, "Right-hand side of 'instanceof' is not an object")
+    }
+    if o.kind() == FUNCTION || o.kind() == NATIVE_FUNCTION {
+        if known_slot(mut vm, c, vm.names.Symbol_hasInstance)? is Some(slot) &&
+            is_quick(slot.get(), quick.HAS_INSTANCE)
+        {
+            let epoch = cache_epoch(vm)
+            if own_offset(mut vm, c, vm.names.prototype)? is Some(offset) {
+                pc.put(0, pack(o.cell.shape, offset as i32 as u32))
+                pc.put(1, epoch as u64)
+            }
+            return Value.bool(ordinary_has_instance(mut vm, c, v)?)
+        }
+    }
+    Value.bool(instance_of(mut vm, v, c)?)
+}
+
+@op
+pub fn op_in() {
+    let (x, v) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    if v.bits & m != 0 || Gc<Cell>.at(v.bits).kind < OBJECT { jump! { op_in_slow } }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if x.bits >= t {
+        let n = x.bits as u32
+        if o.held(n) == EMPTY { jump! { op_in_slow } }
+        r.set(i.target(), TRUE)
+        go! {}
+    }
+    if x.bits & m != 0 || !is_ready_key(x) { jump! { op_in_slow } }
+    let Some(has) = mega_has(vm, v, Key { bits: x.bits }) else { jump! { op_in_slow } }
+    r.set(i.target(), Value.bool(has))
+    go! {}
+}
+
+@op
+@cold
+fn op_in_slow() { slow_set! { is_in(mut vm, r.get(pc.second(i)), r.get(pc.third(i))) } }
+
+fn is_in(mut vm: Vm, at: Value, v: Value) -> Value
+    fails Thrown
+{
+    let x = numbered(at)
+    let Some(o) = v.object() else {
+        fail type_error(mut vm, "Cannot use 'in' operator to search for '%' in %v", x, v)
+    }
+    if x.is_int() && x.to_int() >= 0 {
+        if o.held(x.to_int() as u32) != EMPTY { return TRUE }
+        if vm.lacks(o) { return FALSE }
+    }
+    let key = vm.to_key(x)?
+    if o.kind() == PROXY { return Value.bool(proxy_has(mut vm, o, key)?) }
+    if !key.is_index() && is_dictionary(vm, o) {
+        match dictionary_place(vm, o, key) {
+            Unknown => {}
+            Absent => return FALSE
+            Held(_, _) => return TRUE
+        }
+    } else if !key.is_index() {
+        if mega_has(vm, v, key) is Some(has) { return Value.bool(has) }
+        let found = locate(mut vm, v, key)?
+        if found.how == Computed {
+            getter_kept(mut vm, v, key, found)
+            return TRUE
+        }
+        if found.how == Own || found.how == Above {
+            mega_fill(mut vm, v, key, found)
+            return Value.bool(found.slot.at != undefined_slot().at)
+        }
+    }
+    Value.bool(vm.has_prop(o, key)?)
+}

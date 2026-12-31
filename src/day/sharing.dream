@@ -1,0 +1,201 @@
+use day.platform.{pages_reserve, pages_unmap}
+use day.raw.{atom_add, atom_given, atom_peek, atom_sub, atom_taken, load, room, store}
+use std.orders.every_order
+use std.thread.threads
+
+pub const SCRATCH: u32 = 0
+pub const REGEXP: u32 = 1
+pub const HOME: u32 = 2
+const MOST: usize = 4
+const PAGE: usize = 0x1000
+
+pub struct Lent {
+    pub at: usize = 0
+    pub size: usize = 0
+}
+
+impl Lent {
+    fn of(word: usize) -> Lent {
+        if word == 0 { return Lent {} }
+        Lent { at: word / PAGE * PAGE, size: 1 << word % 64 }
+    }
+    fn word(self) -> usize {
+        if self.at % PAGE != 0 || !self.size.is_power_of_two() { return 0 }
+        self.at + self.size.trailing_zeros() as usize
+    }
+}
+
+pub const WORDS: usize = 3 * MOST + 1
+const VMS: u64 = (WORDS as u64 - 1) * 8
+
+pub struct Sharing { at: u64 }
+
+pub fn alone() -> Sharing { Sharing { at: 0 } }
+
+impl Sharing {
+    pub fn over(at: u64) -> Sharing { Sharing { at } }
+    pub fn is_alone(self) -> bool { self.at == 0 }
+    fn place(self, kind: u32, i: usize) -> u64 {
+        self.at +% (kind as u64 *% MOST as u64 +% i as u64) *% 8
+    }
+    @noinline
+    pub fn taken(self, kind: u32) -> Lent {
+        if self.at == 0 { return Lent {} }
+        for i in 0..MOST {
+            let place = self.place(kind, i)
+            if atom_peek<u64>(place) == 0 { continue }
+            let word = atom_taken(place)
+            if word != 0 { return Lent.of(word as usize) }
+        }
+        Lent {}
+    }
+    @noinline
+    pub fn left(self, kind: u32, room: Lent) -> bool {
+        let word = room.word() as u64
+        if self.at == 0 || word == 0 { return false }
+        for i in 0..MOST { if atom_given(self.place(kind, i), word) { return true } }
+        false
+    }
+    pub fn vm_made(self) { let _ = atom_add<u64>(self.at +% VMS, 1) }
+    pub fn vm_was_last(self) -> bool { atom_sub<u64>(self.at +% VMS, 1) == 1 }
+    @noinline
+    pub fn drain(self, kind: u32, drop: fn(Lent)) {
+        for _ in 0..MOST {
+            let room = self.taken(kind)
+            if room.at == 0 { return }
+            drop(room)
+        }
+    }
+    @noinline
+    pub fn keep_one(self, kind: u32, clean: fn(Lent), drop: fn(Lent)) {
+        let room = self.taken(kind)
+        if room.at == 0 { return }
+        self.drain(kind, drop)
+        clean(room)
+        if !self.left(kind, room) { drop(room) }
+    }
+    @noinline
+    pub fn rest(self, kind: u32, clean: fn(Lent), drop: fn(Lent)) {
+        var (rooms, n) = ([Lent {}; MOST], 0usize)
+        while n < MOST {
+            let room = self.taken(kind)
+            if room.at == 0 { break }
+            clean(room)
+            rooms[n] = room
+            n += 1
+        }
+        for room in rooms[..n] { if !self.left(kind, room) { drop(room) } }
+    }
+}
+
+test "a room comes back as large as it was left" {
+    for shift in 0..40 {
+        let room = Lent { at: 0x7f00_1234_5000, size: 1 << shift }
+        let back = Lent.of(room.word())
+        expect back.at == room.at && back.size == room.size
+    }
+    expect Lent { at: 0x7f00_1234_5008, size: 8 }.word() == 0
+    expect Lent { at: 0x7f00_1234_5000, size: 24 }.word() == 0
+}
+
+fn room_used(sharing: Sharing) -> bool {
+    var room = sharing.taken(REGEXP)
+    let was_there = room.at != 0
+    if !was_there { room = Lent { at: pages_reserve(PAGE), size: PAGE } }
+    let at = room.at as u64
+    store<u64>(at, load<u64>(at) +% 1)
+    if !sharing.left(REGEXP, room) { pages_unmap(room.at, PAGE) }
+    was_there
+}
+
+test "a room is handed on with all that was written in it" {
+    every_order(|| {
+        var words = [0u64; WORDS]
+        let sharing = Sharing.over(room(mut words))
+        threads(|t| {
+            t.start(|| { room_used(sharing) })
+            room_used(sharing)
+        })
+        var (sum, rooms) = (0u64, 0)
+        sharing.drain(REGEXP, |room| {
+            sum += load<u64>(room.at as u64)
+            rooms += 1
+        })
+        expect sum == 2 && rooms >= 1 && rooms <= 2
+    })
+}
+
+fn vm_ends(sharing: Sharing, kind: u32) -> usize {
+    let at = pages_reserve(PAGE)
+    store<u64>(at as u64, 7)
+    sharing.left(kind, Lent { at, size: PAGE })
+    var dropped = 0usize
+    if sharing.vm_was_last() {
+        for kind in [SCRATCH, REGEXP] {
+            sharing.drain(kind, |room| {
+                dropped += load<u64>(room.at as u64) as usize
+                pages_unmap(room.at, PAGE)
+            })
+        }
+    }
+    dropped
+}
+
+test "the last VM finds the rooms of all others" {
+    every_order(|| {
+        var words = [0u64; WORDS]
+        let sharing = Sharing.over(room(mut words))
+        sharing.vm_made()
+        sharing.vm_made()
+        var other = 0usize
+        let mine = threads(|t| {
+            t.start(|| { other = vm_ends(sharing, SCRATCH) })
+            vm_ends(sharing, REGEXP)
+        })
+        expect mine + other == 14 && min(mine, other) == 0
+    })
+}
+
+test "one room at most is left behind the last VM, and it is clean" {
+    every_order(|| {
+        var words = [0u64; WORDS]
+        let sharing = Sharing.over(room(mut words))
+        for _ in 0..2 { sharing.left(REGEXP, Lent { at: pages_reserve(PAGE), size: PAGE }) }
+        threads(|t| {
+            t.start(|| { room_used(sharing) })
+            sharing.keep_one(
+                REGEXP,
+                |room| store<u64>(room.at as u64 +% 8, 1),
+                |room| pages_unmap(room.at, PAGE)
+            )
+        })
+        var (rooms, clean) = (0, 0u64)
+        sharing.drain(REGEXP, |room| {
+            rooms += 1
+            clean += load<u64>(room.at as u64 +% 8)
+            pages_unmap(room.at, PAGE)
+        })
+        expect rooms >= 1 && rooms <= 2 && clean == 1
+    })
+}
+
+test "rooms cleaned while others work are never held twice" {
+    every_order(|| {
+        var words = [0u64; WORDS]
+        let sharing = Sharing.over(room(mut words))
+        room_used(sharing)
+        threads(|t| {
+            t.start(|| {
+                sharing.rest(
+                    REGEXP,
+                    |room| store<u64>(room.at as u64 +% 8, 1),
+                    |room| pages_unmap(room.at, PAGE)
+                )
+            })
+            room_used(sharing)
+        })
+        var sum = 0u64
+        sharing.drain(REGEXP, |room| { sum += load<u64>(room.at as u64) })
+        expect sum == 2 || sum == 1
+    })
+}

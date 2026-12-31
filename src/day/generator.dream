@@ -1,0 +1,869 @@
+use day.builtin_weak.registry_clean
+use day.async_generator.{async_finish, async_job, async_yield}
+use day.bytecode.{Ins, Op}
+use day.calls.{
+    DELEGATE, ENTRIES_END, EXITS, FAILS, GONE, HANDLES, arguments_fill, INLINE, JOB, RESUMED_END,
+    STEPPED, call, caller_of, exit_code, is_at, entry_open, frame_run, native_low, op_call_instead,
+    op_unwind, place_of, stack_low, too_deep
+}
+use day.cursor.{is_outcome, outcome}
+use day.elements.nothing
+use day.frame.{Pc, Regs, table_of}
+use day.gc.{alloc_headed, barrier_cell, keep_no_more}
+use day.instance.{instance_find, instance_store}
+use day.iterate.{is_quick, outcome_taken}
+use day.jobs.{Job, What, job_push, job_take, jobs_rest}
+use day.layout.{
+    ASYNC_GENERATOR, CLASS_CTOR, FUNCTION, Function, GENERATOR, Gc, Generator, INTERNAL, Instance,
+    Link, Object, Outcome, Promise, Reaction, Thrown
+}
+use day.loops.{SKIPS, op_iter_next_slow, settle}
+use day.promise.{
+    ANSWERS, FULFILLED, PENDING, capability_settle, await_on, await_target, exception_take,
+    promise_new, promise_resolve, promise_settle, ours_already
+}
+use day.property.locate
+use day.quick
+use std.cpu.{likely, unlikely}
+use day.step
+use day.step.{Handler, callee_of, go, jump, op, slow, slow_past, sync}
+use day.table.REALS
+use day.throw.type_error
+use day.unit.{ASYNC as ASYNC_CODE, GENERATOR as GENERATOR_CODE, UNUSED_AFTER}
+use day.value.{EMPTY, FALSE, NOT_CELL, TAG_INT, UNDEFINED, Value}
+use day.vm.Vm
+
+pub const START: u8 = 0
+pub const SUSPENDED: u8 = 1
+pub const RUNNING: u8 = 2
+pub const DRAINING: u8 = 3
+pub const ENDED: u8 = 4
+
+pub const NO_WAIT: u8 = 0
+pub const AWAITS: u8 = 1
+pub const YIELDS: u8 = 2
+pub const RETURNS: u8 = 3
+pub const DRAINS: u8 = 4
+const RETURNED: u8 = 5
+const THREW: u8 = 6
+const HANDS_ON: u8 = 7
+
+pub const NEXT: u8 = 0
+pub const THROW: u8 = 1
+pub const RETURN: u8 = 2
+
+const REGISTERS_AT: u64 = 56
+const ROOT_SLOTS: u64 = 8
+
+pub struct Delegation {
+    root: Link<Generator> = Link.none()
+    leaf: Link<Generator> = Link.none()
+}
+
+impl Gc<Generator> {
+    @inline
+    pub fn registers(self) -> Regs { Regs { at: self.bits +% REGISTERS_AT } }
+    @inline
+    pub fn save(self, r: Regs, pc: Pc) {
+        r.copy_to(self.registers(), self.n_regs as u64)
+        self.now().pc = pc
+    }
+    @inline
+    fn links(self, r: Regs) -> Regs {
+        let callee: Gc<Function> = Gc.at(self.callee.bits)
+        let k = callee.code.k
+        r.set_link(5, self.value())
+        r.set_link(4, callee.value())
+        r.set_link(1, Value { bits: k.at })
+        k
+    }
+    @noinline
+    pub fn place(self, r: Regs) {
+        self.links(r)
+        self.registers().copy_to(r, self.n_regs as u64)
+    }
+    @noinline
+    pub fn hold(self, mut vm: Vm, r: Regs, pc: Pc) {
+        self.save(r, pc)
+        barrier_cell(mut vm, self.cell())
+    }
+    pub fn end(self) {
+        self.now().state = ENDED
+        self.now().n_regs = 0
+    }
+    pub fn is_async(self) -> bool { self.object.cell.kind == ASYNC_GENERATOR }
+    @inline
+    fn delegates(self) -> bool { self.pc.site().has_x() }
+    @inline
+    fn inner(self) -> Gc<Generator>? {
+        if self.state != SUSPENDED || !self.delegates() { return None }
+        let s = self.registers().above(self.pc.site().c() as u64)
+        if !is_quick(s.get(1), quick.GENERATOR_NEXT) { return None }
+        s.get(0).of_kind<Generator>(GENERATOR)
+    }
+}
+
+@inline
+pub fn owner_of(r: Regs) -> Gc<Generator> { Gc.at(r.link(5).bits) }
+
+@inline
+fn is_owned(r: Regs) -> bool { place_of(r) < RESUMED_END && r.link(5) != EMPTY }
+
+pub fn resume_at(mut vm: Vm, g: Gc<Generator>, r: Regs, kind: u8, v: Value) -> Pc {
+    let pc = g.pc
+    if g.state == START { return pc }
+    let site = pc.site()
+    r.set(site.a(), v)
+    if site.has_x() {
+        r.put(site.a() as u64 + 1, Value.int(kind as i32))
+        return pc
+    }
+    if kind == NEXT { return pc }
+    if kind == RETURN { return pc.jump(site.far_c()) }
+    vm.exception = v
+    exit_code(FAILS)
+}
+
+@op
+@noinline
+pub fn op_fail() {
+    if i.has_x() { jump! { op_settle } }
+    let pc = owner_of(r).pc
+    sync(mut vm, pc, r, k)
+    jump! { op_unwind }
+}
+
+pub fn go_on(mut vm: Vm, pc: Pc, r: Regs) {
+    vm.pc = pc
+    vm.base = r.at
+}
+
+pub fn exit_with(mut vm: Vm, r: Regs, v: Value) {
+    r.set(0, v)
+    go_on(mut vm, exit_code(EXITS), r)
+}
+
+@noinline
+pub fn hand_back(mut vm: Vm, r: Regs, v: Value) {
+    let back = Pc { at: r.link(3).bits }
+    let to = Regs { at: r.link(2).bits }
+    to.set(back.result(), v)
+    go_on(mut vm, back.on(1), to)
+}
+
+pub fn leave(mut vm: Vm, r: Regs) {
+    let place = place_of(r)
+    if place == JOB { return go_on(mut vm, exit_code(JOB), r) }
+    if place != STEPPED { return exit_with(mut vm, r, UNDEFINED) }
+    go_on(mut vm, Pc { at: r.link(6).bits }.on(1), Regs { at: r.link(7).bits })
+}
+
+@op
+pub fn op_gen_start() {
+    if i.x() == UNUSED_AFTER { jump! { op_gen_clear } }
+    if callee_of(r).code.flags & GENERATOR_CODE == 0 { go! {} }
+    jump! { op_gen_open }
+}
+
+@op
+@noinline
+fn op_gen_clear() {
+    let to = k.link(1).bits / 8
+    var j = i.a() as u64
+    while j < to {
+        r.put(j, UNDEFINED)
+        j +%= 1
+    }
+    go! {}
+}
+
+@op
+@noinline
+fn op_gen_open() { slow! { generator_open(mut vm, r, pc) } }
+
+fn generator_header(mut vm: Vm, f: Gc<Function>) -> u64
+    fails Thrown
+{
+    if instance_find(vm, f) is Some(e) { return e.header }
+    let prototype = vm.names.prototype
+    let found = locate(mut vm, f.value(), prototype)?
+    let given = if found.how == Own { found.slot.get() } else { vm.get(f.value(), prototype)? }
+    let (kind, usual) = if f.code.flags & ASYNC_CODE != 0 {
+        (ASYNC_GENERATOR, vm.protos.async_generator)
+    } else {
+        (GENERATOR, vm.protos.generator)
+    }
+    let proto = if given.object() is Some(o) { o.link() } else { usual }
+    let header = vm.shape_root(proto, kind, 0)?.header
+    if found.how == Own && given.is_object() {
+        instance_store(mut vm, f, Instance {
+            callee: f.value(),
+            proto: given,
+            header,
+            shape: f.object.cell.shape,
+            offset: found.offset as i32
+        })
+    }
+    header
+}
+
+@inline
+fn generator_new(mut vm: Vm, r: Regs, pc: Pc, header: u64) -> Gc<Generator>
+    fails Thrown
+{
+    let n = r.link(1).bits
+    let count = Regs { at: n }.link(1).bits / 8
+    let bytes = REGISTERS_AT + (max(count, 1) +% 3) / 4 *% 32
+    let g = alloc_headed(mut vm, bytes as usize, header)?.to<Generator>()
+    g.now().object.bf = nothing()
+    g.now().callee = callee_of(r).link()
+    g.now().n_regs = count as u32
+    g.save(r, pc)
+    g
+}
+
+fn generator_open(mut vm: Vm, r: Regs, pc: Pc)
+    fails Thrown
+{
+    let header = generator_header(mut vm, callee_of(r))?
+    let g = generator_new(mut vm, r, pc, header)?
+    hand_back(mut vm, r, g.value())
+}
+
+@inline
+fn link_inline(r: Regs, back: Pc, base: Regs, place: u64) {
+    r.set_link(7, Value { bits: base.at })
+    r.set_link(6, Value { bits: back.at })
+    r.set_link(3, Value { bits: exit_code(place).at })
+}
+
+@op
+pub fn op_gen_iterate() {
+    let g: Gc<Generator> = Gc.at(r.get(pc.second(i)).bits)
+    let f = Regs { at: r.at +% k.link(1).bits }.above(ROOT_SLOTS)
+    if unlikely(g.state > SUSPENDED) || stack_low(vm, f) { jump! { op_iter_next_slow } }
+    if g.delegates() { jump! { op_gen_delegate } }
+    link_inline(f, pc, r, INLINE)
+    f.put(0, UNDEFINED)
+    let (r, i) = (f, Ins { bits: g.bits })
+    jump! { op_gen_enter }
+}
+
+@op
+pub fn op_gen_call() {
+    let c = r.above(pc.second(i) as u64 + 4)
+    let this = c.get(0)
+    if this.bits & m != 0 { jump! { op_call_instead } }
+    let g: Gc<Generator> = Gc.at(this.bits)
+    if g.cell().kind != GENERATOR || g.state > SUSPENDED { jump! { op_call_instead } }
+    let f = c.above(4)
+    if stack_low(vm, f) { jump! { op_call_instead } }
+    if g.delegates() { jump! { op_gen_delegate } }
+    let v = if pc.third(i) == 0 { UNDEFINED } else { c.get(1) }
+    link_inline(f, pc, r, INLINE)
+    f.put(0, v)
+    let (r, i) = (f, Ins { bits: g.bits })
+    jump! { op_gen_enter }
+}
+
+@op
+@noinline
+fn op_gen_enter() {
+    let g: Gc<Generator> = Gc.at(i.bits)
+    let v = r.get(0)
+    let k = g.links(r)
+    g.registers().copy_to(r, g.n_regs as u64)
+    let pc = g.pc
+    if likely(g.state != START) { r.set(pc.site().a(), v) }
+    g.now().state = RUNNING
+    go! {}
+}
+
+fn calls_at(site: Ins) -> bool { site.op_byte() != Op.IterNext as u8 }
+
+@op
+@noinline
+fn op_gen_delegate() {
+    let called = calls_at(i)
+    let c = r.above(pc.second(i) as u64 + 4)
+    let root: Gc<Generator> = Gc.at(if called { c.get(0) } else { r.get(pc.second(i)) }.bits)
+    let f = if called { c.above(4) } else { Regs { at: r.at +% k.link(1).bits }.above(ROOT_SLOTS) }
+    let v = if called && pc.third(i) != 0 { c.get(1) } else { UNDEFINED }
+    if !delegate_enter(mut vm, root, f, pc, r, v) {
+        if called { jump! { op_call_instead } }
+        jump! { op_iter_next_slow }
+    }
+    let r = f
+    let (pc, k) = (vm.pc, Regs { at: r.link(1).bits })
+    go! {}
+}
+
+fn leaf_of(mut vm: Vm, root: Gc<Generator>) -> Gc<Generator>? {
+    var leaf = root
+    if root.wait == HANDS_ON { return None }
+    if vm.delegation.root.bits == root.bits && vm.delegation.leaf.get() is Some(known) {
+        if known.state <= SUSPENDED { leaf = known }
+    }
+    while leaf.inner() is Some(inner) {
+        if inner.state == RUNNING { return None }
+        if inner.state > SUSPENDED { break }
+        inner.now().next = leaf.cell().link()
+        barrier_cell(mut vm, inner.cell())
+        leaf = inner
+    }
+    vm.delegation = Delegation { root: root.link(), leaf: leaf.link() }
+    Some(leaf)
+}
+
+fn delegate_enter(
+    mut vm: Vm,
+    root: Gc<Generator>,
+    f: Regs,
+    back: Pc,
+    base: Regs,
+    v: Value
+) -> bool {
+    let Some(leaf) = leaf_of(mut vm, root) else { return false }
+    link_inline(f, back, base, if leaf == root { INLINE } else { DELEGATE })
+    f.set_link(8, root.value())
+    leaf.place(f)
+    vm.pc = resume_at(mut vm, leaf, f, NEXT, v)
+    root.now().state = RUNNING
+    leaf.now().state = RUNNING
+    true
+}
+
+fn delegate_settle(mut vm: Vm, r: Regs, v: Value, wait: u8) {
+    let leaf = owner_of(r)
+    let root: Gc<Generator> = Gc.at(r.link(8).bits)
+    leaf.now().wait = wait
+    if wait != HANDS_ON {
+        leaf.now().state = ENDED
+        leaf.now().n_regs = 1
+        leaf.registers().set(0, v)
+        barrier_cell(mut vm, leaf.cell())
+    }
+    let parent: Gc<Generator> = Gc.at(leaf.next.bits)
+    leaf.now().next = Link.none()
+    vm.delegation = Delegation { root: root.link(), leaf: parent.link() }
+    if parent == root { r.set_link(3, Value { bits: exit_code(INLINE).at }) }
+    parent.place(r)
+    let pc = resume_at(mut vm, parent, r, NEXT, UNDEFINED)
+    parent.now().state = RUNNING
+    go_on(mut vm, pc, r)
+}
+
+fn is_delegating(vm: Vm, g: Gc<Generator>) -> bool {
+    var (r, back) = (Regs { at: vm.base }, vm.pc)
+    while r.at != 0 {
+        if is_at(r, DELEGATE) {
+            var at = owner_of(r).next
+            while at.get() is Some(cell) && cell.bits != r.link(8).bits {
+                if cell.bits == g.bits { return true }
+                at = cell.to<Generator>().next
+            }
+        }
+        (r, back) = caller_of(vm, r)
+    }
+    false
+}
+
+fn is_running(vm: Vm, g: Gc<Generator>) -> bool {
+    if g.state == RUNNING { return true }
+    var at = g
+    while at.inner() is Some(inner) { at = inner }
+    at.state == RUNNING && is_delegating(vm, g)
+}
+
+pub fn generator_run(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Value
+    fails Thrown
+{
+    let r = entry_open(mut vm, 0)?
+    g.place(r)
+    let pc = resume_at(mut vm, g, r, kind, v)
+    if g.pc.site().has_x() { vm.delegation = Delegation {} }
+    g.now().state = RUNNING
+    g.now().raw = false
+    frame_run(mut vm, r, pc)?
+}
+
+pub fn generator_resume(mut vm: Vm, g: Gc<Generator>, kind: u8, v: Value) -> Value
+    fails Thrown
+{
+    if is_running(vm, g) { fail type_error(mut vm, "Generator is already running") }
+    if g.wait == HANDS_ON {
+        g.now().wait = NO_WAIT
+        return g.registers().get(g.pc.site().b())
+    }
+    if g.state == START && kind != NEXT { g.end() }
+    if g.state != ENDED { return generator_run(mut vm, g, kind, v)? }
+    let (held, wait) = (g.registers().get(0), g.wait)
+    g.now().wait = NO_WAIT
+    g.end()
+    if wait == RETURNED { return held }
+    if kind == THROW || wait == THREW {
+        vm.exception = if wait == THREW { held } else { v }
+        fail Thrown {}
+    }
+    if kind == RETURN { v } else { UNDEFINED }
+}
+
+pub fn generator_step(mut vm: Vm, g: Gc<Generator>, skips: bool = false) -> Value
+    fails Thrown
+{
+    let v = generator_resume(mut vm, g, NEXT, UNDEFINED)?
+    if g.state == ENDED { return EMPTY }
+    if g.raw { outcome_taken(mut vm, v, skips)? } else { v }
+}
+
+pub fn generator_collect(mut vm: Vm, g: Gc<Generator>, list: Gc<Object>)
+    fails Thrown
+{
+    loop {
+        let outer = g.owner
+        g.now().owner = list.cell().link()
+        barrier_cell(mut vm, g.cell())
+        let stepped = try generator_step(mut vm, g)
+        g.now().owner = outer
+        barrier_cell(mut vm, g.cell())
+        let v = stepped?
+        if v == EMPTY { return }
+        vm.array_push(list, v)?
+    }
+}
+
+fn deliver(mut vm: Vm, r: Regs, v: Value, done: bool, raw: bool)
+    fails Thrown
+{
+    let back = Pc { at: r.link(6).bits }
+    let to = Regs { at: r.link(7).bits }
+    let site = back.site()
+    go_on(mut vm, back, to)
+    vm.top = to.at +% Regs { at: to.link(1).bits }.link(1).bits
+    if calls_at(site) {
+        to.set(site.a(), if raw { v } else { outcome(mut vm, v, done)? })
+        vm.pc = back.on(1)
+        return
+    }
+    let got: Result<Value, Thrown> = if done {
+        Ok(EMPTY)
+    } else if raw {
+        try outcome_taken(mut vm, v, site.x() == SKIPS)
+    } else {
+        Ok(v)
+    }
+    vm.pc = back.jump(settle(site, to, got)?)
+}
+
+@inline
+fn root_rests(r: Regs) { Gc<Generator>.at(r.link(8).bits).now().state = SUSPENDED }
+
+@op
+pub fn op_yield() {
+    if unlikely(!is_at(r, INLINE)) { jump! { op_yield_delegated } }
+    jump! { op_yield_from<false> }
+}
+
+@op
+@noinline
+fn op_yield_delegated() {
+    let place = place_of(r)
+    if place < ENTRIES_END { jump! { op_yield_collected } }
+    if place != DELEGATE { jump! { op_yield_slow } }
+    jump! { op_yield_from<true> }
+}
+
+@op
+fn op_yield_collected() {
+    let (g, v) = (owner_of(r), r.get(pc.second(i)))
+    if i.has_x() || g.cell().kind != GENERATOR { jump! { op_yield_slow } }
+    if g.owner.get() is Some(cell) {
+        let list: Gc<Object> = cell.to()
+        let n = list.extent().len
+        if n as i32 >= list.extent().cap as i32 || list.cell.gc & 1 != 0 {
+            jump! { op_yield_slow }
+        }
+        list.element_put(n, v)
+        list.extent().now().len = n +% 1
+        r.set(i.target(), UNDEFINED)
+        go! {}
+    }
+    if g.object.cell.gc & 1 != 0 { jump! { op_yield_slow } }
+    g.save(r, pc)
+    g.now().state = SUSPENDED
+    r.set(0, v)
+    let pc = exit_code(EXITS)
+    go! {}
+}
+
+@op
+@inline
+fn op_yield_from<const DELEGATED: bool>() {
+    let g = owner_of(r)
+    if unlikely(i.has_x()) || unlikely(g.object.cell.gc & 1 != 0) { jump! { op_yield_slow } }
+    let v = r.get(pc.second(i))
+    g.save(r, pc)
+    g.now().state = SUSPENDED
+    if DELEGATED { root_rests(r) }
+    let (pc, r) = (Pc { at: r.link(6).bits }, Regs { at: r.link(7).bits })
+    let k = Regs { at: r.link(1).bits }
+    let i = pc.site()
+    if !calls_at(i) {
+        r.set(i.a(), v)
+        if unlikely(i.has_x()) { go! {} }
+        let pc = pc.jump(i.far_c())
+        go! {}
+    }
+    r.set(i.a(), v)
+    jump! { op_yield_outcome }
+}
+
+@op
+fn op_yield_outcome() {
+    let Some(s) = vm.shapes.outcome.get() else { jump! { op_yield_outcome_slow } }
+    let Some(cell) = vm.heap.alloc_headed(32, s.header) else { jump! { op_yield_outcome_slow } }
+    let o: Gc<Outcome> = cell.to()
+    o.now().object.bf = nothing()
+    o.now().value = r.get(pc.first(i))
+    o.now().done = FALSE
+    r.set(i.target(), o.value())
+    let pc = pc.on(1)
+    go! {}
+}
+
+@op
+@cold
+fn op_yield_outcome_slow() { slow_past! { 1, outcome(mut vm, r.get(pc.first(i)), false) } }
+
+fn yield_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
+    fails Thrown
+{
+    let (g, v) = (owner_of(r), r.get(i.b()))
+    if g.is_async() { return async_yield(mut vm, g, r, pc, i.has_x(), v)? }
+    let place = place_of(r)
+    if place < ENTRIES_END && !i.has_x() && g.owner.get() is Some(list) {
+        vm.array_push(list.to(), v)?
+        r.set(i.a(), UNDEFINED)
+        return
+    }
+    g.hold(mut vm, r, pc)
+    g.now().state = SUSPENDED
+    g.now().raw = i.has_x()
+    if place < ENTRIES_END { return exit_with(mut vm, r, v) }
+    if place == DELEGATE {
+        if i.has_x() && v.object() is Some(o) && !is_outcome(vm, o) {
+            return delegate_settle(mut vm, r, v, HANDS_ON)
+        }
+        root_rests(r)
+    }
+    deliver(mut vm, r, v, false, i.has_x())?
+}
+
+@op
+@cold
+fn op_yield_slow() { slow! { yield_out(mut vm, i, r, pc) } }
+
+@op
+pub fn op_await() {
+    let v = r.get(pc.second(i))
+    if !is_at(r, JOB) { jump! { op_await_slow } }
+    if vm.jobs.count != 0 || vm.heap.kept.len != 0 { jump! { op_await_owned } }
+    if v.bits & m != 0 {
+        r.set(i.target(), v)
+        go! {}
+    }
+    if ours_already(vm, v) is Some(p) && p.state == FULFILLED {
+        p.now().handled = true
+        r.set(i.target(), p.value)
+        go! {}
+    }
+    jump! { op_await_owned }
+}
+
+@op
+@noinline
+fn op_await_owned() {
+    let (g, v) = (owner_of(r), r.get(pc.second(i)))
+    if g.bits == 0 || g.object.cell.gc & 1 != 0 { jump! { op_await_slow } }
+    if v.bits & m != 0 {
+        if try job_push(mut vm, What.Fulfilled, g.cell(), v) is Err(_) { jump! { op_await_slow } }
+    } else {
+        let Some(p) = ours_already(vm, v) else { jump! { op_await_slow } }
+        if p.state != PENDING || p.value != EMPTY || p.object.cell.gc & 1 != 0 {
+            jump! { op_await_slow }
+        }
+        p.now().handled = true
+        p.now().value = g.value()
+        g.now().next = g.cell().link()
+    }
+    g.save(r, pc)
+    g.now().wait = AWAITS
+    jump! { op_next_job }
+}
+
+fn await_out(mut vm: Vm, i: Ins, r: Regs, pc: Pc)
+    fails Thrown
+{
+    let v = r.get(i.b())
+    let target = await_target(mut vm, v)?
+    if is_owned(r) {
+        let g = owner_of(r)
+        g.hold(mut vm, r, pc)
+        g.now().wait = AWAITS
+        await_on(mut vm, target, v, g.cell())?
+        return leave(mut vm, r)
+    }
+    let g = generator_new(mut vm, r, pc, GENERATOR as u64 << 32)?
+    let p = promise_new(mut vm)?
+    g.now().owner = p.cell().link()
+    barrier_cell(mut vm, g.cell())
+    g.now().state = RUNNING
+    g.now().wait = AWAITS
+    await_on(mut vm, target, v, g.cell())?
+    hand_back(mut vm, r, p.value())
+}
+
+@op
+@cold
+fn op_await_slow() { slow! { await_out(mut vm, i, r, pc) } }
+
+fn finish(mut vm: Vm, r: Regs, v: Value)
+    fails Thrown
+{
+    if !is_owned(r) {
+        let p = promise_new(mut vm)?
+        promise_resolve(mut vm, p, v)?
+        return hand_back(mut vm, r, p.value())
+    }
+    let g = owner_of(r)
+    if g.is_async() {
+        async_finish(mut vm, g, v, false)?
+        return leave(mut vm, r)
+    }
+    if g.object.cell.shape == 0 {
+        g.end()
+        promise_resolve(mut vm, Gc.at(g.owner.bits), v)?
+        return leave(mut vm, r)
+    }
+    if is_at(r, DELEGATE) { return delegate_settle(mut vm, r, v, RETURNED) }
+    g.end()
+    if is_at(r, INLINE) { return deliver(mut vm, r, v, true, false)? }
+    exit_with(mut vm, r, v)
+}
+
+@op
+pub fn op_gen_return() {
+    let v = r.get(pc.first(i))
+    let head = vm.promises.header
+    if likely(v.bits & m != 0 && head != 0 && place_of(r) >= RESUMED_END) {
+        let Some(cell) = vm.heap.alloc_headed(32, head) else { jump! { op_gen_return_slow } }
+        let p: Gc<Promise> = cell.to()
+        p.now().object.bf = nothing()
+        p.now().value = v
+        p.now().state = FULFILLED
+        let back = Pc { at: r.link(3).bits }
+        let r = Regs { at: r.link(2).bits }
+        r.set(back.result(), p.value())
+        let (pc, k) = (back.on(1), Regs { at: r.link(1).bits })
+        go! {}
+    }
+    jump! { op_gen_return_slow }
+}
+
+@op
+@cold
+fn op_gen_return_slow() { slow! { finish(mut vm, r, r.get(pc.first(i))) } }
+
+@noinline
+pub fn unwind_async(mut vm: Vm, r: Regs) -> bool {
+    let flags = callee_of(r).code.flags
+    if flags & (ASYNC_CODE | GENERATOR_CODE) == 0 { return false }
+    if try give_up(mut vm, r, flags & ASYNC_CODE != 0, flags & GENERATOR_CODE != 0) is Ok(caught) {
+        caught
+    } else {
+        false
+    }
+}
+
+fn give_up(mut vm: Vm, r: Regs, is_async: bool, generates: bool) -> bool
+    fails Thrown
+{
+    if !is_owned(r) {
+        if generates || !is_async { return false }
+        let reason = exception_take(mut vm)
+        let p = promise_new(mut vm)?
+        promise_settle(mut vm, p, reason, true)?
+        hand_back(mut vm, r, p.value())
+        return true
+    }
+    let g = owner_of(r)
+    if is_async {
+        let reason = exception_take(mut vm)
+        if generates {
+            async_finish(mut vm, g, reason, true)?
+        } else {
+            g.end()
+            promise_settle(mut vm, Gc.at(g.owner.bits), reason, true)?
+        }
+        leave(mut vm, r)
+        return true
+    }
+    if is_at(r, DELEGATE) {
+        let reason = exception_take(mut vm)
+        delegate_settle(mut vm, r, reason, THREW)
+        return true
+    }
+    g.end()
+    if is_at(r, INLINE) {
+        let site = Pc { at: r.link(6).bits }.site()
+        if !calls_at(site) {
+            let _ = try settle(site, Regs { at: r.link(7).bits }, Err(Thrown {}))
+        }
+    }
+    false
+}
+
+@op
+pub fn op_next_job() {
+    if unlikely(vm.heap.kept.len != 0) { jump! { op_jobs_forget } }
+    let Some(job) = job_take(mut vm) else { return UNDEFINED }
+    let cell = job.cell()
+    r.put(0, job.arg)
+    if unlikely(cell.kind != GENERATOR) || unlikely(!job.is(Fulfilled)) {
+        let i = Ins { bits: job.bits() }
+        if cell.kind == INTERNAL && cell.flags == ANSWERS { jump! { op_answer } }
+        jump! { op_job }
+    }
+    let i = Ins { bits: cell.bits }
+    jump! { op_gen_enter }
+}
+
+@op
+@noinline
+fn op_answer() {
+    let job = Job.from(i.bits, r.get(0))
+    let reaction: Gc<Reaction> = job.cell().to()
+    let handler = if job.is(Rejected) { reaction.second } else { reaction.first }
+    if handler == EMPTY { jump! { op_job } }
+    let called: Gc<Function> = Gc.at(handler.bits)
+    let f = r.above(2 + ROOT_SLOTS)
+    if called.cell().kind != FUNCTION || called.object.cell.flags & CLASS_CTOR != 0 {
+        jump! { op_job }
+    }
+    if stack_low(vm, f) { jump! { op_job } }
+    let code = called.code
+    r.put(1, reaction.value())
+    f.put(0, UNDEFINED)
+    f.put(1, job.arg)
+    arguments_fill(f, 1, code.nparams as u64)
+    f.set_link(7, r.link(7))
+    f.set_link(6, r.link(6))
+    f.set_link(5, EMPTY)
+    f.set_link(4, handler)
+    f.set_link(3, Value { bits: exit_code(HANDLES).at })
+    f.set_link(2, Value { bits: r.at })
+    f.set_link(1, Value { bits: code.k.at })
+    vm.argc = 1
+    let (r, k, pc) = (f, code.k, code.start)
+    go! {}
+}
+
+fn handler_done(mut vm: Vm, r: Regs, out: Value, thrown: bool)
+    fails Thrown
+{
+    vm.pc = Pc { at: r.link(6).bits }
+    vm.base = r.link(7).bits
+    vm.top = r.at
+    capability_settle(mut vm, Gc<Reaction>.at(r.get(1).bits).target, out, thrown)?
+}
+
+pub fn handler_threw(mut vm: Vm, f: Regs) -> bool {
+    let r = Regs { at: f.link(2).bits }
+    let reason = exception_take(mut vm)
+    let done = try handler_done(mut vm, r, reason, true)
+    go_on(mut vm, exit_code(JOB), r)
+    done is Ok(_)
+}
+
+@op
+@noinline
+fn op_settle() {
+    let acc = 0.0
+    if try handler_done(mut vm, r, r.get(0), false) is Err(_) { return GONE }
+    let k = r
+    jump! { op_next_job }
+}
+
+@op
+@noinline
+fn op_jobs_forget() {
+    keep_no_more(mut vm)
+    jump! { op_next_job }
+}
+
+@op
+@noinline
+fn op_job() {
+    let job = Job.from(i.bits, r.get(0))
+    vm.pc = Pc { at: r.link(6).bits }
+    vm.base = r.link(7).bits
+    vm.top = r.at
+    let acc = 0.0
+    let cell = job.cell()
+    if unlikely(cell.kind != INTERNAL) || unlikely(!job.settles()) { jump! { op_job_other } }
+    let reaction: Gc<Reaction> = cell.to()
+    let run = reaction.run
+    if try run(mut vm, reaction, job.arg, job.is(Rejected)) is Err(_) { return GONE }
+    jump! { op_next_job }
+}
+
+@op
+@noinline
+fn op_job_other() {
+    let job = Job.from(i.bits, r.get(0))
+    let acc = 0.0
+    if try job_run(mut vm, job, r) is Err(_) { return GONE }
+    let (pc, k) = (vm.pc, Regs { at: r.link(1).bits })
+    go! {}
+}
+
+fn job_run(mut vm: Vm, job: Job, r: Regs)
+    fails Thrown
+{
+    let (cell, v) = (job.cell(), job.arg)
+    let rejected = job.is(Rejected)
+    if job.is(Callback) {
+        call(mut vm, cell.value(), UNDEFINED, [])?
+    } else if job.is(Cleanup) {
+        registry_clean(mut vm, cell.to())?
+    } else if cell.kind == ASYNC_GENERATOR {
+        return async_job(mut vm, cell.to(), r, v, rejected)?
+    } else if cell.kind == GENERATOR {
+        let g: Gc<Generator> = cell.to()
+        g.place(r)
+        let pc = resume_at(mut vm, g, r, if rejected { THROW } else { NEXT }, v)
+        return go_on(mut vm, pc, r)
+    }
+    go_on(mut vm, exit_code(JOB), r)
+}
+
+pub fn run_jobs(mut vm: Vm)
+    fails Thrown
+{
+    let r = Regs { at: vm.top }.above(ROOT_SLOTS)
+    if stack_low(vm, r) || native_low(vm) { fail too_deep(mut vm) }
+    let (base, back, top) = (vm.base, vm.pc, vm.top)
+    r.set_link(7, Value { bits: base })
+    r.set_link(6, Value { bits: back.at })
+    r.set_link(3, Value { bits: exit_code(JOB).at })
+    let none = Ins { bits: 0 }
+    let handlers = vm.handlers
+    let v =
+        op_next_job(none, exit_code(JOB), r, handlers, mut vm, r, TAG_INT, NOT_CELL, 0.0, UNDEFINED)
+    vm.base = base
+    vm.pc = back
+    vm.top = top
+    keep_no_more(mut vm)
+    if v == GONE { fail Thrown {} }
+    jobs_rest(mut vm)
+}

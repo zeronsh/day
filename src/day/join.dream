@@ -1,0 +1,203 @@
+use day.layout.{Gc, STR_LATIN1, Text}
+use day.quick_string.{bytes_from, units_from}
+use day.raw.{load, load_lanes, move_bytes, place, store, store_lanes}
+use day.space.word_at
+use std.cpu.likely
+use day.value.Value
+
+pub const JOIN_MOST: u32 = 16
+const FAR: u64 = 64
+
+@inline
+pub fn put_before(end: u64, s: Gc<Text>) {
+    store_lanes(end, load_lanes<u8, 16>(s.bits +% s.len as u64))
+}
+
+@inline
+pub fn put_ahead(to: u64, s: Gc<Text>) {
+    store_lanes(to, load_lanes<u8, 16>(s.bits +% 16))
+}
+
+const POWERS: [u32; 10] = [
+    0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000
+]
+
+comptime fn pairs() -> [[u8; 2]; 100] {
+    var t = [[0u8; 2]; 100]
+    for i in 0..100usize { t[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8] }
+    t
+}
+
+const PAIRS: [[u8; 2]; 100] = pairs()
+
+@inline
+pub fn int_digits(x: u32) -> u32
+    ensures result >= 1 && result <= 10
+{
+    let guess = (32 - (x | 1).leading_zeros()) * 1233 / 4096
+    if guess > 9 { return 10 }
+    guess + (x >= POWERS[guess as usize]) as u32
+}
+
+@inline
+pub fn int_len(x: i32) -> u32
+    ensures result >= 1 && result <= 11
+{
+    int_digits(x.magnitude() as u32) + (x as u32 >> 31)
+}
+
+@inline
+pub fn put_int_before(end: u64, x: i32) -> u64 {
+    var at = end
+    var left = x.magnitude() as u32
+    while left >= 100
+        decreases left
+    {
+        at = at -% 2
+        store(at, PAIRS[(left % 100) as usize])
+        left /= 100
+    }
+    store(at -% 2, PAIRS[left as usize])
+    at = at -% (if left >= 10 { 2u64 } else { 1 })
+    if x < 0 {
+        at = at -% 1
+        store(at, b'-')
+    }
+    at
+}
+
+@inline
+pub fn put_all_before(end: u64, held: u64, n: u32) {
+    var (to, from) = (end, held +% n as u64)
+    var left = n
+    loop
+        decreases left
+    {
+        store_lanes(to, load_lanes<u8, 16>(from))
+        if likely(left <= JOIN_MOST) { break }
+        left -= JOIN_MOST
+        to = to -% JOIN_MOST as u64
+        from = from -% JOIN_MOST as u64
+    }
+}
+
+pub const LATIN: u64 = STR_LATIN1 as u64 << 40
+
+@inline
+pub fn from_of(s: Gc<Text>, head: u64) -> u64 {
+    if head & LATIN != 0 { bytes_from(head, s.value()) } else { units_from(head, s.value()) }
+}
+
+@inline
+pub fn put_back(end: u64, from: u64, n: u64) -> u64 {
+    let start = end -% n
+    if n >= 128 {
+        move_bytes(start, from, n as usize)
+        return start
+    }
+    var k = n
+    while k > 0
+        decreases k
+    {
+        store_lanes(start +% k -% 16, load_lanes<u8, 16>(from +% k -% 16))
+        k = k -| 16
+    }
+    start
+}
+
+@noinline
+pub fn part_before(end: u64, v: Value, wide: bool) -> u64 {
+    if !v.is_int() { return text_before(end, Gc.at(v.bits), wide) }
+    let start = put_int_before(end, v.to_int())
+    if !wide { return start }
+    let n = end -% start
+    let digits = load_lanes<u8, 16>(end -% 16).to<u16>()
+    store_lanes(end -% 16, digits.high<8>())
+    if n > 8 { store_lanes(end -% 32, digits.low<8>()) }
+    end -% n *% 2
+}
+
+@inline
+fn widened(from: u64) -> Simd<u8, 16> { load_lanes<u8, 8>(from).to<u16>().view_as() }
+
+@noinline
+pub fn text_before(end: u64, s: Gc<Text>, wide: bool) -> u64 {
+    let head = word_at(s.bits)
+    let (from, n) = (from_of(s, head), s.len as u64)
+    let start = end -% (n << wide as u32)
+    var k = n
+    if head & LATIN == 0 || !wide {
+        k = end -% start
+        if k > FAR {
+            move_bytes(start, from, k as usize)
+            return start
+        }
+        while k > 16
+            decreases k
+        {
+            k -= 16
+            store_lanes(start +% k, load_lanes<u8, 16>(from +% k))
+        }
+        if n << wide as u32 >= 16 { k = 16 }
+        store_lanes(start +% k -% 16, load_lanes<u8, 16>(from +% k -% 16))
+        return start
+    }
+    while k > 16
+        decreases k
+    {
+        k -= 16
+        store_lanes(start +% k *% 2, load_lanes<u8, 16>(from +% k).to<u16>())
+    }
+    if k > 8 {
+        k -= 8
+        store_lanes(start +% k *% 2, widened(from +% k))
+    }
+    if n >= 8 { k = 8 }
+    store_lanes(start +% k *% 2 -% 16, widened(from +% k -% 8))
+    start
+}
+
+@inline
+pub fn part_alone(end: u64, v: Value, size: u64, wide: bool) {
+    if v.is_int() {
+        int_alone(end, v, size, wide)
+    } else if size >= 16 {
+        text_before(end, Gc.at(v.bits), wide)
+    } else {
+        short_alone(end, Gc.at(v.bits), size, wide)
+    }
+}
+
+@noinline
+fn short_alone(end: u64, s: Gc<Text>, size: u64, wide: bool) {
+    let before = end -% size -% 16
+    let kept = load_lanes<u8, 16>(before)
+    text_before(end, s, wide)
+    store_lanes(before, kept)
+}
+
+@noinline
+fn int_alone(end: u64, v: Value, size: u64, wide: bool) {
+    if !wide {
+        let kept = load<u8>(end -% size -% 1)
+        put_int_before(end, v.to_int())
+        store(end -% size -% 1, kept)
+        return
+    }
+    let before = end -% size -% 16
+    let kept = load_lanes<u8, 16>(before)
+    part_before(end, v, true)
+    store_lanes(before, kept)
+}
+
+test "the number of digits"(x: u32) {
+    for y in [x, x % 1000, x % 100000, 0, 9, 10, 99, 100, 999999999, 1000000000, u32.MAX] {
+        var n = 1u32
+        var left = y
+        while left > 9 {
+            left /= 10
+            n += 1
+        }
+        expect int_digits(y) == n
+    }
+}

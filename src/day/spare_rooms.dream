@@ -1,0 +1,20 @@
+@trusted
+
+use day.property.BLANK_BYTES
+use day.sharing.{Sharing, WORDS}
+
+const SHARED_FROM: u64 = 3080 * 8
+const SHARED_WORDS: usize = 16
+
+law shared_words_lie_behind_the_blank_cache {
+    WORDS <= SHARED_WORDS && BLANK_BYTES as u64 <= SHARED_FROM
+}
+
+foreign "day_own" {
+    fn own_blank() -> u64
+        needs ()
+}
+
+pub fn blank() -> u64 { own_blank() }
+
+pub fn spare_rooms() -> Sharing { Sharing.over(own_blank() +% SHARED_FROM) }

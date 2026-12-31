@@ -1,0 +1,1460 @@
+use day.ast.{put, roomy}
+use day.bounds.Ground
+use day.ast.{ClassId, FuncId, FuncKind, Id}
+use day.bytecode.{
+    FRAME_SLOTS, Ins, MAX_REGS, MAX_SHORT_JUMP, MAX_UPVALS, MAY_BE_EMPTY, Op, SHAPES, TDZ_NAMED,
+    THIS_SLOT
+}
+use day.compile_call
+use day.compile_class
+use day.compile_eval
+use day.compile_expr
+use day.compile_func
+use day.compile_lazy
+use day.resolve.World
+use day.compile_pattern
+use day.compile_stmt
+use day.raw.{Extent, extent, here, place, size_of_items, taken_out}
+use day.compile_module.Scan
+use day.names.{FIRST_OWN, LEXED_WORDS, Name, Text}
+use day.peephole.{Arrivals, HOLDS_FLOATS, TRAITS, fuse_pairs, peephole}
+use day.pool.{Index, Pool, Run}
+use day.resolve.{BindingId, EnvId, FnId, NO_REG, Ref, Resolver}
+use day.unit.{
+    ASYNC, CLASS_CTOR, Constant, DERIVED, EVAL, FRESH, Function, GENERATOR, HOLE, Handler, Kind,
+    METHOD, MODULE, NONE, NO_CONSTRUCT, STRICT, ARROW, Span, UNDEFINED, USES_NEW_TARGET, Unit,
+    Upvalue, UPVALUE_LAST
+}
+
+pub const NO_LABEL: u32 = 0xffff_ffff
+
+pub const FRAME: u32 = FRAME_SLOTS as u32
+pub const THIS: u32 = THIS_SLOT as u32
+pub const TDZ: u32 = TDZ_NAMED as u32
+pub const EMPTY_TOO: u32 = MAY_BE_EMPTY as u32
+
+pub const GLOBAL_TYPEOF: u32 = 4
+pub const GLOBAL_PRESENT: u32 = 8
+pub const GLOBAL_STRICT: u32 = 4
+pub const GLOBAL_INITIALISE: u32 = 8
+
+pub const CHECK_ITER_RESULT: u32 = 0
+pub const CHECK_COERCIBLE: u32 = 1
+pub const CHECK_UNBOUND_THIS: u32 = 2
+
+pub const TYPE_ERROR: u32 = 0
+pub const REFERENCE_ERROR: u32 = 1
+
+const TOO_DEEP: str = "Maximum nesting depth exceeded"
+const TOO_MANY_VARIABLES: str = "Function has too many variables"
+const MOST_INTERNED: usize = 64
+const LONGEST_LINE: usize = 10
+const USUAL_SPAN: usize = 512
+const COPIES_FROM: usize = 0x40_0000
+
+pub struct Patch {
+    pub label: u32
+    pub at: u32
+    pub wide: bool
+}
+
+pub struct TablePatch {
+    pub list: Constant
+    pub at: u32
+}
+
+@derive(Eq, Debug)
+pub enum CtlKind { Loop, Breakable, Labelled, Iterator, AsyncIterator, Catch, Finally }
+
+impl CtlKind {
+    @inline
+    pub fn guards(self) -> bool { self as u8 >= CtlKind.Iterator as u8 }
+}
+
+@derive(Eq, Debug)
+pub struct Exit { pub bits: u32 }
+
+pub const RETURNS: Exit = Exit { bits: 1 }
+
+impl Exit {
+    @inline
+    pub fn to(target: u32, continues: bool) -> Exit {
+        Exit { bits: target * 4 + 4 + continues as u32 * 2 }
+    }
+    @inline
+    pub fn is_return(self) -> bool { self.bits % 2 == 1 }
+    @inline
+    pub fn is_continue(self) -> bool { self.bits / 2 % 2 == 1 }
+    @inline
+    pub fn depth(self) -> usize { (self.bits / 4) as usize }
+}
+
+pub struct Ctl {
+    pub kind: CtlKind
+    pub labels: Run = Run {}
+    pub brk: u32 = 0
+    pub cont: u32 = 0
+    pub handler: u32 = 0
+    pub open: bool = false
+    pub from: u32 = 0
+    pub live: u32 = 0
+    pub reg: u32 = 0
+    pub value: u32 = 0
+    pub state: u32 = 0
+    pub exits: u32 = 0
+}
+
+@derive(Eq, Debug)
+pub enum StubKind { CloseIterator, CloseAsyncIterator, EnterFinally, GeneratorReturn }
+
+pub struct Stub {
+    pub kind: StubKind
+    pub label: u32
+    pub next: u32 = 0
+    pub reg: u32 = 0
+    pub value: u32
+    pub state: u32 = 0
+    pub outer: Run = Run {}
+    pub pos: u32
+}
+
+pub struct Gen {
+    pub fn_id: FnId = FnId {}
+    pub func: FuncId = FuncId {}
+    pub kind: FuncKind = Normal
+    pub is_async: bool = false
+    pub is_generator: bool = false
+    pub strict: bool = false
+    pub long_jumps: bool = false
+    pub out: u32 = 0
+    pub code: Vec<Ins> = []
+    pub k: Vec<Constant> = []
+    pub k_index: Index = Index {}
+    pub inner: Vec<u32> = []
+    built: Vec<u32> = []
+    replayed: usize = 0
+    pub upvals: Vec<Upvalue> = []
+    pub upval_index: Index = Index {}
+    module_index: Index = Index {}
+    member_index: Index = Index {}
+    cached: Index = Index {}
+    pub handlers: Vec<Handler> = []
+    lines: Vec<u8> = []
+    line_pc: u32 = 0
+    line_pos: u32 = 0
+    pub pos: u32 = 0
+    pub labels: Vec<u32> = []
+    pub patches: Vec<Patch> = []
+    pub tables: Vec<TablePatch> = []
+    pub ctl: Vec<Ctl> = []
+    pub stubs: Vec<Stub> = []
+    pub exits: Vec<Run> = []
+    pub pool: Pool = Pool {}
+    pub pending: Run = Run {}
+    pub next: u32 = 0
+    pub high: u32 = 0
+    pub local_top: u32 = 0
+    pub fresh: u32 = NO_REG
+    pub completion: u32 = NO_REG
+    pub env: EnvId = EnvId {}
+    pub disposal: u32 = 0
+    pub chain: u32 = NO_LABEL
+    pub tested: Id = Id {}
+    pub protected: u32 = 0
+    last_op: u32 = 0
+    traits: u8 = 0
+    pub last_bound: u32 = NONE
+}
+
+const NO_GEN: [Gen; 1] = [Gen {}]
+const NO_SCAN: [Scan; 1] = [Scan {}]
+const NO_ARRIVALS: [Arrivals; 1] = [Arrivals {}]
+const NO_UNIT: [Unit; 1] = [Unit {}]
+
+impl Gen {
+    @noinline
+    fn widen(mut self, span: usize)
+        needs Alloc
+    {
+        self.code = roomy(span / 4)
+        self.k = roomy(span / 16)
+        self.lines = roomy(span / 4)
+        self.labels = roomy(span / 16)
+        self.patches = roomy(span / 32)
+    }
+    @noinline
+    fn blank(ground: usize) -> Gen {
+        var g: Gen = taken_out(place(NO_GEN))
+        g.k_index.ground = ground
+        g.upval_index.ground = ground
+        g.module_index.ground = ground
+        g.member_index.ground = ground
+        g.cached.ground = ground
+        g.pool.ground = ground
+        g
+    }
+}
+
+pub struct Refusal {
+    pub pos: u32
+    pub message: str
+}
+
+pub struct Compiler {
+    arrivals: Arrivals = Arrivals {}
+    pub r: Resolver
+    pub unit: Unit = Unit {}
+    pub g: Gen = Gen {}
+    gens: Vec<Gen> = []
+    depth: usize = 0
+    pub scan: Scan = Scan {}
+    pub refused: Refusal? = None
+    pub given: Vec<BindingId> = []
+    pub first: usize = 0
+    pub last: usize = 0
+}
+
+@noinline
+pub fn generate(
+    move r: Resolver,
+    root: FnId,
+    move given: Vec<BindingId> = [],
+    name: Name = Name {}
+) -> Compiler
+    needs Alloc
+    fails Refusal
+{
+    var c = Compiler.new(move r)
+    c.given = move given
+    c.r.walked = true
+    c.program(root, name)
+    if c.refused is Some(refusal) { fail refusal }
+    c
+}
+
+pub fn put_varint(mut out: Vec<u8>, v: u32)
+    needs Alloc
+{
+    var x = v
+    while x >= 0x80 {
+        out.push((x % 0x80) as u8 + 0x80)
+        x /= 0x80
+    }
+    out.push(x as u8)
+}
+
+pub fn is_index(text: [u8]) -> bool {
+    if text.len == 0 || text.len > 10 || text[0] < b'0' || text[0] > b'9' { return false }
+    if text[0] == b'0' { return text.len == 1 }
+    var number = 0u64
+    for b in text {
+        if b < b'0' || b > b'9' { return false }
+        number = number *% 10 +% (b - b'0') as u64
+    }
+    number < 0xffff_ffff
+}
+
+impl Compiler {
+    @noinline
+    pub fn new(move r: Resolver) -> Compiler {
+        let ground = r.ground
+        var c = Compiler {
+            r: move r
+            unit: taken_out(place(NO_UNIT))
+            g: Gen.blank(ground)
+            scan: taken_out(place(NO_SCAN))
+            arrivals: taken_out(place(NO_ARRIVALS))
+        }
+        c.arrivals.from.ground = ground
+        c
+    }
+
+    @noinline
+    fn program(mut self, root: FnId, name: Name)
+        needs Alloc
+    {
+        let (nodes, fns) = (self.r.tree.nodes.len, self.r.fns.len)
+        let copies = if self.r.tree.span >= COPIES_FROM { self.r.tree.span * 7 } else { 0 }
+        if !self.goes_on(Extent {}, nodes * 12 + fns * 210 + copies) { return }
+        self.unit.functions = roomy(fns)
+        self.first = place(self.unit.functions) as usize
+        self.unit.inner = roomy(fns)
+        if self.r.defers { self.unit.waiting = roomy(fns) }
+        self.unit.upvalues = roomy(fns * 4)
+        self.unit.free = roomy(fns * 2)
+        self.unit.known = roomy(fns * 4)
+        self.unit.constants = roomy(nodes / 2)
+        self.unit.lines = roomy(nodes)
+        self.unit.code = roomy(nodes / 4 * 3)
+        self.unit.texts = roomy(nodes / 8)
+        self.last = place(self.unit.texts) as usize
+        self.g.widen(max(copies / 7, USUAL_SPAN))
+        if copies != 0 {
+            for _ in 0..2 { self.gens.push(Gen.blank(self.r.ground)) }
+            self.gens[1].widen(self.r.tree.span)
+        }
+        if self.r.too_deep {
+            self.g.pos = self.r.func_of(root).pos
+            return self.refuse(TOO_DEEP)
+        }
+        let is_module = self.r.module && !self.r.again
+        if is_module { self.scan_module() }
+        self.unit.root = self.function(root, name)
+        if is_module { self.unit.module = Some(replace(mut self.scan, Scan {}).module) }
+    }
+
+    @noinline
+    pub fn one_more(mut self, f: FnId)
+        needs Alloc, World
+    {
+        self.settle(f)
+        self.unit.clear()
+        self.give(f)
+        self.unit.clear()
+        self.unit.root = self.function(f, Name {})
+    }
+
+    @cold
+    pub fn refuse(mut self from message, message: str) {
+        if self.refused is None { self.refused = Some(Refusal { pos: self.g.pos, message }) }
+    }
+
+    @cold
+    @noinline
+    pub fn goes_on(mut self, list: Extent, more: usize = 0) -> bool
+        needs Alloc
+    {
+        if self.r.has_room(list, more) { return true }
+        self.refuse(TOO_DEEP)
+        false
+    }
+
+    @inline
+    pub fn within_stack(mut self) -> bool {
+        if here() > self.r.floor { return true }
+        self.refuse(TOO_DEEP)
+        false
+    }
+
+    pub fn add_list(mut self, kind: Kind, items: [u32]) -> Constant
+        needs Alloc
+        requires kind as u64 >= 4
+    {
+        if self.unit.lists.len + items.len >= self.unit.lists.capacity() &&
+            !self.goes_on(extent(self.unit.lists), items.len * 4 + 4)
+        {
+            return HOLE
+        }
+        self.unit.put_list(kind, items)
+    }
+
+    @cold
+    @noinline
+    fn emit_beyond(mut self, op: Op, i: Ins) -> u32
+        needs Alloc
+    {
+        if !self.goes_on(extent(self.g.code)) { return self.g.code.len as u32 -% 1 }
+        self.g.code.reserve(3)
+        self.emit_ins(op, i)
+    }
+
+    pub fn emit_ins(mut self, op: Op, i: Ins) -> u32
+        needs Alloc
+    {
+        let at = self.g.code.len as u32
+        if self.g.code.len + 2 >= self.g.code.capacity() { return self.emit_beyond(op, i) }
+        if self.g.pos != self.g.line_pos { self.note_line(at) }
+        self.g.last_op = at
+        self.g.traits |= TRAITS[op as usize]
+        self.g.code.push(i)
+        let words = SHAPES[op as usize].words
+        if words != 0 {
+            self.g.code.push(Ins { bits: 0 })
+            if words > 1 { self.g.code.push(Ins { bits: 0 }) }
+        }
+        at
+    }
+    @noinline
+    pub fn emit(mut self, op: Op, a: u32 = 0, b: u32 = 0, c: u32 = 0, x: u32 = 0) -> u32
+        needs Alloc
+    {
+        self.emit_ins(op, Ins.of(op, a as u16, b as u16, c as u16, x as u8))
+    }
+    @noinline
+    pub fn emit_bc(mut self, op: Op, a: u32, bc: u32, x: u32 = 0) -> u32
+        needs Alloc
+    {
+        self.emit_ins(op, Ins.wide(op, a as u16, bc as i32, x as u8))
+    }
+
+    fn note_line(mut self, at: u32)
+        needs Alloc
+    {
+        if self.g.lines.len + LONGEST_LINE > self.g.lines.capacity() {
+            if !self.goes_on(extent(self.g.lines)) { return }
+            self.g.lines.reserve(LONGEST_LINE)
+        }
+        put_varint(mut self.g.lines, at - self.g.line_pc)
+        let d = self.g.pos as i32 -% self.g.line_pos as i32
+        put_varint(mut self.g.lines, (d as u32) << 1 ^ (d >> 31) as u32)
+        self.g.line_pc = at
+        self.g.line_pos = self.g.pos
+    }
+
+    pub fn regs(mut self, n: u32) -> u32 {
+        let at = self.g.next
+        let next = at + n
+        if next > self.g.high { self.g.high = next }
+        if next > MAX_REGS as u32 {
+            self.refuse(TOO_MANY_VARIABLES)
+            return at
+        }
+        self.g.next = next
+        at
+    }
+    @noinline
+    pub fn temp(mut self) -> u32 { self.regs(1) }
+    pub fn reserve(mut self, n: u32) { self.g.high = max(self.g.high, self.g.next + n) }
+    @inline
+    pub fn is_temp(self, r: u32) -> bool {
+        r != NO_REG && (r >= self.g.local_top || r == self.g.fresh)
+    }
+    @noinline
+    pub fn scratch(mut self, dst: u32) -> u32 { if self.is_temp(dst) { dst } else { self.temp() } }
+
+    @noinline
+    pub fn push_k(mut self, c: Constant) -> u32
+        needs Alloc
+    {
+        if self.g.k.len < self.g.k.capacity() || self.goes_on(extent(self.g.k)) { self.g.k.push(c) }
+        self.g.k.len as u32 -% 1
+    }
+    pub fn konst(mut self, c: Constant) -> u32
+        needs Alloc
+    {
+        if self.g.k_index.find(c.bits) is Some(i) { return i }
+        let i = self.push_k(c)
+        self.g.k_index.put(c.bits, i)
+        i
+    }
+
+    @noinline
+    pub fn is_index_name(self, name: Name) -> bool { is_index(self.r.tree.name_bytes(name)) }
+
+    @noinline
+    pub fn fresh_text(mut self, text: Text, kind: Kind) -> Constant
+        needs Alloc
+        requires kind as u64 >= 4
+    {
+        if self.unit.texts.len < self.unit.texts.capacity() ||
+            self.goes_on(extent(self.unit.texts))
+        {
+            self.unit.texts.push(text)
+        }
+        Constant.of(kind, FRESH + self.unit.texts.len as u32 -% 1)
+    }
+    pub fn text_value(mut self, text: Text) -> Constant
+        needs Alloc
+    {
+        if text.len as usize > MOST_INTERNED { return self.fresh_text(text, Kind.String) }
+        let name = self.r.tree.names.intern_text(text)
+        self.name_value(name)
+    }
+    pub fn listed_text(mut self, text: Text) -> Constant
+        needs Alloc
+    {
+        let bytes = self.r.tree.text(text)
+        if bytes.len < 2 || bytes.len > MOST_INTERNED || bytes[0] -% 48 <= 9 {
+            return self.text_value(text)
+        }
+        self.fresh_text(text, Kind.Atom)
+    }
+    pub fn spelled(mut self, name: Name) -> Name
+        needs Alloc
+    {
+        if name.at < LEXED_WORDS as u32 || name.at >= FIRST_OWN { return name }
+        let text = self.r.tree.names.text_of(name)
+        self.r.tree.names.intern_text(text)
+    }
+    pub fn name_value(mut self, given: Name) -> Constant
+        needs Alloc
+    {
+        let name = self.spelled(given)
+        if self.is_index_name(name) { self.digits(name) } else { Constant.of(Atom, name.at) }
+    }
+    pub fn string_value(mut self, name: Name) -> Constant
+        needs Alloc
+    {
+        if self.r.tree.name_bytes(name).len <= MOST_INTERNED { return self.name_value(name) }
+        self.digits(name)
+    }
+    fn digits(mut self, name: Name) -> Constant
+        needs Alloc
+    {
+        if self.r.tree.name_bytes(name).len == 1 { return Constant.of(String, name.at) }
+        let text = self.r.tree.names.text_of(name)
+        self.fresh_text(text, Kind.String)
+    }
+    @noinline
+    pub fn name_k(mut self, name: Name) -> u32
+        needs Alloc
+    {
+        let c = self.name_value(name)
+        self.konst(c)
+    }
+    @noinline
+    pub fn short_name_k(mut self, name: Name) -> u32
+        needs Alloc
+    {
+        let i = self.name_k(name)
+        if i >= 65536 { self.refuse("Function has too many constants") }
+        i
+    }
+    @noinline
+    pub fn tdz_name(mut self, name: Name) -> u32
+        needs Alloc
+    {
+        let i = self.name_k(name)
+        if i < 65536 { i } else { 0 }
+    }
+    pub fn word(mut self, bytes: [u8]) -> Name
+        needs Alloc
+    {
+        self.r.tree.names.intern(bytes)
+    }
+    pub fn joined(mut self, parts: [[u8]]) -> Name
+        needs Alloc
+    {
+        var more = 0usize
+        for p in parts { more += p.len * 4 }
+        if !self.goes_on(Extent {}, more) { return Name {} }
+        var bytes: Vec<u8> = []
+        for p in parts { bytes.extend(p) }
+        self.r.tree.names.intern(bytes)
+    }
+
+    @noinline
+    pub fn new_label(mut self) -> u32
+        needs Alloc
+    {
+        if self.g.labels.len < self.g.labels.capacity() || self.goes_on(extent(self.g.labels)) {
+            self.g.labels.push(NONE)
+        }
+        self.g.labels.len as u32 -% 1
+    }
+    @noinline
+    pub fn bind(mut self, l: u32) {
+        let at = self.g.code.len as u32
+        if l as usize < self.g.labels.len { self.g.labels[l as usize] = at }
+        self.g.last_bound = at
+    }
+    pub fn unreachable_here(self) -> bool {
+        let n = self.g.code.len
+        if n == 0 || self.g.last_bound as usize == n { return false }
+        match self.g.code[self.g.last_op as usize].op() {
+            Some(Return | ReturnUndef | Jmp | Throw | ThrowErr | GenReturn | CtorReturn) => true
+            _ => false
+        }
+    }
+
+    pub fn patch(mut self, label: u32, at: u32, wide: bool)
+        needs Alloc
+    {
+        if self.g.patches.len < self.g.patches.capacity() || self.goes_on(extent(self.g.patches)) {
+            self.g.patches.push(Patch { label, at, wide })
+        }
+    }
+    pub fn jump(mut self, l: u32)
+        needs Alloc
+    {
+        if self.unreachable_here() { return }
+        let at = self.emit_bc(Jmp, 0, 0)
+        self.patch(l, at, true)
+    }
+    @noinline
+    pub fn jump_a(mut self, op: Op, a: u32, l: u32)
+        needs Alloc
+    {
+        let at = self.emit_bc(op, a, 0)
+        self.patch(l, at, true)
+    }
+    pub fn jump_is(mut self, positive: bool, a: u32, v: Constant, l: u32)
+        needs Alloc
+    {
+        let at = self.emit_bc(if positive { JIs } else { JIsNot }, a, 0, v.bits as u32)
+        self.patch(l, at, true)
+    }
+    pub fn jump_ab(mut self, op: Op, a: u32, b: u32, l: u32, x: u32 = 0)
+        needs Alloc
+    {
+        if !self.g.long_jumps {
+            let at = self.emit(op, a, b, 0, x)
+            self.patch(l, at, false)
+            return
+        }
+        self.emit(op, a, b, 1, x)
+        self.emit_bc(Jmp, 0, 1)
+        let at = self.emit_bc(Jmp, 0, 0)
+        self.patch(l, at, true)
+        self.g.last_bound = self.g.code.len as u32
+    }
+
+    @noinline
+    fn resolve_jumps(mut self) -> bool {
+        for p in self.g.patches {
+            let target = self.g.labels[p.label as usize] as i32
+            let off = target -% (p.at as i32 +% 1)
+            let i = self.g.code[p.at as usize]
+            let low = i.bits % 0x1_0000_0000
+            if p.wide {
+                self.g.code[p.at as usize] = Ins { bits: low | (off as u32) as u64 << 32 }
+            } else {
+                if off > MAX_SHORT_JUMP as i32 || off < -(MAX_SHORT_JUMP as i32) { return false }
+                self.g.code[p.at as usize] = Ins {
+                    bits: low | i.b() as u64 << 32 | (off as i16 as u16) as u64 << 48
+                }
+            }
+        }
+        for t in self.g.tables {
+            let from = t.list.index() as usize
+            for i in from + 2..from + 1 + self.unit.lists[from] as usize {
+                let target = self.g.labels[self.unit.lists[i] as usize]
+                self.unit.lists[i] = target -% t.at -% 1
+            }
+        }
+        true
+    }
+
+    fn patch_label(self, at: u32) -> u32 {
+        let all = self.g.patches.as_slice()
+        var (lo, hi) = (0usize, all.len)
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if all[mid].at < at { lo = mid + 1 } else { hi = mid }
+        }
+        if all.at(lo) is Some(p) && p.at == at { p.label } else { NO_LABEL }
+    }
+
+    @noinline
+    fn thread_jumps(mut self) {
+        for i in 0..self.g.patches.len {
+            var label = self.g.patches[i].label
+            var steps = 0
+            while steps < 8 {
+                steps += 1
+                let target = self.g.labels[label as usize]
+                let Some(there) = self.g.code.at(target as usize) else { break }
+                if there.op_byte() != Op.Jmp as u8 { break }
+                let next = self.patch_label(target)
+                if next == NO_LABEL || next == label { break }
+                label = next
+                self.g.patches[i].label = label
+            }
+        }
+    }
+
+    fn range_open(mut self, i: usize) {
+        self.g.ctl[i].from = self.g.code.len as u32
+        self.g.ctl[i].open = true
+    }
+    fn range_close(mut self, i: usize)
+        needs Alloc
+    {
+        let c = self.g.ctl[i]
+        if !c.open { return }
+        self.g.ctl[i].open = false
+        let end = self.g.code.len as u32
+        if end > c.from {
+            self.add_handler(c.from, end, c.handler, c.live)
+        }
+    }
+    @noinline
+    pub fn add_handler(mut self, start: u32, end: u32, target: u32, live: u32)
+        needs Alloc
+    {
+        if self.g.handlers.len < self.g.handlers.capacity() ||
+            self.goes_on(extent(self.g.handlers))
+        {
+            self.g.handlers.push(Handler { start, end, target, live })
+        }
+    }
+
+    @noinline
+    pub fn add_stub(mut self, stub: Stub)
+        needs Alloc
+    {
+        if self.g.stubs.len < self.g.stubs.capacity() || self.goes_on(extent(self.g.stubs)) {
+            self.g.stubs.push(stub)
+        }
+    }
+
+    pub fn outer_handlers(mut self) -> Run
+        needs Alloc
+    {
+        var out = Run {}
+        var i = self.g.ctl.len
+        while i > 0 {
+            i -= 1
+            let c = self.g.ctl[i]
+            if c.open {
+                self.g.pool.add(mut out, c.handler)
+                self.g.pool.add(mut out, c.live)
+            }
+        }
+        out
+    }
+    pub fn push_ctl(mut self, c: Ctl)
+        needs Alloc
+    {
+        if self.g.ctl.len == self.g.ctl.capacity() && !self.goes_on(extent(self.g.ctl)) { return }
+        let i = self.g.ctl.len
+        self.g.ctl.push(c)
+        self.g.ctl[i].live = self.g.next
+        if c.kind.guards() {
+            self.range_open(i)
+            self.g.protected += 1
+        }
+    }
+    pub fn pop_ctl(mut self)
+        needs Alloc
+    {
+        if self.g.ctl.len == 0 { return }
+        let i = self.g.ctl.len - 1
+        if self.g.ctl[i].kind.guards() {
+            self.range_close(i)
+            self.g.protected -%= 1
+        }
+        self.g.ctl.pop()
+    }
+
+    fn exit_index(mut self, c: Ctl, e: Exit) -> u32
+        needs Alloc
+    {
+        let list = c.exits as usize
+        for (i, x) in self.g.pool.of(self.g.exits[list]).iter().enumerate() {
+            if x == e.bits { return i as u32 + 2 }
+        }
+        self.g.pool.add_apart(mut self.g.exits[list], e.bits)
+        self.g.exits[list].len + 1
+    }
+
+    pub fn leave_to(mut self, e: Exit, value: u32)
+        needs Alloc
+    {
+        var closed = self.g.ctl.len
+        var i = closed
+        var reached = true
+        while i > e.depth() {
+            i -= 1
+            let c = self.g.ctl[i]
+            if !c.kind.guards() { continue }
+            if c.open {
+                self.range_close(i)
+                closed = i
+            }
+            match c.kind {
+                Iterator => { self.emit(IterClose, c.reg) }
+                AsyncIterator => self.close_async_iterator(c.reg, false)
+                Finally => {
+                    if e.is_return() { self.mov(c.value, value) }
+                    let how = self.exit_index(c, e)
+                    self.complete_with(c.state, how)
+                    self.jump(c.brk)
+                    reached = false
+                    break
+                }
+                _ => {}
+            }
+        }
+        if reached {
+            if e.is_return() {
+                self.emit_return(value)
+            } else {
+                let c = self.g.ctl[e.depth() - 1]
+                self.jump(if e.is_continue() { c.cont } else { c.brk })
+            }
+        }
+        for i in closed..self.g.ctl.len { if self.g.ctl[i].kind.guards() { self.range_open(i) } }
+    }
+
+    pub fn has_cleanup(self) -> bool {
+        if self.g.protected == 0 { return false }
+        self.g.ctl.iter().any(|c| c.kind.guards() && c.kind != Catch)
+    }
+    @inline
+    pub fn is_generator_like(self) -> bool { self.g.is_async || self.g.is_generator }
+
+    pub fn emit_return(mut self, value: u32)
+        needs Alloc
+    {
+        if self.is_generator_like() {
+            self.emit(GenReturn, value)
+        } else if self.g.kind == DerivedCtor {
+            let b = self.r.at(self.r.fns[self.g.fn_id.at as usize].this_b)
+            let mark = self.g.next
+            var reg = b.reg
+            if b.boxed {
+                let boxed = reg
+                reg = self.temp()
+                self.emit(GetBox, reg, boxed, 0, EMPTY_TOO)
+            }
+            self.emit(CtorReturn, value, reg)
+            self.g.next = mark
+        } else {
+            self.emit(Return, value)
+        }
+    }
+
+    pub fn close_async_iterator(mut self, reg: u32, swallow: bool)
+        needs Alloc
+    {
+        let mark = self.g.next
+        let done = self.new_label()
+        let f = self.regs(FRAME)
+        let name = self.word(b"return")
+        self.get_named(f, reg, name)
+        self.jump_a(JNullish, f, done)
+        self.mov(f + THIS, reg)
+        self.emit(CallThis, f, f)
+        self.emit(Await, f, f)
+        if !swallow { self.emit(Check, f, x: CHECK_ITER_RESULT) }
+        self.bind(done)
+        self.g.next = mark
+    }
+
+    pub fn iterator_stub(mut self, waits: bool, reg: u32) -> u32
+        needs Alloc
+    {
+        let label = self.new_label()
+        let outer = self.outer_handlers()
+        self.add_stub(Stub {
+            kind: if waits { CloseAsyncIterator } else { CloseIterator }
+            label
+            reg
+            value: self.g.next
+            outer
+            pos: self.g.pos
+        })
+        self.reserve(if waits { FRAME + 2 } else { 1 })
+        label
+    }
+
+    pub fn emit_stubs(mut self)
+        needs Alloc
+    {
+        var i = 0usize
+        while i < self.g.stubs.len {
+            let s = self.g.stubs[i]
+            i += 1
+            let start = self.g.code.len as u32
+            self.g.pos = s.pos
+            self.bind(s.label)
+            self.g.next = max(s.value, s.reg) + 1
+            match s.kind {
+                CloseIterator => {
+                    self.emit(Catch, s.value)
+                    self.emit(IterClose, s.reg, x: 1)
+                    self.emit(Throw, s.value)
+                }
+                CloseAsyncIterator => {
+                    self.emit(Catch, s.value)
+                    let swallow = self.new_label()
+                    let rethrow = self.new_label()
+                    let from = self.g.code.len as u32
+                    self.close_async_iterator(s.reg, true)
+                    let end = self.g.code.len as u32
+                    let live = self.g.next
+                    self.add_handler(from, end, swallow, live)
+                    self.jump(rethrow)
+                    self.bind(swallow)
+                    self.emit(Catch, s.value + 1)
+                    self.bind(rethrow)
+                    self.emit(Throw, s.value)
+                }
+                EnterFinally => {
+                    self.emit(Catch, s.value)
+                    self.complete_with(s.state, 1)
+                    self.jump(s.next)
+                }
+                GeneratorReturn => { self.emit(GenReturn, s.reg) }
+            }
+            let end = self.g.code.len as u32
+            for h in 0..s.outer.len as usize / 2 {
+                let pair = self.g.pool.of(s.outer)
+                let (target, live) = (pair[h * 2], pair[h * 2 + 1])
+                self.add_handler(start, end, target, live)
+            }
+        }
+    }
+
+    @noinline
+    pub fn mov(mut self, dst: u32, src: u32)
+        needs Alloc
+    {
+        if dst != src { self.emit(Mov, dst, src) }
+    }
+    @noinline
+    pub fn load_prim(mut self, dst: u32, v: Constant)
+        needs Alloc
+    {
+        self.emit(LoadPrim, dst, v.bits as u32)
+    }
+    pub fn load_const(mut self, dst: u32, v: Constant)
+        needs Alloc
+    {
+        if v.is_int() {
+            self.emit_bc(LoadInt, dst, v.to_int() as u32)
+        } else if v.is_simple() {
+            self.load_prim(dst, v)
+        } else {
+            let k = self.konst(v)
+            self.emit_bc(LoadK, dst, k)
+        }
+    }
+    @noinline
+    pub fn load_string(mut self, dst: u32, name: Name)
+        needs Alloc
+    {
+        let v = self.string_value(name)
+        let k = self.konst(v)
+        self.emit_bc(LoadK, dst, k)
+    }
+    @noinline
+    pub fn throw_error(mut self, kind: u32, message: Name)
+        needs Alloc
+    {
+        let k = self.name_k(message)
+        self.emit_bc(ThrowErr, kind, k)
+    }
+
+    @noinline
+    pub fn cached_reg(self, b: BindingId) -> u32 { self.g.cached.find(b.at as u64) else { NO_REG } }
+    pub fn cache_reg(mut self, b: BindingId, reg: u32)
+        needs Alloc
+    {
+        self.g.cached.put(b.at as u64, reg)
+    }
+
+    fn reset(mut self, retry: bool) {
+        if !retry {
+            self.g.built.clear()
+            self.g.upvals.clear()
+            self.g.upval_index.clear()
+        }
+        self.g.replayed = 0
+        self.g.code.clear()
+        self.g.k.clear()
+        self.g.inner.clear()
+        self.g.handlers.clear()
+        self.g.lines.clear()
+        self.g.labels.clear()
+        self.g.patches.clear()
+        self.g.tables.clear()
+        self.g.ctl.clear()
+        self.g.stubs.clear()
+        self.g.exits.clear()
+        self.g.pool.clear()
+        self.g.pending = Run {}
+        self.g.k_index.clear()
+        self.g.module_index.clear()
+        self.g.member_index.clear()
+        self.g.cached.clear()
+        self.g.env = EnvId {}
+        self.g.next = 0
+        self.g.high = 0
+        self.g.local_top = 0
+        self.g.line_pc = 0
+        self.g.disposal = 0
+        self.g.protected = 0
+        self.g.last_op = 0
+        self.g.traits = 0
+        self.g.last_bound = NONE
+        self.g.fresh = NO_REG
+        self.g.completion = NO_REG
+        self.g.chain = NO_LABEL
+        self.g.tested = Id {}
+        self.g.long_jumps = retry
+    }
+
+    fn enter_function(mut self) -> bool
+        needs Alloc
+    {
+        if self.depth > 0 {
+            while self.gens.len <= self.depth {
+                if self.gens.len == self.gens.capacity() && !self.goes_on(extent(self.gens)) {
+                    return false
+                }
+                self.gens.push(Gen.blank(self.r.ground))
+            }
+            swap(mut self.g, mut self.gens[self.depth])
+        }
+        self.depth += 1
+        true
+    }
+    fn leave_function(mut self) {
+        self.depth -= 1
+        if self.depth > 0 { swap(mut self.g, mut self.gens[self.depth]) }
+    }
+
+    pub fn function(mut self, f: FnId, name: Name) -> u32
+        needs Alloc
+    {
+        let func = self.r.func_of(f)
+        let (kind, pos, end, strict) = (func.kind, func.pos, func.end, func.is_strict)
+        let (is_async, is_generator) = (func.is_async, func.is_generator)
+        let class = self.r.fns[f.at as usize].class
+        let starts = if class != 0 && self.r.classes[class as usize].ctor == f {
+            self.r.tree.class(ClassId { at: class }).pos
+        } else {
+            pos
+        }
+        let out = self.unit.functions.len as u32
+        self.unit.functions.push(Function {
+            name: HOLE
+            flags: 0
+            parameters: 0
+            length: 0
+            registers: 0
+            start: pos
+            end
+        })
+        if self.refused is Some(_) || !self.enter_function() {
+            self.refuse(TOO_DEEP)
+            return out
+        }
+        for long in [false, true] {
+            self.reset(long)
+            if self.depth == 1 && !long { self.take_given() }
+            self.g.fn_id = f
+            self.g.func = self.r.fns[f.at as usize].func
+            self.g.kind = kind
+            self.g.is_async = is_async
+            self.g.is_generator = is_generator
+            self.g.strict = strict
+            self.g.out = out
+            self.g.pos = pos
+            self.g.line_pos = starts
+            self.gen_body()
+            if self.refused is Some(_) { break }
+            self.thread_jumps()
+            if !self.resolve_jumps() { continue }
+            if self.g.traits & HOLDS_FLOATS != 0 {
+                peephole(mut self.g.code, self.g.k, mut self.arrivals)
+            }
+            let own = fuse_pairs(mut self.g.code)
+            self.finish(name, own)
+            break
+        }
+        self.leave_function()
+        if Ground.is_spent(self.r.ground) { self.refuse(TOO_DEEP) }
+        out
+    }
+
+    pub fn flags_of(self, f: FnId) -> u16 {
+        let func = self.r.func_of(f)
+        let nt_b = self.r.fns[f.at as usize].nt_b
+        var flags = match func.kind {
+            Normal => 0
+            Arrow => ARROW | NO_CONSTRUCT
+            Method | Getter | Setter | FieldInit | StaticBlock => METHOD | NO_CONSTRUCT
+            ClassCtor => CLASS_CTOR
+            DerivedCtor => CLASS_CTOR | DERIVED
+            Script => NO_CONSTRUCT
+            Module => MODULE | NO_CONSTRUCT
+            Eval => EVAL | NO_CONSTRUCT
+        }
+        if func.is_strict { flags = flags | STRICT }
+        if func.is_generator { flags = flags | GENERATOR | NO_CONSTRUCT }
+        if func.is_async { flags = flags | ASYNC | NO_CONSTRUCT }
+        if nt_b.is_some() && self.r.bindings[nt_b.at as usize].touched {
+            flags = flags | USES_NEW_TARGET
+        }
+        flags
+    }
+
+    fn take_given(mut self)
+        needs Alloc
+    {
+        for i in 0..self.given.len {
+            let b = self.given[i]
+            add_upvalue(
+                mut self.g,
+                b,
+                Upvalue.of(false, self.r.bindings[b.at as usize].boxed, i as u16)
+            )
+        }
+    }
+
+    fn finish(mut self, name: Name, set: u32)
+        needs Alloc
+    {
+        let f = self.r.fn_at(self.g.fn_id)
+        let field_count = f.field_count as u32
+        let func = self.r.tree.func(self.g.func)
+        let own = func.name
+        let parameters = self.r.tree.count(func.params) as u16
+        let length = min(func.length, 65535) as u16
+        let label = self.name_value(if own.is_some() { own } else { name })
+        for mut h in mut self.g.handlers { h.target = self.g.labels[h.target as usize] }
+        if self.g.pos != self.g.line_pos { self.note_line(self.g.code.len as u32) }
+        if self.g.upvals.len != 0 {
+            let last = self.g.upvals.len - 1
+            let flags = self.g.upvals[last].flags
+            self.g.upvals[last].flags = flags | UPVALUE_LAST
+        }
+        let flags = self.flags_of(self.g.fn_id)
+        let made = self.unit.functions[self.g.out as usize]
+        self.unit.functions[self.g.out as usize] = Function {
+            name: label
+            flags
+            parameters
+            length
+            inline_hint: min(field_count +% set, 255) as u8
+            registers: self.g.high
+            start: made.start
+            end: made.end
+            code: append(mut self.unit.code, self.g.code, self.r.ground)
+            constants: append(mut self.unit.constants, self.g.k, self.r.ground)
+            inner: append(mut self.unit.inner, self.g.inner, self.r.ground)
+            upvalues: append(mut self.unit.upvalues, self.g.upvals, self.r.ground)
+            handlers: append(mut self.unit.handlers, self.g.handlers, self.r.ground)
+            lines: append(mut self.unit.lines, self.g.lines, self.r.ground)
+        }
+    }
+
+    pub fn inner_code(mut self, f: FnId, name: Name) -> u32
+        needs Alloc
+    {
+        if self.g.replayed == self.g.built.len {
+            let made = if self.r.fns[f.at as usize].waits {
+                self.defer_function(f, name)
+            } else {
+                None
+            }
+            let made = if made is Some(waiting) { waiting } else { self.function(f, name) }
+            if self.g.built.len < self.g.built.capacity() || self.goes_on(extent(self.g.built)) {
+                self.g.built.push(made)
+            }
+            if self.g.replayed == self.g.built.len { return made }
+        }
+        self.g.replayed += 1
+        self.g.built[self.g.replayed - 1]
+    }
+    pub fn gen_inner(mut self, f: FnId, name: Name) -> u32
+        needs Alloc
+    {
+        let made = self.inner_code(f, name)
+        if self.g.inner.len < self.g.inner.capacity() || self.goes_on(extent(self.g.inner)) {
+            self.g.inner.push(made)
+        }
+        self.g.inner.len as u32 -% 1
+    }
+
+    @noinline
+    pub fn in_module_slot(self, b: BindingId) -> bool { self.r.module && self.keeps_slot(b) }
+    fn keeps_slot(self, b: BindingId) -> bool {
+        let at = self.r.at(b)
+        (at.captured || at.exported || at.kind == Import) &&
+            self.r.scope_kind(at.env) == Some(Module)
+    }
+
+    pub fn enter_scope(mut self, e: EnvId)
+        needs Alloc
+    {
+        if e.is_none() || self.r.envs[e.at as usize].scope.is_none() { return }
+        let env = self.r.env_at(e)
+        for i in env.first..env.first + env.count { self.enter_binding(BindingId { at: i }) }
+        self.g.local_top = self.g.next
+    }
+
+    @noinline
+    fn enter_binding(mut self, b: BindingId)
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        if at.global || !at.touched || at.reg != NO_REG || at.in_eval_vars || at.alias.is_some() {
+            return
+        }
+        let (kind, captured, boxed, early) = (at.kind, at.captured, at.boxed, at.early)
+        let blank = at.needs_undefined
+        if self.in_module_slot(b) { return }
+        let reg = self.temp()
+        self.r.bindings[b.at as usize].reg = reg
+        match kind {
+            FnName => {
+                if !captured { return }
+                self.emit(LoadCallee, reg)
+            }
+            Var | Function => {
+                if !boxed && !blank { return }
+                self.load_prim(reg, UNDEFINED)
+            }
+            _ => {
+                if !early { return }
+                self.load_prim(reg, HOLE)
+            }
+        }
+        if boxed { self.emit(NewBox, reg, reg) }
+    }
+
+    pub fn init_binding(mut self, b: BindingId, src: u32)
+        needs Alloc
+    {
+        if b.is_none() { return }
+        let at = self.r.at(b)
+        let (kind, name, reg, touched) = (at.kind, self.r.name_at(b), at.reg, at.touched)
+        let (boxed, early) = (at.boxed, at.early)
+        if at.global {
+            let k = self.name_k(name)
+            self.emit_bc(SetGlobal, src, k, GLOBAL_INITIALISE)
+            return
+        }
+        if !touched { return }
+        if self.in_module_slot(b) {
+            let pair = self.module_pair(b)
+            self.emit_bc(SetMod, src, pair, 1)
+            return
+        }
+        if !boxed {
+            self.mov(reg, src)
+        } else if early || kind == Var || kind == Function {
+            self.emit(SetBox, reg, src)
+        } else {
+            self.emit(NewBox, reg, src)
+        }
+    }
+
+    fn push_module(mut self, slot: u32, name: Name) -> u32
+        needs Alloc
+    {
+        let k = self.push_k(Constant.of(Module, slot))
+        let text = self.string_value(name)
+        self.push_k(Constant.of(ModuleName, text.index()))
+        k
+    }
+
+    pub fn module_slot(mut self, b: BindingId) -> u32
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        if self.r.again { return at.reg }
+        let slot = self.scan.slot(self.r.name_at(b), at.kind == Var)
+        if at.kind == Const || !at.reassigned && at.kind != Var && at.kind != Import {
+            self.scan.module.slots[slot as usize].is_const = true
+        }
+        slot
+    }
+
+    pub fn module_pair(mut self, b: BindingId) -> u32
+        needs Alloc
+    {
+        if self.g.module_index.find(b.at as u64) is Some(k) { return k }
+        let slot = self.module_slot(b)
+        let k = self.push_module(slot, self.r.name_at(b))
+        self.g.module_index.put(b.at as u64, k)
+        k
+    }
+
+    pub fn namespace_member(mut self, obj: Id, name: Name, optional: bool) -> u32?
+        needs Alloc
+    {
+        if !self.r.module || self.r.again || optional { return None }
+        let Ident { name: space, .. } = self.r.tree.what(obj) else { return None }
+        let ref = self.r.ref_of(obj)
+        if ref.is_none() || ref.dynamic() { return None }
+        if self.r.at(self.r.ref_binding(ref)).kind != Import { return None }
+        let key = space.at as u64 << 32 | name.at as u64
+        if self.g.member_index.find(key) is Some(k) { return Some(k) }
+        let slot = self.scan.member_slot(space, name)?
+        let k = self.push_module(slot, name)
+        self.g.member_index.put(key, k)
+        Some(k)
+    }
+
+    @noinline
+    pub fn upval_of(mut self, b: BindingId) -> u32
+        needs Alloc
+    {
+        if self.g.upval_index.find(b.at as u64) is Some(i) { return i }
+        self.capture(self.depth, b)
+    }
+    @noinline
+    fn capture(mut self, level: usize, b: BindingId) -> u32
+        needs Alloc
+    {
+        let known = if level == self.depth {
+            self.g.upval_index.find(b.at as u64)
+        } else {
+            self.gens[level].upval_index.find(b.at as u64)
+        }
+        if known is Some(i) { return i }
+        let (reg, boxed) = (self.r.at(b).reg, self.r.at(b).boxed)
+        let made = if level <= 1 {
+            Upvalue.of(false, boxed, reg as u16)
+        } else if self.gens[level - 1].fn_id == self.r.home(b) {
+            Upvalue.of(true, boxed, reg as u16)
+        } else {
+            Upvalue.of(false, boxed, self.capture(level - 1, b) as u16)
+        }
+        if reg != NO_REG && reg as usize >= MAX_UPVALS {
+            self.refuse(TOO_MANY_VARIABLES)
+            return 0
+        }
+        let i = if level == self.depth {
+            add_upvalue(mut self.g, b, made)
+        } else {
+            add_upvalue(mut self.gens[level], b, made)
+        }
+        if i as usize >= MAX_UPVALS { self.refuse(TOO_MANY_VARIABLES) }
+        i
+    }
+
+    fn through_callee(self, b: BindingId) -> FnId {
+        let at = self.r.at(b)
+        if at.kind != FnName && at.self_fn.is_none() { return FnId {} }
+        let home = self.r.envs[at.env.at as usize].fn_id
+        if at.kind == FnName { return if home == self.g.fn_id { home } else { FnId {} } }
+        if at.reassigned { return FnId {} }
+        var f = self.g.fn_id
+        while f.is_some() && f != home {
+            if f == at.self_fn { return f }
+            f = self.r.fns[f.at as usize].parent
+        }
+        FnId {}
+    }
+    pub fn is_callee(self, b: BindingId) -> bool { self.through_callee(b).is_some() }
+
+    pub fn load_binding(mut self, b: BindingId, tdz: bool, dst: u32)
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        let (name, reg, boxed) = (self.r.name_at(b), at.reg, at.boxed)
+        let literal = self.r.literal_at(b)
+        let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
+        let f = self.through_callee(b)
+        if f.is_some() {
+            if f == self.g.fn_id {
+                self.emit(LoadCallee, dst)
+            } else {
+                self.load_binding(self.r.fns[f.at as usize].callee_b, false, dst)
+            }
+            return
+        }
+        if literal.is_some() && !tdz && !local && self.const_value(literal) is Some(v) {
+            self.load_const(dst, v)
+            return
+        }
+        if self.in_module_slot(b) {
+            let pair = self.module_pair(b)
+            self.emit_bc(GetMod, dst, pair)
+            return
+        }
+        let (c, x) = self.tdz_operands(name, tdz)
+        if local {
+            if boxed {
+                self.emit(GetBox, dst, reg, c, x)
+                return
+            }
+            if tdz { self.emit(CheckTDZ, reg, 0, c) }
+            self.mov(dst, reg)
+            return
+        }
+        let r = self.cached_reg(b)
+        if r != NO_REG {
+            self.mov(dst, r)
+            return
+        }
+        let i = self.upval_of(b)
+        if boxed { self.emit(GetUp, dst, i, c, x) } else { self.emit(GetUpVal, dst, i) }
+    }
+    fn tdz_operands(mut self, name: Name, tdz: bool) -> (u32, u32)
+        needs Alloc
+    {
+        if tdz { (self.tdz_name(name), TDZ) } else { (0, 0) }
+    }
+
+    pub fn binding_reg(mut self, b: BindingId, tdz: bool) -> u32
+        needs Alloc
+    {
+        if b.is_none() { return NO_REG }
+        let at = self.r.at(b)
+        let (reg, name) = (at.reg, self.r.name_at(b))
+        let home = self.r.envs[at.env.at as usize].fn_id
+        if at.global || at.boxed || self.in_module_slot(b) || self.is_callee(b) { return NO_REG }
+        if home != self.g.fn_id { return self.cached_reg(b) }
+        if tdz {
+            let c = self.tdz_name(name)
+            self.emit(CheckTDZ, reg, 0, c)
+        }
+        reg
+    }
+
+    pub fn store_binding(mut self, b: BindingId, tdz: bool, src: u32, name: Name)
+        needs Alloc
+    {
+        let at = self.r.at(b)
+        let (kind, named, reg, boxed) = (at.kind, self.r.name_at(b), at.reg, at.boxed)
+        let local = self.r.envs[at.env.at as usize].fn_id == self.g.fn_id
+        if b.is_none() || at.global {
+            let k = self.name_k(name)
+            self.emit_bc(SetGlobal, src, k, if self.g.strict { GLOBAL_STRICT } else { 0 })
+            return
+        }
+        if kind == FnName || kind == Const || kind == Import {
+            if kind == FnName && !self.g.strict { return }
+            if tdz && kind == Const {
+                let mark = self.g.next
+                let t = self.temp()
+                self.load_binding(b, true, t)
+                self.g.next = mark
+            }
+            let message = self.word(b"Assignment to constant variable.")
+            self.throw_error(TYPE_ERROR, message)
+            return
+        }
+        if self.in_module_slot(b) {
+            let pair = self.module_pair(b)
+            self.emit_bc(SetMod, src, pair)
+            return
+        }
+        let (c, x) = self.tdz_operands(named, tdz)
+        if local {
+            if boxed {
+                self.emit(SetBox, reg, src, c, x)
+                return
+            }
+            if tdz { self.emit(CheckTDZ, reg, 0, c) }
+            self.mov(reg, src)
+            return
+        }
+        let i = self.upval_of(b)
+        self.emit(SetUp, i, src, c, x)
+    }
+}
+
+fn add_upvalue(mut g: Gen, b: BindingId, made: Upvalue) -> u32
+    needs Alloc
+{
+    if g.upvals.len == g.upvals.capacity() &&
+        !Ground.holds(g.upval_index.ground, extent(g.upvals))
+    {
+        return 0
+    }
+    let i = g.upvals.len as u32
+    g.upvals.push(made)
+    g.upval_index.put(b.at as u64, i)
+    i
+}
+
+fn append<T: Copy>(mut all: Vec<T>, part: [T], ground: usize) -> Span
+    needs Alloc
+{
+    if all.len + part.len > all.capacity() &&
+        !Ground.holds(ground, extent(all), part.len * size_of_items(all))
+    {
+        return Span {}
+    }
+    let from = all.len as u32
+    all.extend(part)
+    Span { from, to: all.len as u32 }
+}

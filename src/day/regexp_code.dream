@@ -1,0 +1,248 @@
+use day.raw.{load, load_nth, place, store, store_nth}
+
+pub enum Op {
+    No, Match, MatchWide, Fail, Jump, Broken, Char, CharWide, Masked, MaskedWide, Set, SetWide, Any,
+    AnyWide, Two, Three, Four, Middle, Long, TwoMasked, ThreeMasked, FourMasked, MiddleMasked,
+    LongMasked, Text, Optional, OptionalWide, Peek, PeekWide, Exactly, ExactlyWide, Point, SpanUnit,
+    SpanUnitWide, SpanSet, SpanSetWide, SpanAny, SpanAnyWide, PushUnit, PushUnitWide, PushSet,
+    PushSetWide, PushAny, PushAnyWide, PushPoints, Retry, RetryWide, LazyUnit, LazyUnitWide,
+    LazySet, LazySetWide, AgainUnit, AgainUnitWide, AgainSet, AgainSetWide, Capture, Straight,
+    Restore, PutBack, Reset, Save, SaveSet, Open, Leave, Split, Branch, BranchWide, Choose,
+    ChooseWide, Dispatch, DispatchWide, Memo, MemoFailed, MemoRun, MemoRunFailed, CounterZero,
+    CounterGreedy, CounterLazy, CounterEnter, Progress, ProgressCounted, LookBegin, LookEnd,
+    RefuteBegin, RefuteEnd, StepBack, StepBackPoint, Same, Reference, Boundary, BoundaryWide, Start,
+    End, LineStart, LineStartWide, LineEnd, LineEndWide, FirstStart, Advance, AdvanceWide, NearEnd,
+    NearLastRun, NearLastRunWide, Require, RequireWide, ScanUnit, ScanUnitWide, ScanSet,
+    ScanSetWide, ScanPair, ScanPairWide, ScanAll, ScanAllWide, ScanLine, ScanLineWide, ScanBoth,
+    Next, NextWide, ScanRun, ScanMark, PastStart
+}
+
+pub const POINTS: u32 = 1
+pub const LEADING: u32 = 2
+pub const LEAD_STOPS: u32 = 4
+pub const MARKS_BODY: u32 = 256
+pub const OPENS_BODY: u32 = 512
+
+pub const PEEK_BEHIND: u32 = 1
+pub const PEEK_NOT: u32 = 2
+
+pub const REFER_FOLDED: u32 = 1
+pub const REFER_POINTS: u32 = 2
+pub const REFER_BEHIND: u32 = 4
+pub const REFER_WIDE: u32 = 8
+
+pub const NOT_BOUNDARY: u32 = 1
+pub const BOUNDARY_FOLDED: u32 = 2
+
+pub const RUN_LAZY: u32 = 0
+pub const RUN_EXCLUSIVE: u32 = 1
+pub const RUN_GREEDY: u32 = 2
+pub const RUN_GREEDY_POINTS: u32 = 3
+
+pub const WIDE_BIT: u64 = 1
+pub const END_BIT: u64 = 2
+pub const PAGED: u64 = 4
+pub const RANGED: u64 = 8
+pub const RANGES_TELL: u64 = 16
+pub const ALL_WIDE: u64 = 0xff00_0100
+pub const WORD_BITS: [u64; 4] = [0x03ff_0000_0000_0000, 0x07ff_fffe_87ff_fffe, 0, 0]
+pub const SET_WORDS: usize = 5
+pub const PAGE_WORDS: usize = 32
+pub const FAR_LANES: usize = 8
+pub const FAR_COUNT: u32 = 43
+pub const FAR_LAST: u32 = 0x7fff_ffff
+
+pub const UNSET: u64 = 0xffff_ffff
+pub const ANY_COUNT: u32 = 0xffff_fffe
+pub const MOST_CODE: usize = 1 << 23
+pub const MOST_REGISTERS: u32 = 1 << 20
+pub const MOST_TEXT: usize = 1 << 31
+
+pub const PAIR_WORDS: usize = 3
+pub const TEXT_WORDS: usize = 4
+
+@inline
+pub fn far_place(head: u64) -> usize { (head >> 32) as usize % (1 << (FAR_COUNT - 32)) }
+
+@inline
+pub fn ins(op: Op, a: u32, b: u32) -> u64 {
+    op as u64 | (a as u64 & 0xff_ffff) << 8 | (b as u64) << 32
+}
+
+@inline
+pub fn both(low: u32, high: u32) -> u64 { low as u64 | (high as u64) << 32 }
+
+@inline
+pub fn field_a(i: u64) -> usize
+    ensures result < 0x100_0000
+{
+    (i / 256 % 0x100_0000) as usize
+}
+
+@inline
+pub fn low_half(i: u64) -> usize
+    ensures result <= 0xffff_ffff
+{
+    (i % 0x1_0000_0000) as usize
+}
+
+@inline
+pub fn high_half(i: u64) -> usize
+    ensures result <= 0xffff_ffff
+{
+    (i / 0x1_0000_0000) as usize
+}
+
+pub const REGISTERS: usize = 96
+
+@inline
+pub fn register(r: u32) -> u32 { REGISTERS as u32 +% r *% 8 }
+
+pub struct Words { pub at: u64 }
+
+impl Words {
+    @inline
+    pub fn over(code: [u64]) -> Words { Words { at: place(code) } }
+    @inline
+    pub fn word(self, n: usize) -> u64 { load_nth<u64>(self.at, n as u64) }
+    @inline
+    pub fn put(self, n: usize, word: u64) { store_nth<u64>(self.at, n as u64, word) }
+    @inline
+    pub fn put_low(self, half: u32) { store<u32>(self.at, half) }
+    @inline
+    pub fn on(self, n: usize) -> Words { Words { at: self.at +% n as u64 *% 8 } }
+    @inline
+    pub fn back(self, n: usize) -> Words { Words { at: self.at -% n as u64 *% 8 } }
+    @inline
+    pub fn push(self, kept: u64, to: Words) -> Words {
+        self.put(0, kept)
+        self.put(1, to.at)
+        self.on(2)
+    }
+    @inline
+    fn moved(self, bytes: i64) -> Words { Words { at: self.at +% bytes as u64 } }
+    @inline
+    pub fn high(self, word: u64) -> Words { self.moved(word as i64 >> 32) }
+    @inline
+    pub fn low(self, word: u64) -> Words { self.moved(word as i32 as i64) }
+    @inline
+    pub fn middle(self, word: u64) -> Words { self.moved((word as i64) << 32 >> 40 << 3) }
+    @inline
+    pub fn target(self, n: usize) -> Words {
+        self.moved(load<i32>(self.at +% n as u64 *% 4) as i64)
+    }
+}
+
+@inline
+pub fn apart(from: u32, to: u32) -> u32 { (to -% from) *% 8 }
+
+test "a place is found again from the half that was kept"(code: [u64], from: u16, to: u16, p: u32) {
+    if code.len == 0 { return }
+    let start = Words.over(code)
+    let (from, to) = (from as usize % code.len, to as usize % code.len)
+    let (here, there) = (start.on(from), start.on(to))
+    let by = apart(from as u32, to as u32)
+    expect here.high(both(p, by)).at == there.at && here.low(both(by, p)).at == there.at
+    expect here.middle(ins(Op.No, (to as u32 -% from as u32) & 0xff_ffff, p)).at == there.at
+    expect there.word(0) == code[to] && here.on(to).back(from).at == there.at
+    let table = [both(by, 0), both(0, by)]
+    expect Words.over(table).target(3).at == Words.over(table).at +% by as i32 as i64 as u64
+}
+
+@derive(Eq, Debug)
+pub enum Direct { None, Unit, Run, Text }
+
+pub const HEADER: usize = 4
+pub const LAST: usize = 3
+
+pub struct Header {
+    pub body: u32
+    pub regs: u32
+    pub groups: u32
+    pub memos: u32
+    pub operand: u32
+    pub direct: Direct
+}
+
+impl Header {
+    pub fn words(self, len: usize) -> [u64; HEADER] {
+        [
+            both(len as u32, self.body),
+            both(self.regs, self.groups),
+            both(self.memos, self.operand),
+            both(Op.No as u32, self.direct as u32)
+        ]
+    }
+}
+
+pub struct Program {
+    pub code: [u64]
+    invariant code.len >= HEADER
+}
+
+impl Program {
+    @inline
+    pub fn over(code: [u64]) -> Program? from code {
+        if code.len < HEADER { None } else { Some(Program { code }) }
+    }
+    @inline
+    pub fn body(self) -> usize { high_half(self.code[0]) }
+    @inline
+    pub fn regs(self) -> usize { load_nth<u32>(self.words().at, 2) as usize }
+    @inline
+    pub fn groups(self) -> usize { high_half(self.code[1]) }
+    @inline
+    pub fn memos(self) -> u32 { self.code[2] as u32 }
+    @inline
+    pub fn data(self) -> Words { self.words().on(high_half(self.code[2])) }
+    @inline
+    pub fn words(self) -> Words { Words.over(self.code) }
+    @inline
+    pub fn is_all_direct(self) -> bool { self.code[LAST] != 0 }
+    @inline
+    pub fn has_last(self) -> bool { self.code[LAST] as u32 == Op.No as u32 }
+    @inline
+    pub fn is_direct(self, how: Direct) -> bool { self.code[LAST] >> 32 == how as u64 }
+    @inline
+    pub fn is_letter(self) -> bool {
+        let set = self.data()
+        self.is_direct(Text) && low_half(set.word(3)) == 1 && set.word(1) >> 32 == 0
+    }
+}
+
+@derive(Eq, Debug)
+pub struct Found { bits: u64 }
+
+const SPECIAL: u64 = 0xffff_ffff_0000_0000
+const WANTING: u64 = 8
+
+pub const MISS: Found = Found { bits: SPECIAL }
+pub const STOPPED: Found = Found { bits: SPECIAL + 1 }
+pub const BROKEN: Found = Found { bits: SPECIAL + 2 }
+pub const FULL: Found = Found { bits: SPECIAL + 3 }
+pub const FUEL_SPENT: Found = Found { bits: SPECIAL + 4 }
+pub const STARTS_SPENT: Found = Found { bits: SPECIAL + 5 }
+pub const CROWDED: Found = Found { bits: SPECIAL + 6 }
+pub const CLOSED: Found = Found { bits: SPECIAL + 7 }
+
+impl Found {
+    pub const NONE: Found = MISS
+    @inline
+    pub fn span(from: usize, end: usize) -> Found { Found { bits: both(from as u32, end as u32) } }
+    @inline
+    pub fn wanting(variant: u8) -> Found {
+        Found { bits: SPECIAL + WANTING + variant as u64 % WANTING }
+    }
+    @inline
+    pub fn is_hit(self) -> bool { self.bits < SPECIAL }
+    @inline
+    pub fn is_miss(self) -> bool { self.bits == SPECIAL }
+    pub fn wanted(self) -> u8? {
+        if self.is_hit() || self.bits & WANTING == 0 { return None }
+        Some((self.bits % WANTING) as u8)
+    }
+    @inline
+    pub fn from(self) -> usize { low_half(self.bits) }
+    @inline
+    pub fn end(self) -> usize { high_half(self.bits) }
+}

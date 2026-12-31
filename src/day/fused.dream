@@ -1,0 +1,127 @@
+use day.bytecode.{Ins, Op}
+use day.interp.{ADD, AND, INC, MUL, RI, RK, RR, SUB, arith, boxed, holds, raised, unary}
+use day.property.{NO_LENGTH, get_elem, small_length, view_length}
+use day.value.EMPTY
+use std.cpu.{likely, unlikely}
+use day.step.{as_double, from_double, give_double, go, jump, op}
+use day.value.Value
+
+const MISSES: u64 = 32
+
+@op
+pub fn inc_jump<const C: usize, const F: usize>() {
+    let a = r.get(pc.second(i))
+    let (n, past) = (pc.ins(), pc.on(1))
+    let b = if F == RI {
+        boxed(t, past.second(n) as i16 as i32)
+    } else if F == RK {
+        k.get(past.second(n))
+    } else {
+        r.get(past.second(n))
+    }
+    let ints = if F == RI { a.bits >= t } else { a.bits & b.bits >= t }
+    if likely(ints) && raised(a, t) is Some(z) {
+        r.set(i.target(), z)
+        if holds<C, i32>(z.bits as u32 as i32, b.bits as u32 as i32) {
+            let pc = past.jump(past.third(n) as i16 as i64)
+            go! {}
+        }
+        let pc = past
+        go! {}
+    }
+    jump! { unary<INC> }
+}
+
+@op
+pub fn op_inc_length_jump() {
+    let a = r.get(pc.second(i))
+    let n = pc.ins()
+    if unlikely(a.bits < t) { jump! { op_unfuse } }
+    let Some(z) = raised(a, t) else { jump! { op_unfuse } }
+    let v = r.get(pc.on(1).second(n))
+    let units = small_length! { v }
+    if unlikely((units as i32) < 0) { jump! { op_inc_view_jump } }
+    let length = Value { bits: t | units as u64 }
+    r.set(i.target(), z)
+    r.set(n.target(), length)
+    if (z.bits as u32 as i32) < units as i32 {
+        let pc = pc.jump(4 + pc.on(4).far_third(pc.on(3).ins()))
+        go! {}
+    }
+    let pc = pc.on(4)
+    go! {}
+}
+
+@op
+@noinline
+fn op_inc_view_jump() {
+    let n = pc.ins()
+    let (a, v) = (r.get(pc.second(i)), r.get(pc.on(1).second(n)))
+    let length = view_length(vm, v, pc.on(1), t, m)
+    if unlikely(length == EMPTY) { jump! { op_unfuse } }
+    let z = a.bits +% 1
+    r.set(i.target(), Value { bits: z })
+    r.set(n.target(), length)
+    if (z as u32 as i32) < length.bits as u32 as i32 {
+        let pc = pc.jump(4 + pc.on(4).far_third(pc.on(3).ins()))
+        go! {}
+    }
+    let pc = pc.on(4)
+    go! {}
+}
+
+@op
+pub fn op_mul_add() {
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    if unlikely(!(a.bits +% t < t +% t && b.bits +% t < t +% t)) { jump! { op_unfuse } }
+    let p = as_double(a, t) * as_double(b, t)
+    r.set(i.target(), from_double(p, t))
+    let n = pc.ins()
+    let other = pc.on(1).second(n) ^ pc.on(1).third(n) ^ i.target()
+    let c = r.get(other)
+    if unlikely(c.bits +% t >= t +% t) {
+        let acc = p
+        go! {}
+    }
+    let (i, pc) = (n, pc.on(1))
+    give_double! { as_double(c, t) + p }
+}
+
+@op
+@noinline
+fn op_unfuse() {
+    let times = i.op_byte() == Op.MulAdd as u8
+    let plain = if times { Op.Mul as u64 } else { Op.Inc as u64 }
+    let missed = i.bits / 0x400 % 0x40 + 1
+    pc.back(1).put(0, if missed < MISSES {
+        i.bits & ~0xfc00 | missed << 10
+    } else {
+        i.bits & ~0xfcff | plain
+    })
+    let i = Ins { bits: i.bits & ~0xffff | plain }
+    if times { jump! { arith<MUL, RR, 0> } }
+    jump! { unary<INC> }
+}
+
+@op
+pub fn op_add_whole() {
+    let (a, b) = (r.get(pc.second(i)), r.get(pc.third(i)))
+    if unlikely(a.bits & b.bits < t) { jump! { arith<ADD, RR, 0> } }
+    let Some(z) = (a.bits as u32 as i32).checked_add(b.bits as u32 as i32) else {
+        jump! { arith<ADD, RR, 0> }
+    }
+    r.set(i.target(), boxed(t, z))
+    let (i, pc) = (pc.ins(), pc.on(1))
+    r.set(i.target(), boxed(t, z | pc.far_third(i) as i32))
+    go! {}
+}
+
+@op
+pub fn op_masked_element() {
+    let a = r.get(pc.second(i))
+    if unlikely(a.bits < t) { jump! { arith<AND, RI, 0> } }
+    let last = boxed(t, a.bits as u32 as i32 & pc.far_third(i) as i32)
+    r.set(i.target(), last)
+    let (i, pc) = (pc.ins(), pc.on(1))
+    become get_elem<2>(i, pc, r, d, mut vm, k, t, m, acc, last)
+}

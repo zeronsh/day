@@ -1,0 +1,609 @@
+use day.assign.assign_from
+use day.layout.PROXY
+use day.calls.call
+use day.describe.{own_object, own_read, to_desc}
+use day.dictionary.is_dictionary
+use day.enumerate.{Part, names_of, parts_of}
+use day.function.proto_for
+use day.integrity
+use day.iterate.{Iterate, iterate_close, iterate_next, iterate_open, not_iterable}
+use day.key.Key
+use day.keys.{EVERY, STRINGS, SYMBOLS, keys_shown, own_keys, prototype_of, put_prototype}
+use day.layout.{
+    ARGUMENTS, Accessor, BOOLEAN, CALLABLE, DATE, ERROR, Gc, Link, NUMBER, OBJECT as ORDINARY,
+    Object, REGEXP, SLOW_ELEMENTS, STRING_OBJECT, Thrown
+}
+use day.native.{Member, arg, method, pair}
+use day.object.Desc
+use day.own.{Held, walk_of}
+use day.property.{get_index, get_known, kept_own, known_slot, locate, mega_fill}
+use day.protos
+use day.quick.{HAS_OWN, HAS_OWN_PROPERTY, IS_FROZEN, PROTOTYPE_OF}
+use day.shape.{ACCESSOR, CONFIGURABLE, ENUMERABLE}
+use day.string.wrapped_text
+use day.throw.type_error
+use day.value.{EMPTY, FALSE, NULL, TRUE, UNDEFINED, Value}
+use day.vm.Vm
+
+pub const OBJECT_CTOR: [Member; 23] = [
+    method("assign", 2, assign),
+    method("create", 2, create),
+    method("defineProperties", 2, define_properties),
+    method("defineProperty", 3, define_property),
+    method("entries", 1, entries),
+    method("freeze", 1, freeze),
+    method("fromEntries", 1, from_entries),
+    method("getOwnPropertyDescriptor", 2, own_descriptor),
+    method("getOwnPropertyDescriptors", 1, own_descriptors),
+    method("getOwnPropertyNames", 1, own_names),
+    method("getOwnPropertySymbols", 1, own_symbols),
+    method("getPrototypeOf", 1, get_prototype, PROTOTYPE_OF),
+    method("groupBy", 2, group_by),
+    method("hasOwn", 2, has_own, HAS_OWN),
+    method("is", 2, is_same),
+    method("isExtensible", 1, is_extensible),
+    method("isFrozen", 1, is_frozen, IS_FROZEN),
+    method("isSealed", 1, is_sealed),
+    method("keys", 1, keys),
+    method("preventExtensions", 1, prevent_extensions),
+    method("seal", 1, seal),
+    method("setPrototypeOf", 2, set_prototype),
+    method("values", 1, values)
+]
+
+pub const OBJECT: [Member; 11] = [
+    method("hasOwnProperty", 1, has_own_property, HAS_OWN_PROPERTY),
+    method("isPrototypeOf", 1, is_prototype_of),
+    method("propertyIsEnumerable", 1, property_is_enumerable),
+    method("toLocaleString", 0, to_locale_string),
+    method("valueOf", 0, value_of),
+    method("__defineGetter__", 2, define_getter),
+    method("__defineSetter__", 2, define_setter),
+    method("__lookupGetter__", 1, lookup_getter),
+    method("__lookupSetter__", 1, lookup_setter),
+    method("toString", 0, object_to_string),
+    pair("__proto__", get_proto, set_proto)
+]
+
+@inline
+pub fn or_null(o: Link<Object>) -> Value { if o.is_none() { NULL } else { Value { bits: o.bits } } }
+
+@noinline
+fn object_at(mut vm: Vm, args: [Value]) -> Gc<Object>
+    fails Thrown
+{
+    vm.to_object(arg(args, 0))?
+}
+
+@noinline
+pub fn key_at(mut vm: Vm, args: [Value], at: usize) -> Key
+    fails Thrown
+{
+    vm.to_key(arg(args, at))?
+}
+
+pub fn proto_given(mut vm: Vm, v: Value) -> Link<Object>
+    fails Thrown
+{
+    if v.object() is Some(o) { return o.link() }
+    if v == NULL { return Link.none() }
+    fail type_error(mut vm, "Object prototype may only be an Object or null: %v", v)
+}
+
+pub fn object_call(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    if !v.is_nullish() { return vm.to_object(v)?.value() }
+    let above = vm.protos.object
+    vm.object_new(above)?.value()
+}
+
+pub fn object_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if this.is_object() && this.bits != vm.ctors.object.bits {
+        let above = proto_for(mut vm, this, protos.OBJECT)?
+        return vm.object_new(above)?.value()
+    }
+    object_call(mut vm, UNDEFINED, args)?
+}
+
+fn assign(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let to = object_at(mut vm, args)?
+    for i in 1..args.len {
+        if args[i].is_nullish() { continue }
+        let from = vm.to_object(args[i])?
+        assign_from(mut vm, to, from)?
+    }
+    to.value()
+}
+
+fn create(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let above = proto_given(mut vm, arg(args, 0))?
+    let o = vm.object_new(above)?
+    if arg(args, 1) != UNDEFINED { define_all(mut vm, o, args[1])? }
+    o.value()
+}
+
+const PACK: u32 = 6
+
+fn define_all(mut vm: Vm, o: Gc<Object>, given: Value)
+    fails Thrown
+{
+    let from = vm.to_object(given)?
+    var walk = walk_of(mut vm, from, EVERY)?
+    let pending = vm.array_new(0)?
+    while walk.next(mut vm)? is Some(Held { key, own }) {
+        let v = own_read(mut vm, from, key, own)?
+        let d = to_desc(mut vm, v)?
+        let (mask, attrs) = (Value.int(d.mask as i32), Value.int(d.attrs as i32))
+        for x in [key.value(), mask, attrs, d.value, d.getter, d.setter] {
+            vm.array_push(pending, x)?
+        }
+    }
+    for n in 0..pending.extent().len / PACK {
+        let at = n * PACK
+        let d = Desc {
+            mask: pending.element_get(at + 1).to_int() as u8,
+            attrs: pending.element_get(at + 2).to_int() as u8,
+            value: pending.element_get(at + 3),
+            getter: pending.element_get(at + 4),
+            setter: pending.element_get(at + 5)
+        }
+        vm.define_own(o, Key { bits: pending.element_get(at).bits }, d, true)?
+    }
+}
+
+fn define_properties(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else {
+        fail type_error(mut vm, "Object.defineProperties called on non-object")
+    }
+    define_all(mut vm, o, arg(args, 1))?
+    o.value()
+}
+
+fn define_property(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else {
+        fail type_error(mut vm, "Object.defineProperty called on non-object")
+    }
+    let key = key_at(mut vm, args, 1)?
+    let d = to_desc(mut vm, arg(args, 2))?
+    vm.define_own(o, key, d, true)?
+    o.value()
+}
+
+fn parts(mut vm: Vm, args: [Value], part: Part) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    parts_of(mut vm, o, part)?.value()
+}
+
+fn keys(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    names_of(mut vm, o)?
+}
+
+fn values(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    parts(mut vm, args, Content)?
+}
+
+fn entries(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    parts(mut vm, args, Both)?
+}
+
+fn fasten(mut vm: Vm, args: [Value], frozen: bool) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    let Some(o) = v.object() else { return v }
+    if !vm.fasten(o, frozen)? {
+        fail type_error(mut vm, if frozen { "Cannot freeze" } else { "Cannot seal" })
+    }
+    v
+}
+
+fn freeze(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fasten(mut vm, args, true)?
+}
+
+fn seal(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    fasten(mut vm, args, false)?
+}
+
+fn prevent_extensions(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    let Some(o) = v.object() else { return v }
+    if !vm.prevent_extensions(o)? { fail type_error(mut vm, "Cannot prevent extensions") }
+    v
+}
+
+@noinline
+fn is_fastened(mut vm: Vm, args: [Value], frozen: bool) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else { return TRUE }
+    Value.bool(vm.is_fastened(o, frozen)?)
+}
+
+fn is_frozen(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    is_fastened(mut vm, args, true)?
+}
+
+fn is_sealed(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    is_fastened(mut vm, args, false)?
+}
+
+fn is_extensible(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else { return FALSE }
+    Value.bool(vm.is_extensible(o)?)
+}
+
+@inline
+fn known_pair(entry: Value) -> (Value, Value)? {
+    let o = entry.array()?
+    if o.has(SLOW_ELEMENTS) || o.extent().len < 2 { return None }
+    let (name, v) = (o.element_get(0), o.element_get(1))
+    if name == EMPTY || v == EMPTY { None } else { Some((name, v)) }
+}
+
+@noinline
+fn entry_add(mut vm: Vm, out: Gc<Object>, entry: Value)
+    fails Thrown
+{
+    if !entry.is_object() {
+        fail type_error(mut vm, "Iterator value %v is not an entry object", entry)
+    }
+    let (name, v) = if known_pair(entry) is Some(known) {
+        known
+    } else {
+        (get_index(mut vm, entry, 0)?, get_index(mut vm, entry, 1)?)
+    }
+    let key = key_at(mut vm, [name], 0)?
+    vm.create_data(out, key, v)?
+}
+
+fn from_entries(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    gathered(mut vm, args, EMPTY, vm.protos.object)?
+}
+
+@noinline
+fn grouped(mut vm: Vm, out: Gc<Object>, v: Value, f: Value, n: i64)
+    fails Thrown
+{
+    let group = call(mut vm, f, UNDEFINED, [v, Value.long(n)])?
+    let key = key_at(mut vm, [group], 0)?
+    if vm.get_own(out, key)? is Some(own) {
+        vm.array_push(Gc.at(own.value.bits), v)?
+    } else {
+        let first = vm.array_of([v])?
+        vm.create_data(out, key, first.value())?
+    }
+}
+
+@noinline
+fn gathered(mut vm: Vm, args: [Value], f: Value, above: Link<Object>) -> Value
+    fails Thrown
+{
+    let from = arg(args, 0)
+    if from.is_nullish() { fail not_iterable(mut vm, from) }
+    if f != EMPTY && !f.is_callable() { fail type_error(mut vm, "%v is not a function", f) }
+    let out = vm.object_new(above)?
+    var it = iterate_open(mut vm, from)?
+    var n = 0i64
+    while iterate_next(mut vm, mut it)? is Some(v) {
+        let done = if f == EMPTY {
+            try entry_add(mut vm, out, v)
+        } else {
+            try grouped(mut vm, out, v, f, n)
+        }
+        if done is Err(e) { fail iterate_close(mut vm, it, e) }
+        n = n +| 1
+    }
+    out.value()
+}
+
+fn group_by(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    gathered(mut vm, args, arg(args, 1), Link.none())?
+}
+
+fn own_descriptor(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    let key = key_at(mut vm, args, 1)?
+    let own = vm.get_own(o, key)?
+    own_object(mut vm, own)?
+}
+
+fn own_descriptors(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    var walk = walk_of(mut vm, o, EVERY)?
+    let above = vm.protos.object
+    let out = vm.object_new(above)?
+    while walk.next(mut vm, 0)? is Some(Held { key, own }) {
+        let told = own_object(mut vm, Some(own))?
+        vm.create_data(out, key, told)?
+    }
+    out.value()
+}
+
+fn own_names(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    let list = own_keys(mut vm, o, STRINGS)?
+    keys_shown(mut vm, list, o.kind() == PROXY)?.value()
+}
+
+fn own_symbols(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    own_keys(mut vm, o, SYMBOLS)?.value()
+}
+
+fn get_prototype(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    get_proto(mut vm, arg(args, 0), [])?
+}
+
+fn set_prototype(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let v = arg(args, 0)
+    if v.is_nullish() {
+        fail type_error(mut vm, "Object.setPrototypeOf called on null or undefined")
+    }
+    let above = proto_given(mut vm, arg(args, 1))?
+    if v.object() is Some(o) { proto_changed(mut vm, o, above)? }
+    v
+}
+
+fn proto_changed(mut vm: Vm, o: Gc<Object>, above: Link<Object>)
+    fails Thrown
+{
+    if !put_prototype(mut vm, o, above)? {
+        fail type_error(mut vm, "Cannot set prototype of this object")
+    }
+}
+
+fn is_own(mut vm: Vm, o: Gc<Object>, key: Key) -> Value
+    fails Thrown
+{
+    if key.is_index() {
+        if o.held(key.index()) != EMPTY { return TRUE }
+        if o.is_in_row() { return FALSE }
+    } else if o.kind() == ORDINARY && is_dictionary(vm, o) {
+        return Value.bool(!vm.shape_lookup(vm.shape_of(o), key)?.is_none())
+    } else if kept_own(vm, o, key) is Some(own) {
+        return Value.bool(own)
+    } else {
+        let found = locate(mut vm, o.value(), key)?
+        if found.how == Own || found.how == Above {
+            mega_fill(mut vm, o.value(), key, found)
+            return Value.bool(found.how == Own)
+        }
+    }
+    Value.bool(vm.get_own(o, key)? is Some(_))
+}
+
+fn has_own(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = object_at(mut vm, args)?
+    let key = key_at(mut vm, args, 1)?
+    is_own(mut vm, o, key)?
+}
+
+fn has_own_property(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let key = key_at(mut vm, args, 0)?
+    let o = vm.to_object(this)?
+    is_own(mut vm, o, key)?
+}
+
+fn is_same(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    Value.bool(vm.same_value(arg(args, 0), arg(args, 1))?)
+}
+
+fn is_prototype_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(o) = arg(args, 0).object() else { return FALSE }
+    let sought = vm.to_object(this)?
+    var at = prototype_of(mut vm, o)?
+    while at.get() is Some(p) {
+        if p == sought { return TRUE }
+        at = prototype_of(mut vm, p)?
+    }
+    FALSE
+}
+
+fn property_is_enumerable(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let key = key_at(mut vm, args, 0)?
+    let o = vm.to_object(this)?
+    Value.bool(vm.get_own(o, key)? is Some(own) && own.attrs & ENUMERABLE != 0)
+}
+
+fn to_locale_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let f = vm.get(this, vm.names.toString)?
+    if !f.is_callable() { fail type_error(mut vm, "%v is not a function", f) }
+    call(mut vm, f, this, [])?
+}
+
+fn value_of(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    vm.to_object(this)?.value()
+}
+
+fn told_of(v: Value, is_array: bool) -> str {
+    if is_array { return "[object Array]" }
+    if v.object() is Some(o) { return usual_tag(o) }
+    if v.is_string() {
+        "[object String]"
+    } else if v.is_number() {
+        "[object Number]"
+    } else if v.is_bool() {
+        "[object Boolean]"
+    } else {
+        "[object Object]"
+    }
+}
+
+fn usual_tag(o: Gc<Object>) -> str {
+    if o.has(CALLABLE) { return "[object Function]" }
+    match o.kind() {
+        ARGUMENTS => "[object Arguments]"
+        ERROR => "[object Error]"
+        BOOLEAN => "[object Boolean]"
+        NUMBER => "[object Number]"
+        STRING_OBJECT => "[object String]"
+        DATE => "[object Date]"
+        REGEXP => "[object RegExp]"
+        _ => "[object Object]"
+    }
+}
+
+pub fn object_to_string(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    var told = "[object Undefined]"
+    if this == NULL {
+        told = "[object Null]"
+    } else if this != UNDEFINED {
+        told = told_of(this, vm.is_array(this)?)
+        let named = vm.names.Symbol_toStringTag
+        let tag = if known_slot(mut vm, this, named)? is Some(slot) {
+            slot.get()
+        } else {
+            let o = vm.to_object(this)?
+            vm.get(o.value(), named)?
+        }
+        if tag.string() is Some(s) {
+            return wrapped_text(mut vm, b"[object ", s, b']')?.value()
+        }
+    }
+    vm.key_of_bytes(told.bytes())?.value()
+}
+
+fn get_proto(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    or_null(prototype_of(mut vm, o)?)
+}
+
+fn set_proto(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if this.is_nullish() {
+        fail type_error(mut vm, "Object.prototype.__proto__ called on null or undefined")
+    }
+    let v = arg(args, 0)
+    let Some(o) = this.object() else { return UNDEFINED }
+    if v.is_object() || v == NULL {
+        let above = proto_given(mut vm, v)?
+        proto_changed(mut vm, o, above)?
+    }
+    UNDEFINED
+}
+
+fn define_accessor(mut vm: Vm, this: Value, args: [Value], setter: bool) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    let f = arg(args, 1)
+    if !f.is_callable() { fail type_error(mut vm, "%v is not a function", f) }
+    let key = key_at(mut vm, args, 0)?
+    let mask = ENUMERABLE | CONFIGURABLE
+    let d = Desc {
+        mask,
+        attrs: mask,
+        getter: if setter { EMPTY } else { f },
+        setter: if setter { f } else { EMPTY }
+    }
+    vm.define_own(o, key, d, true)?
+    UNDEFINED
+}
+
+fn define_getter(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    define_accessor(mut vm, this, args, false)?
+}
+
+fn define_setter(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    define_accessor(mut vm, this, args, true)?
+}
+
+fn lookup_accessor(mut vm: Vm, this: Value, args: [Value]) -> Gc<Accessor>?
+    fails Thrown
+{
+    let o = vm.to_object(this)?
+    let key = key_at(mut vm, args, 0)?
+    var at = o.link()
+    while at.get() is Some(p) {
+        if vm.get_own(p, key)? is Some(own) {
+            return if own.attrs & ACCESSOR != 0 { Some(Gc.at(own.value.bits)) } else { None }
+        }
+        at = prototype_of(mut vm, p)?
+    }
+    None
+}
+
+fn lookup_getter(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if lookup_accessor(mut vm, this, args)? is Some(a) { a.getter } else { UNDEFINED }
+}
+
+fn lookup_setter(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if lookup_accessor(mut vm, this, args)? is Some(a) { a.setter } else { UNDEFINED }
+}

@@ -1,0 +1,998 @@
+use day.names.hash_bytes
+use day.near.{is_near, place}
+use day.search.{FIRST, NOWHERE, WIDENED, first_near, near_wide}
+use std.cpu.unlikely
+
+@derive(Debug)
+pub enum Chars {
+    Narrow([u8])
+    Wide([u16])
+}
+
+pub const NO_INDEX: u32 = 0xffff_ffff
+
+impl Chars {
+    @inline
+    pub fn len(self) -> usize {
+        match self {
+            Narrow(s) => s.len
+            Wide(s) => s.len
+        }
+    }
+    @inline
+    pub fn at(self, i: usize) -> u16
+        requires i < self.len()
+    {
+        match self {
+            Narrow(s) => s[i] as u16
+            Wide(s) => s[i]
+        }
+    }
+    @inline
+    pub fn at_or(self, i: usize) -> u16 { if i < self.len() { self.at(i) } else { 0 } }
+    @inline
+    pub fn sub(self, from: usize, to: usize) -> Chars
+        requires from <= to && to <= self.len()
+        ensures result.len() == to - from
+    {
+        match self {
+            Narrow(s) => Narrow(s[from..to])
+            Wide(s) => Wide(s[from..to])
+        }
+    }
+    @inline
+    pub fn code_point(self, i: usize) -> (u32, usize)
+        requires i < self.len()
+        ensures result.0 < 0x11_0000 && result.1 >= 1 && result.1 <= 2 && result.1 <= self.len() - i
+    {
+        let c = self.at(i) as u32
+        if c / 1024 == 54 && i + 1 < self.len() {
+            let d = self.at(i + 1) as u32
+            if d / 1024 == 55 { return ((c - 0xd800) * 1024 + (d - 0xdc00) + 0x10000, 2) }
+        }
+        (c, 1)
+    }
+    @inline
+    pub fn equal(self, other: Chars) -> bool {
+        match (self, other) {
+            (Narrow(a), Narrow(b)) => same_bytes(a, b)
+            (Wide(a), Wide(b)) => same_bytes(a.as_bytes(), b.as_bytes())
+            (Narrow(a), Wide(b)) => a.len == b.len && mixed_prefix(a, b) == a.len
+            (Wide(a), Narrow(b)) => a.len == b.len && mixed_prefix(b, a) == b.len
+        }
+    }
+    pub fn compare(self, other: Chars) -> i32 { self.compare_past(other, self.prefix(other)) }
+    pub fn compare_past(self, other: Chars, i: usize) -> i32 {
+        if i < self.len() && i < other.len() { return self.at(i) as i32 - other.at(i) as i32 }
+        (self.len() > other.len()) as i32 - (self.len() < other.len()) as i32
+    }
+    pub fn prefix(self, other: Chars) -> usize
+        ensures result <= self.len() && result <= other.len()
+    {
+        match (self, other) {
+            (Narrow(a), Narrow(b)) => bytes_prefix(a, b)
+            (Wide(a), Wide(b)) => bytes_prefix(a.as_bytes(), b.as_bytes()) / 2
+            (Narrow(a), Wide(b)) => mixed_prefix(a, b)
+            (Wide(a), Narrow(b)) => mixed_prefix(b, a)
+        }
+    }
+    pub fn find(self, wanted: Chars, from: usize) -> usize?
+        ensures result is Some(i) implies i >= from && self.has_room(wanted, i)
+    {
+        if !self.has_room(wanted, from) { return None }
+        if wanted.len() == 0 { return Some(from) }
+        if ends_near(self) && ends_near(wanted) {
+            let at = near_find(self, wanted, from)
+            if at == NOWHERE { return None }
+            let i = at as usize
+            if i >= from && self.has_room(wanted, i) { return Some(i) }
+        }
+        let (first, last) = (wanted.at(0), wanted.at(wanted.len() - 1))
+        if self is Narrow(_) && (first | last) > 0xff { return None }
+        seek(self, self.lanes(first), self.lanes(last), wanted, from)
+    }
+    @inline
+    pub fn bytes(self) -> [u8] from self
+        ensures result.len == in_bytes(self.len(), self is Wide(_))
+    {
+        match self {
+            Narrow(s) => s
+            Wide(s) => s.as_bytes()
+        }
+    }
+    @inline
+    fn lanes(self, unit: u16) -> Simd<u8, 32> {
+        match self {
+            Narrow(_) => Simd.splat(unit as u8)
+            Wide(_) => Simd<u16, 16>.splat(unit).view_as()
+        }
+    }
+    pub fn find_last(self, wanted: Chars, from: usize) -> usize?
+        ensures result is Some(i) implies i <= from && self.has_room(wanted, i)
+    {
+        if wanted.len() > self.len() { return None }
+        let top = min(from, self.len() - wanted.len())
+        if wanted.len() == 0 { return Some(top) }
+        let (first, last) = (wanted.at(0), wanted.at(wanted.len() - 1))
+        if self is Narrow(_) && (first | last) > 0xff { return None }
+        seek_last(self, self.lanes(first), self.lanes(last), wanted, top)
+    }
+    @inline
+    fn has_room(self, wanted: Chars, at: usize) -> bool
+        ensures result == (at <= self.len() && wanted.len() <= self.len() - at)
+    {
+        at <= self.len() && wanted.len() <= self.len() - at
+    }
+    @inline
+    fn stands(self, wanted: Chars, at: usize) -> bool
+        requires self.has_room(wanted, at)
+    {
+        wanted.len() <= 2 || self.sub(at, at + wanted.len()).equal(wanted)
+    }
+    @inline
+    pub fn hash(self) -> u32 {
+        match self {
+            Narrow(s) => hash_bytes(s)
+            Wide(s) => hash_bytes(s.as_bytes())
+        }
+    }
+    pub fn index(self) -> u32? {
+        let n = self.len()
+        if n == 0 || n > 10 { return None }
+        if self.at(0) == b'0' as u16 && n > 1 { return None }
+        var value = 0u64
+        for i in 0..n
+            invariant value <= 0xffff_ffff_ffff
+        {
+            let d = self.at(i) as u64
+            if d < 48 || d > 57 { return None }
+            value = (value * 10 + (d - 48)) % 0x1_0000_0000_0000
+        }
+        if value < NO_INDEX as u64 { Some(value as u32) } else { None }
+    }
+    @noinline
+    pub fn utf8_len(self) -> usize {
+        match self {
+            Narrow(s) => {
+                if s.len < 32 { return s.len +% short_mask(s, |v| v).count_ones() as usize }
+                let run = ascii_prefix(s)
+                if run == s.len { run } else { s.len +% high_bytes(s[run..]) }
+            }
+            Wide(s) => s.len +% long_units(s)
+        }
+    }
+    pub fn utf8_into(self, mut to: [u8]) -> usize {
+        match self {
+            Narrow(s) if s.len == to.len => {
+                to.copy_from(s)
+                s.len
+            }
+            Narrow(s) => {
+                var (i, n) = (0usize, 0usize)
+                while i < s.len
+                    invariant i <= s.len
+                    decreases s.len - i
+                {
+                    if s[i] < 0x80 {
+                        let run = ascii_prefix(s[i..])
+                        to[n..n +% run].copy_from(s[i..i + run])
+                        i += run
+                        n = n +% run
+                        if i == s.len { break }
+                    }
+                    to[n] = 0xc0 | s[i] / 64
+                    to[n + 1] = 0x80 | s[i] % 64
+                    n += 2
+                    i += 1
+                }
+                n
+            }
+            Wide(s) => {
+                var (i, n) = (0usize, 0usize)
+                while i < s.len
+                    invariant i <= s.len
+                    decreases s.len - i
+                {
+                    let unit = s[i] as u32
+                    if unit >= 0x800 && unit / 2048 != 27 && to.len -| n >= 3 {
+                        to.write<u16>(n, (0x80e0 | unit / 4096 | unit / 64 % 64 << 8) as u16)
+                        to[n + 2] = (0x80 | unit % 64) as u8
+                        n += 3
+                        i += 1
+                        continue
+                    }
+                    if begins_run(s[i..].as_bytes(), 0xff80_ff80_ff80_ff80) {
+                        let run = ascii_units(s[i..])
+                        narrow(s[i..i + run], mut to[n..n +% run])
+                        i += run
+                        n = n +% run
+                        if i == s.len { break }
+                    }
+                    let (c, units) = self.code_point(i)
+                    i += units
+                    n = n +% utf8_put(c, mut to[n..])
+                }
+                n
+            }
+        }
+    }
+}
+
+@inline
+fn lanes_are<const UNIT: usize>(v: Simd<u8, 32>, all: Simd<u8, 32>) -> Simd<u8, 32> {
+    if UNIT == 1 {
+        v.lanes_eq(all)
+    } else {
+        v.view_as<u16, 16>().lanes_eq(all.view_as<u16, 16>()).view_as<u8, 32>()
+    }
+}
+
+@inline
+fn sames(v: Simd<u8, 32>, all: Simd<u8, 32>, wide: bool) -> Simd<u8, 32> {
+    if wide { lanes_are<2>(v, all) } else { lanes_are<1>(v, all) }
+}
+
+@inline
+fn in_bytes(n: usize, wide: bool) -> usize
+    ensures wide implies result == n * 2
+    ensures !wide implies result == n
+{
+    if wide { n * 2 } else { n }
+}
+
+@inline
+fn in_units(n: usize, wide: bool) -> usize
+    ensures wide implies result == n / 2
+    ensures !wide implies result == n
+{
+    if wide { n / 2 } else { n }
+}
+
+@inline
+pub fn few_bytes(bytes: [u8]) -> u64
+    requires bytes.len < 8
+{
+    let n = bytes.len
+    if n >= 4 {
+        return bytes.read<u32>(0) as u64 | (bytes.read<u32>(n - 4) as u64) << (8 * (n - 4)) as u32
+    }
+    if n == 0 { return 0 }
+    bytes[0] as u64 |
+        (bytes[n / 2] as u64) << (8 * (n / 2)) as u32 |
+        (bytes[n - 1] as u64) << (8 * (n - 1)) as u32
+}
+
+@noinline
+fn few_lanes(bytes: [u8]) -> Simd<u8, 32>
+    requires bytes.len < 32
+{
+    let rest = if bytes.len >= 16 { bytes[16..] } else { bytes }
+    let (low, high) = if rest.len >= 8 {
+        (rest.read<u64>(0), rest.read<u64>(rest.len - 8) >> 8 >> (8 * (15 - rest.len)) as u32)
+    } else {
+        (few_bytes(rest), 0u64)
+    }
+    let last: Simd<u8, 16> = Simd<u64, 2>.splat(low).interleave_low(Simd.splat(high)).view_as()
+    if bytes.len >= 16 { Simd<u8, 16>.load(bytes).join(last) } else { last.join(last) }
+}
+
+@inline
+fn few_mask(bits: u32, n: usize) -> u32
+    requires n < 32
+{
+    bits % (1u32 << n as u32)
+}
+
+struct Look {
+    lanes: Simd<u8, 32>
+    skipped: u32
+    kept: u32
+    invariant skipped < 32
+}
+
+impl Look {
+    fn at(bytes: [u8], i: usize) -> Look
+        requires i < bytes.len
+    {
+        let left = bytes.len - i
+        if left >= 32 {
+            Look { lanes: Simd.load(bytes[i..]), skipped: 0, kept: 0xffff_ffff }
+        } else if bytes.len >= 32 {
+            let lanes = Simd.load(bytes[bytes.len - 32..])
+            Look { lanes, skipped: 32 - left as u32, kept: 0xffff_ffff }
+        } else {
+            Look { lanes: few_lanes(bytes), skipped: 0, kept: (1u32 << left as u32) - 1 }
+        }
+    }
+    @inline
+    fn mask(self, found: Simd<u8, 32>) -> u32 { found.mask() >> self.skipped & self.kept }
+}
+
+@inline
+fn short_mask(bytes: [u8], test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> u32
+    requires bytes.len < 32
+{
+    few_mask(test(few_lanes(bytes)).mask(), bytes.len)
+}
+
+@inline
+pub fn clear(bytes: [u8], from: usize, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
+    requires from <= bytes.len
+    ensures result >= from && result <= bytes.len
+{
+    var i = from
+    while bytes.len - i >= 128
+        invariant i <= bytes.len && i >= from
+        decreases bytes.len - i
+    {
+        let low = test(Simd.load(bytes[i..])) | test(Simd.load(bytes[i + 32..]))
+        let high = test(Simd.load(bytes[i + 64..])) | test(Simd.load(bytes[i + 96..]))
+        if (low | high).any() { break }
+        i += 128
+    }
+    i
+}
+
+pub fn reach(bytes: [u8], from: usize, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
+    requires from <= bytes.len
+    ensures result >= from && result <= bytes.len
+{
+    var i = clear(bytes, from, test)
+    while bytes.len - i >= 32
+        invariant i <= bytes.len && i >= from
+        decreases bytes.len - i
+    {
+        let found = test(Simd.load(bytes[i..]))
+        if found.any() { return i + found.mask().trailing_zeros() as usize % 32 }
+        i += 32
+    }
+    min(i + short_mask(bytes[i..], test).trailing_zeros() as usize, bytes.len)
+}
+
+const EVEN: u32 = 0x5555_5555
+
+pub struct Spots {
+    hay: [u8]
+    all: Simd<u8, 32>
+    wide: bool
+    bits: u32 = 0
+    base: usize = 0
+    next: usize = 0
+    invariant next <= hay.len
+}
+
+impl Spots {
+    pub fn of(text: Chars, unit: u16) -> Spots from text {
+        match text {
+            Narrow(s) => Spots {
+                hay: s,
+                all: Simd.splat(unit as u8),
+                wide: false,
+                next: if unit > 0xff { s.len } else { 0 }
+            }
+            Wide(s) => {
+                let all: Simd<u16, 16> = Simd.splat(unit)
+                Spots { hay: s.as_bytes(), all: all.view_as(), wide: true }
+            }
+        }
+    }
+    @inline
+    pub fn one(mut self) -> usize? {
+        if self.bits == 0 && !self.fill() { return None }
+        let i = self.base +| self.bits.trailing_zeros() as usize
+        self.bits &= self.bits -% 1
+        Some(if self.wide { i / 2 } else { i })
+    }
+    pub fn count(mut self, most: usize) -> usize
+        ensures result <= most
+    {
+        var n = 0usize
+        while n < most && self.fill() { n +|= self.bits.count_ones() as usize }
+        min(n, most)
+    }
+    @noinline
+    fn fill(mut self) -> bool {
+        while self.next < self.hay.len
+            decreases self.hay.len - self.next
+        {
+            let rest = self.hay[self.next..]
+            let bits = if self.wide {
+                bits_of<2>(rest, self.all) & EVEN
+            } else {
+                bits_of<1>(rest, self.all)
+            }
+            self.base = self.next
+            self.next += min(rest.len, 32)
+            self.bits = bits
+            if bits != 0 { return true }
+            let all = self.all
+            self.next = if self.wide {
+                clear(self.hay, self.next, |v| lanes_are<2>(v, all))
+            } else {
+                clear(self.hay, self.next, |v| lanes_are<1>(v, all))
+            }
+        }
+        false
+    }
+}
+
+@inline
+fn bits_of<const UNIT: usize>(bytes: [u8], all: Simd<u8, 32>) -> u32 {
+    if bytes.len >= 32 { return lanes_are<UNIT>(Simd.load(bytes), all).mask() }
+    short_mask(bytes, |v| lanes_are<UNIT>(v, all))
+}
+
+@noinline
+fn few_bits(heads: [u8], tails: [u8], first: Simd<u8, 32>, last: Simd<u8, 32>, wide: bool) -> u32
+    requires heads.len < 32 && tails.len == heads.len
+{
+    let both = sames(few_lanes(heads), first, wide) & sames(few_lanes(tails), last, wide)
+    few_mask(both.mask(), heads.len)
+}
+
+macro pair_bits(i: Tokens) -> Code {
+    let (heads, tails, n) = (Code.ident("heads"), Code.ident("tails"), Code.ident("n"))
+    let (first, last, wide) = (Code.ident("first"), Code.ident("last"), Code.ident("wide"))
+    quote {
+        if unlikely($n < 32) {
+            few_bits($heads[..$n], $tails[..$n], $first, $last, $wide) >> $i as u32
+        } else {
+            let from = min($i, $n - 32)
+            let both = sames(Simd.load($heads[from..]), $first, $wide) &
+                sames(Simd.load($tails[from..]), $last, $wide)
+            both.mask() >> ($i - from) as u32
+        }
+    }
+}
+
+@inline
+fn ends_near(text: Chars) -> bool {
+    match text {
+        Narrow(s) => s.len > 0 && is_near(s, s.len - 1, 32)
+        Wide(s) => s.len > 0 && is_near(s, s.len - 1, 16)
+    }
+}
+
+const UNFIT: u64 = u64.MAX
+
+@noinline
+fn near_find(hay: Chars, wanted: Chars, from: usize) -> u64 {
+    match (hay, wanted) {
+        (Narrow(a), Narrow(b)) =>
+            first_near<1>(place(a), a.len as u64, place(b), b.len as u64, from as u64)
+        (Wide(a), Wide(b)) =>
+            near_wide(FIRST, place(a), a.len as u64, place(b), b.len as u64, from as u64, false)
+        (Wide(a), Narrow(b)) if b.len <= WIDENED as usize =>
+            near_wide(FIRST, place(a), a.len as u64, place(b), b.len as u64, from as u64, true)
+        _ => UNFIT
+    }
+}
+
+fn seek(text: Chars, first: Simd<u8, 32>, last: Simd<u8, 32>, wanted: Chars, from: usize) -> usize?
+    requires wanted.len() >= 1 && text.has_room(wanted, from)
+    ensures result is Some(i) implies i >= from && text.has_room(wanted, i)
+{
+    let wide = text is Wide(_)
+    let hay = text.bytes()
+    let gap = in_bytes(wanted.len() - 1, wide)
+    let heads = hay[..hay.len - gap]
+    let tails = hay[gap..]
+    let n = heads.len
+    var i = in_bytes(from, wide)
+    while i < n
+        invariant i <= n && i >= in_bytes(from, wide)
+        decreases n - i
+    {
+        var bits = pair_bits! { i }
+        while bits != 0 {
+            let at = in_units(i + bits.trailing_zeros() as usize % 32, wide)
+            if !text.has_room(wanted, at) { break }
+            if text.stands(wanted, at) { return Some(at) }
+            bits = bits & bits -% 1
+            if wide { bits = bits & bits -% 1 }
+        }
+        i += min(32, n - i)
+    }
+    None
+}
+
+fn seek_last(
+    text: Chars,
+    first: Simd<u8, 32>,
+    last: Simd<u8, 32>,
+    wanted: Chars,
+    top: usize
+) -> usize?
+    requires wanted.len() >= 1 && text.has_room(wanted, top)
+    ensures result is Some(i) implies i <= top
+{
+    let wide = text is Wide(_)
+    let hay = text.bytes()
+    let gap = in_bytes(wanted.len() - 1, wide)
+    let heads = hay[..in_bytes(top + 1, wide)]
+    let tails = hay[gap..gap + in_bytes(top + 1, wide)]
+    var n = heads.len
+    while n > 0
+        invariant n <= heads.len
+        decreases n
+    {
+        while n >= 64
+            invariant n <= heads.len
+            decreases n
+        {
+            let (heads, tails) = (heads[n - 64..][..64], tails[n - 64..][..64])
+            let low = sames(Simd.load(heads), first, wide) & sames(Simd.load(tails), last, wide)
+            let high = sames(Simd.load(heads[32..]), first, wide) &
+                sames(Simd.load(tails[32..]), last, wide)
+            if (low | high).any() { break }
+            n -= 64
+        }
+        if n == 0 { break }
+        let from = n -| 32
+        var bits = pair_bits! { from }
+        while bits != 0 {
+            let place = 31 - bits.leading_zeros() % 32
+            let at = in_units(from + place as usize, wide)
+            if at > top { break }
+            if text.stands(wanted, at) { return Some(at) }
+            bits %= 1u32 << if wide { place & 30 } else { place }
+        }
+        n = from
+    }
+    None
+}
+
+@inline
+pub fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len < 64 || a.len != b.len { a == b } else { bytes_prefix(a, b) == a.len }
+}
+
+@inline
+fn same_at(a: [u8], b: [u8], i: usize) -> Simd<u8, 32>
+    requires i + 32 <= a.len && i + 32 <= b.len
+{
+    let (x, y): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+    x.lanes_eq(y)
+}
+
+@noinline
+fn bytes_prefix(a: [u8], b: [u8]) -> usize
+    ensures result <= a.len && result <= b.len
+{
+    let n = min(a.len, b.len)
+    let (a, b) = (a[..n], b[..n])
+    if n < 8 {
+        let mixed = few_bytes(a) ^ few_bytes(b)
+        return min(mixed.trailing_zeros() as usize / 8, n)
+    }
+    var i = 0usize
+    while n - i >= 136
+        invariant i <= n - 8
+        decreases n - i
+    {
+        let (x, y) = (a[i..][..128], b[i..][..128])
+        if !(same_at(x, y, 0) & same_at(x, y, 32) & same_at(x, y, 64) & same_at(x, y, 96)).all() {
+            break
+        }
+        i += 128
+    }
+    while n - i >= 40
+        invariant i <= n - 8
+        decreases n - i
+    {
+        let (x, y): (Simd<u8, 32>, Simd<u8, 32>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+        let differ = x.lanes_ne(y)
+        if differ.any() { return i + differ.mask().trailing_zeros() as usize % 32 }
+        i += 32
+    }
+    while i < n - 8
+        invariant i <= n
+        decreases n - i
+    {
+        let mixed = a.read<u64>(i) ^ b.read<u64>(i)
+        if mixed != 0 { return i + mixed.trailing_zeros() as usize / 8 % 8 }
+        i += 8
+    }
+    let mixed = a.read<u64>(n - 8) ^ b.read<u64>(n - 8)
+    n - 8 + min(mixed.trailing_zeros() as usize / 8, 8)
+}
+
+fn mixed_prefix(a: [u8], b: [u16]) -> usize
+    ensures result <= a.len && result <= b.len
+{
+    let n = min(a.len, b.len)
+    var i = 0usize
+    while n - i >= 16
+        invariant i <= n
+        decreases n - i
+    {
+        let (x, y): (Simd<u8, 16>, Simd<u16, 16>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+        if !x.to<u16>().lanes_eq(y).all() { break }
+        i += 16
+    }
+    if n - i >= 8 {
+        let (x, y): (Simd<u8, 8>, Simd<u16, 8>) = (Simd.load(a[i..]), Simd.load(b[i..]))
+        if x.to<u16>().lanes_eq(y).all() { i += 8 }
+    }
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        if a[i] as u16 != b[i] { break }
+        i += 1
+    }
+    i
+}
+
+@inline
+pub fn utf8_size(c: u32) -> usize
+    ensures result >= 1 && result <= 4
+{
+    if c < 0x80 {
+        1
+    } else if c < 0x800 {
+        2
+    } else if c < 0x10000 {
+        3
+    } else {
+        4
+    }
+}
+
+@inline
+fn utf8_pack(c: u32) -> (u32, usize)
+    ensures result.1 == utf8_size(c)
+{
+    if c < 0x80 { return (c, 1) }
+    if c < 0x800 { return (0x80c0 | c / 64 | c % 64 << 8, 2) }
+    if c < 0x10000 { return (0x80_80e0 | c / 4096 | c / 64 % 64 << 8 | c % 64 << 16, 3) }
+    let low = c / 64 % 64 << 16 | c % 64 << 24
+    (0x8080_80f0 | c / 0x40000 % 8 | c / 4096 % 64 << 8 | low, 4)
+}
+
+@inline
+pub fn utf8_put(c: u32, mut to: [u8]) -> usize
+    ensures result == utf8_size(c)
+{
+    let (packed, size) = utf8_pack(c)
+    if to.len >= 4 {
+        to.write<u32>(0, packed)
+    } else {
+        utf8_put_last(packed, size, mut to)
+    }
+    size
+}
+
+@noinline
+fn utf8_put_last(packed: u32, size: usize, mut to: [u8])
+    requires size >= 1 && size <= 4
+{
+    if size >= 2 { to.write<u16>(0, packed as u16) }
+    if size != 2 { to[size - 1] = (packed >> (size * 8 - 8) as u32) as u8 }
+}
+
+@noinline
+pub fn lanes_where(bytes: [u8], pad: u8, test: fn(Simd<u8, 32>) -> Simd<u8, 32>) -> usize
+    ensures result <= bytes.len
+{
+    var n = 0usize
+    for part in bytes.chunks(128) {
+        var here: Simd<u8, 32> = Simd.splat(0)
+        for x in part.chunks(32) {
+            here = here - test(if x.len == 32 {
+                Simd.load(x)
+            } else {
+                Simd.load_part(x, Simd.splat(pad))
+            })
+        }
+        n = n +% here.sum() as usize
+    }
+    min(n, bytes.len)
+}
+
+fn high_bytes(bytes: [u8]) -> usize { lanes_where(bytes, 0, |v| v.lanes_ge(Simd.splat(0x80))) }
+
+fn long_units(units: [u16]) -> usize {
+    let bytes = units.as_bytes()
+    var (i, count, lead_before) = (0usize, 0usize, 0u32)
+    while i < bytes.len
+        invariant i <= bytes.len
+        decreases bytes.len - i
+    {
+        let look = Look.at(bytes, i)
+        let v = look.lanes.view_as<u16, 16>()
+        let two = look.mask(v.lanes_gt(Simd.splat(0x7f)).view_as())
+        let three = look.mask(v.lanes_gt(Simd.splat(0x7ff)).view_as())
+        count = count +% ((two.count_ones() + three.count_ones()) / 2) as usize
+        let high = v & Simd.splat(0xfc00)
+        let leads = look.mask(high.lanes_eq(Simd.splat(0xd800)).view_as())
+        let trails = look.mask(high.lanes_eq(Simd.splat(0xdc00)).view_as())
+        count = count -% ((leads << 2 | lead_before) & trails).count_ones() as usize
+        lead_before = leads >> 30
+        i += min(32, bytes.len - i)
+    }
+    count
+}
+
+@noinline
+pub fn ascii_prefix(bytes: [u8]) -> usize
+    ensures result <= bytes.len
+{
+    reach(bytes, 0, |v| v)
+}
+
+@noinline
+pub fn is_ascii(bytes: [u8]) -> bool {
+    let n = bytes.len
+    if n >= 32 {
+        var i = clear(bytes, 0, |v| v)
+        while n - i > 32
+            invariant i <= n
+            decreases n - i
+        {
+            if Simd<u8, 32>.load(bytes[i..]).any() { return false }
+            i += 32
+        }
+        return !Simd<u8, 32>.load(bytes[n - 32..]).any()
+    }
+    if n >= 16 {
+        return !(Simd<u8, 16>.load(bytes) | Simd<u8, 16>.load(bytes[n - 16..])).any()
+    }
+    let all = if n >= 8 { bytes.read<u64>(0) | bytes.read<u64>(n - 8) } else { few_bytes(bytes) }
+    all & HIGH == 0
+}
+
+@noinline
+fn wide_reach(units: [u16], cleared: u16) -> usize
+    ensures result <= units.len
+{
+    let most: Simd<u16, 16> = Simd.splat(cleared)
+    reach(units.as_bytes(), 0, |v| v.view_as<u16, 16>().lanes_gt(most).view_as()) / 2
+}
+
+@noinline
+fn ascii_units(units: [u16]) -> usize
+    ensures result <= units.len
+{
+    wide_reach(units, 0x7f)
+}
+
+@noinline
+pub fn is_latin1(units: [u16]) -> bool {
+    if units.len >= 8 && Simd<u16, 8>.load(units).lanes_gt(Simd.splat(0xff)).any() { return false }
+    wide_reach(units, 0xff) == units.len
+}
+
+@inline
+fn widen_two<const N: usize>(from: [u8], mut to: [u16])
+    requires from.len >= N && to.len >= from.len
+{
+    let n = from.len
+    let (a, z): (Simd<u8, N>, Simd<u8, N>) = (Simd.load(from), Simd.load(from[n - N..]))
+    a.to<u16>().store(mut to)
+    z.to<u16>().store(mut to[n - N..])
+}
+
+pub fn widen(from: [u8], mut to: [u16])
+    requires to.len >= from.len
+{
+    let n = from.len
+    if n < 8 {
+        for i in 0..n { to[i] = from[i] as u16 }
+        return
+    }
+    if n < 16 { return widen_two<8>(from, mut to) }
+    var i = 0usize
+    while n - i > 32
+        invariant i < n && n - i >= 16
+        decreases n - i
+    {
+        let v: Simd<u8, 16> = Simd.load(from[i..])
+        v.to<u16>().store(mut to[i..])
+        i += 16
+    }
+    widen_two<16>(from[i..], mut to[i..])
+}
+
+@inline
+fn narrow_two<const N: usize>(from: [u16], mut to: [u8])
+    requires from.len >= N && to.len >= from.len
+{
+    let n = from.len
+    let (a, z): (Simd<u16, N>, Simd<u16, N>) = (Simd.load(from), Simd.load(from[n - N..]))
+    a.to<u8>().store(mut to)
+    z.to<u8>().store(mut to[n - N..])
+}
+
+pub fn narrow(from: [u16], mut to: [u8])
+    requires to.len >= from.len
+{
+    let n = from.len
+    if n < 8 {
+        for i in 0..n { to[i] = from[i] as u8 }
+        return
+    }
+    if n < 16 { return narrow_two<8>(from, mut to) }
+    var i = 0usize
+    while n - i > 32
+        invariant i < n && n - i >= 16
+        decreases n - i
+    {
+        let v: Simd<u16, 16> = Simd.load(from[i..])
+        v.to<u8>().store(mut to[i..])
+        i += 16
+    }
+    narrow_two<16>(from[i..], mut to[i..])
+}
+
+@inline
+fn follows(bytes: [u8], i: usize) -> bool { i < bytes.len && bytes[i] / 64 == 2 }
+
+pub fn utf8_decode(bytes: [u8], i: usize) -> (u32, usize)
+    requires i < bytes.len
+    ensures result.1 >= 1 && result.1 <= 4 && result.1 <= bytes.len - i
+    ensures result.0 < 0x110000 && (result.1 == 4) == (result.0 >= 0x10000)
+{
+    let b = bytes[i] as u32
+    if b < 0x80 { return (b, 1) }
+    if b >= 0xc2 && b < 0xe0 && follows(bytes, i + 1) {
+        return ((b - 0xc0) * 64 + bytes[i + 1] as u32 % 64, 2)
+    }
+    if b >= 0xe0 && b < 0xf0 && follows(bytes, i + 1) && follows(bytes, i + 2) {
+        let c = (b - 0xe0) * 4096 + bytes[i + 1] as u32 % 64 * 64 + bytes[i + 2] as u32 % 64
+        if c >= 0x800 { return (c, 3) }
+    }
+    if b >= 0xf0 &&
+        b < 0xf5 &&
+        follows(bytes, i + 1) &&
+        follows(bytes, i + 2) &&
+        follows(bytes, i + 3)
+    {
+        let c = (b - 0xf0) * 0x40000 +
+            bytes[i + 1] as u32 % 64 * 4096 +
+            bytes[i + 2] as u32 % 64 * 64 +
+            bytes[i + 3] as u32 % 64
+        if c >= 0x10000 && c < 0x110000 { return (c, 4) }
+    }
+    (0xfffd, 1)
+}
+
+@inline
+fn begins_run(bytes: [u8], high: u64) -> bool { bytes.len >= 8 && bytes.read<u64>(0) & high == 0 }
+
+@inline
+fn utf8_near(bytes: [u8], i: usize) -> (u32, usize)
+    requires i < bytes.len
+    ensures result.1 >= 1 && result.1 <= 4 && result.1 <= bytes.len - i
+    ensures result.0 < 0x110000 && (result.1 == 4) == (result.0 >= 0x10000)
+{
+    if bytes.len - i >= 4 {
+        let word = bytes.read<u32>(i)
+        if word & 0xc0_c0f0 == 0x80_80e0 {
+            let c = word % 16 << 12 | word / 256 % 64 << 6 | word >> 16 & 63
+            if c >= 0x800 { return (c, 3) }
+        }
+        if word & 0xc0e0 == 0x80c0 && word % 32 >= 2 {
+            return (word % 32 * 64 + word / 256 % 64, 2)
+        }
+    }
+    utf8_decode(bytes, i)
+}
+
+const HIGH: u64 = 0x8080_8080_8080_8080
+
+pub fn utf8_counted(bytes: [u8]) -> (usize, bool)
+    ensures result.0 <= bytes.len
+{
+    var (i, units, wide) = (0usize, bytes.len, 0u32)
+    while i < bytes.len
+        invariant i <= bytes.len
+        decreases bytes.len - i
+    {
+        let look = Look.at(bytes, i)
+        let v = look.lanes
+        if bytes.len - i >= 64 && v.mask() == 0 {
+            i += 32
+            i += ascii_prefix(bytes[i..])
+            continue
+        }
+        let trails = (v & Simd.splat(0xc0)).lanes_eq(Simd.splat(0x80))
+        units = units -% look.mask(trails).count_ones() as usize
+        wide = wide | look.mask(v.lanes_gt(Simd.splat(0xc3)))
+        let pairs = look.mask(v.lanes_gt(Simd.splat(0xef)))
+        units = units +% pairs.count_ones() as usize
+        i += min(32, bytes.len - i)
+    }
+    (min(units, bytes.len), wide != 0)
+}
+
+pub fn utf8_measure(bytes: [u8]) -> (usize, bool)
+    ensures result.0 <= bytes.len
+{
+    var (i, units, wide) = (0usize, 0usize, false)
+    while i < bytes.len
+        invariant units <= i && i <= bytes.len
+        decreases bytes.len - i
+    {
+        if bytes[i] < 0x80 {
+            let run = if begins_run(bytes[i..], HIGH) { ascii_prefix(bytes[i..]) } else { 1 }
+            i += run
+            units += run
+            if i == bytes.len { break }
+        }
+        let (c, size) = utf8_decode(bytes, i)
+        i += size
+        units += if size == 4 { 2 } else { 1 }
+        if c > 0xff { wide = true }
+    }
+    (units, wide)
+}
+
+pub fn utf8_narrow(bytes: [u8], mut to: [u8]) -> bool {
+    var (i, k) = (0usize, 0usize)
+    while i < bytes.len
+        invariant i <= bytes.len
+        decreases bytes.len - i
+    {
+        if bytes[i] < 0x80 {
+            if !begins_run(bytes[i..], HIGH) {
+                to[k] = bytes[i]
+                i += 1
+                k += 1
+                continue
+            }
+            let run = ascii_prefix(bytes[i..])
+            to[k..k + run].copy_from(bytes[i..i + run])
+            i += run
+            k += run
+            if i == bytes.len { break }
+        }
+        if bytes[i] / 2 != 0x61 || !follows(bytes, i + 1) { return false }
+        to[k] = bytes[i] % 4 * 64 + bytes[i + 1] % 64
+        i += 2
+        k += 1
+    }
+    true
+}
+
+pub fn utf8_wide(bytes: [u8], mut to: [u16], mends: bool) -> bool {
+    var (i, k) = (0usize, 0usize)
+    while i < bytes.len
+        invariant i <= bytes.len
+        decreases bytes.len - i
+    {
+        if bytes[i] < 0x80 {
+            if begins_run(bytes[i..], HIGH) {
+                let run = ascii_prefix(bytes[i..])
+                widen(bytes[i..i + run], mut to[k..k + run])
+                i += run
+                k += run
+            } else {
+                to[k] = bytes[i] as u16
+                i += 1
+                k += 1
+            }
+            if i == bytes.len { break }
+        }
+        let (c, size) = utf8_near(bytes, i)
+        i += size
+        if size == 4 {
+            let (lead, trail) = surrogates(c)
+            to[k] = lead
+            to[k + 1] = trail
+            k += 2
+            continue
+        }
+        if c == 0xfffd && size == 1 && !mends { return false }
+        to[k] = c as u16
+        k += 1
+    }
+    true
+}
+
+@inline
+pub fn surrogates(c: u32) -> (u16, u16)
+    requires c >= 0x10000 && c < 0x110000
+{
+    ((0xd800 + (c - 0x10000) / 1024) as u16, (0xdc00 + c % 1024) as u16)
+}

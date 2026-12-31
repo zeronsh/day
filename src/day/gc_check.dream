@@ -1,0 +1,865 @@
+use day.gc.{
+    alloc, alloc_leaf, barrier, barrier_at, barrier_cell, buffer_new, buffer_trim, collect,
+    collect_young, claim, external, finalizer, idle, limit_set, nursery_plan, poll, shape_cell, trim
+}
+use day.first_load.all_stay
+use day.heap.{FREE_BLOCK, IDLE, PURGE}
+use day.layout.{
+    ARRAY, AUX, BOX, BYTES, Cell, Collection, FINALIZATION_REGISTRY, FUNCTION, FinalTable, Gc, HOST,
+    Link, NUMBER, Registry, INTERNAL, OBJECT, STRING, Shape, Table, Thrown, WEAK_MAP, WEAK_REF,
+    WEAK_SET
+}
+use day.platform.stack_wipe
+use day.property.{MISSES, entry, remember, tag_of}
+use day.sizes.BLOCK
+use day.space.{List, put_word, word_at}
+use day.value.{TAG_INT, UNDEFINED, Value}
+use day.vm.{CACHE_BYTES, Vm, vm_new}
+use day.watch.watch
+use day.weak.{PURGE_FINALS, finals_release}
+
+const INLINE_MOST: usize = 15
+const ROOTS: usize = 64
+const STACK_BYTES: usize = 0x1_0000
+
+struct Node {
+    kind: u8
+    at: u64
+    first: u64
+    told: u64
+    edges: Vec<u32>
+}
+
+struct Model {
+    seed: u64
+    nodes: Vec<Node>
+    roots: Vec<u32>
+    shape: u64
+}
+
+impl Model {
+    fn pick(mut self, n: usize) -> usize {
+        self.seed = self.seed *% 6364136223846793005 +% 1442695040888963407
+        ((self.seed >> 33) % max(n, 1) as u64) as usize
+    }
+}
+
+fn open(seed: u64) -> (Vm, Model)
+    needs Alloc
+{
+    var vm = vm_new() else { panic("no memory") }
+    vm.top = vm.stack + ROOTS as u64 * 8
+    let shape = made(try shape_cell(mut vm))
+    let nodes: Vec<Node> = [Node { kind: 0, at: 0, first: 0, told: 0, edges: [] }]
+    let model = Model {
+        seed,
+        move nodes,
+        roots: [0; ROOTS],
+        shape: vm.heap.offset(shape.bits) / 16
+    }
+    put_word(vm.stack + STACK_BYTES as u64 - 8, shape.bits)
+    (vm, move model)
+}
+
+fn close(mut vm: Vm) {
+    vm.close()
+}
+
+fn made(r: Result<Gc<Cell>, Thrown>) -> Gc<Cell> {
+    match r {
+        Ok(v) => v
+        Err(_) => panic("no memory")
+    }
+}
+
+fn head(kind: u8, shape: u64, slots: u64) -> u64 {
+    shape + (kind as u64 << 32) + (slots << 56)
+}
+
+fn put_head(cell: u64, kind: u8, shape: u64, slots: u64) {
+    put_word(cell, head(kind, shape, slots) | word_at(cell) & 0xff_0000_0000_0000)
+}
+
+struct Made {
+    at: u64
+    first: u64
+    told: u64
+}
+
+fn plain(mut vm: Vm, kind: u8, bytes: usize) -> u64 { made(try alloc(mut vm, bytes, kind)).bits }
+
+fn array_apart(mut vm: Vm, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, ARRAY, 24)
+    put_head(cell, ARRAY, shape, 0)
+    let storage = made(try buffer_new(mut vm, 16 + count * 8, AUX)).bits
+    put_word(storage + 8, count as u64 * 0x1_0000_0001)
+    put_word(cell + 8, storage + 16)
+    barrier_cell(mut vm, Gc.at(cell))
+    Made { at: cell, first: storage + 16, told: cell + 16 }
+}
+
+fn array_whole(mut vm: Vm, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, ARRAY, 32 + count * 8)
+    put_head(cell, ARRAY, shape, 0)
+    put_word(cell + 16, (count as u64 + 1) * 0x1_0000_0001)
+    put_word(cell + 8, cell + 24)
+    Made { at: cell, first: cell + 32, told: cell + 24 }
+}
+
+fn shaped(mut vm: Vm, kind: u8, shape: u64, count: usize) -> Made {
+    let cell = plain(mut vm, kind, 24 + count * 8)
+    put_head(cell, kind, shape, if kind == OBJECT { count as u64 + 1 } else { 0 })
+    Made { at: cell, first: cell + 24, told: cell + 16 }
+}
+
+fn slots_apart(mut vm: Vm, count: usize) -> Made {
+    let cell = plain(mut vm, OBJECT, 24)
+    let shape = made(try shape_cell(mut vm)).to<Shape>()
+    shape.now().slots = count as u32 + 1
+    put_head(cell, OBJECT, vm.heap.offset(shape.bits) / 16, 1)
+    barrier_cell(mut vm, Gc.at(cell))
+    let storage = made(try buffer_new(mut vm, 24 + count * 8, AUX)).bits
+    let end = storage + 16 + count as u64 * 8
+    put_word(end, 0)
+    put_word(cell + 8, end + 8)
+    barrier_cell(mut vm, Gc.at(cell))
+    Made { at: cell, first: storage + 16, told: cell + 16 }
+}
+
+fn cell_made(mut vm: Vm, shape: u64, kind: u8, count: usize) -> Made {
+    if kind == OBJECT && count % 3 == 1 { return slots_apart(mut vm, count) }
+    if kind == ARRAY && count < INLINE_MOST { return array_whole(mut vm, shape, count) }
+    if kind == ARRAY { return array_apart(mut vm, shape, count) }
+    if kind == OBJECT || kind == FUNCTION || kind == HOST {
+        return shaped(mut vm, kind, shape, count)
+    }
+    if kind == NUMBER {
+        let cell = plain(mut vm, kind, 24)
+        put_head(cell, kind, shape, 0)
+        return Made { at: cell, first: cell + 16, told: 0 }
+    }
+    if kind == BOX {
+        let cell = plain(mut vm, kind, 24)
+        return Made { at: cell, first: cell + 8, told: 0 }
+    }
+    if kind == STRING {
+        let cell = made(try alloc_leaf(mut vm, 16 + count, STRING)).bits
+        return Made { at: cell, first: 0, told: cell + 8 }
+    }
+    let cell = plain(mut vm, kind, 16 + count * 8)
+    Made { at: cell, first: cell + 16, told: cell + 8 }
+}
+
+fn add(mut vm: Vm, mut m: Model, kind: u8, count: usize) -> u32
+    needs Alloc
+{
+    let id = m.nodes.len as u32
+    let shape = m.shape
+    let Made { at, first, told } = cell_made(mut vm, shape, kind, count)
+    if told != 0 { put_word(told, TAG_INT + id as u64) }
+    let edges = if kind == STRING { 0 } else if kind == NUMBER || kind == BOX { 1 } else { count }
+    m.nodes.push(Node { kind, at, first, told, edges: [0; edges] })
+    id
+}
+
+fn link(mut vm: Vm, mut m: Model, from: u32, i: usize, to: u32) {
+    let at = m.nodes[from as usize].at
+    let target = Value { bits: if to == 0 { TAG_INT } else { m.nodes[to as usize].at } }
+    m.nodes[from as usize].edges[i] = to
+    let slot = m.nodes[from as usize].first + i as u64 * 8
+    put_word(slot, target.bits)
+    if i % 2 == 0 {
+        barrier_at(mut vm, Gc.at(at), slot, target)
+    } else {
+        barrier(mut vm, Gc.at(at), target)
+    }
+}
+
+fn root(vm: Vm, mut m: Model, i: usize, to: u32) {
+    m.roots[i] = to
+    put_word(vm.stack + i as u64 * 8, if to == 0 { 0 } else { m.nodes[to as usize].at })
+}
+
+fn reached(m: Model) -> Vec<bool>
+    needs Alloc
+{
+    var seen: Vec<bool> = [false; m.nodes.len]
+    var work: Vec<u32> = m.roots.clone()
+    while work.pop() is Some(id) {
+        if id == 0 || seen[id as usize] { continue }
+        seen[id as usize] = true
+        for to in m.nodes[id as usize].edges { if !seen[to as usize] { work.push(to) } }
+    }
+    seen
+}
+
+fn check(m: Model) -> usize
+    needs Alloc
+{
+    let seen = reached(m)
+    var count = 0usize
+    for (id, node) in m.nodes.iter().enumerate() {
+        if !seen[id] { continue }
+        count += 1
+        if node.told != 0 { expect word_at(node.told) % 0x1_0000_0000 == id as u64 }
+        expect (word_at(node.at) >> 32) as u8 == node.kind
+        for (i, to) in node.edges.iter().enumerate() {
+            let word = word_at(node.first + i as u64 * 8)
+            if to != 0 {
+                expect word == m.nodes[to as usize].at
+            } else {
+                if word != 0 && word != TAG_INT {
+                    panic("{id} kind {node.kind} edge {i} of {node.edges.len} has {word:x} at {node.at:x} first {node.first:x}")
+                }
+            }
+        }
+    }
+    count
+}
+
+fn some(mut m: Model) -> u32 {
+    let start = m.pick(ROOTS)
+    var id = m.roots[start]
+    for _ in 0..m.pick(6) {
+        let edges = m.nodes[id as usize].edges.len
+        if edges == 0 { break }
+        let way = m.pick(edges)
+        let next = m.nodes[id as usize].edges[way]
+        if next == 0 { break }
+        id = next
+    }
+    id
+}
+
+fn grow(mut vm: Vm, mut m: Model, steps: usize)
+    needs Alloc
+{
+    for _ in 0..steps {
+        let chance = m.pick(100)
+        if chance < 60 {
+            let kind = [
+                OBJECT, OBJECT, ARRAY, STRING, INTERNAL, OBJECT, FUNCTION, HOST, NUMBER, BOX
+            ][m.pick(10)]
+            let size = m.pick(1000)
+            let count = if size < 900 {
+                m.pick(10)
+            } else if size < 990 {
+                m.pick(400)
+            } else {
+                m.pick(6000)
+            }
+            let id = add(mut vm, mut m, kind, if kind == OBJECT { count % 200 } else { count })
+            if m.nodes[id as usize].edges.len > 0 {
+                for _ in 0..3 {
+                    let edges = m.nodes[id as usize].edges.len
+                    let to = some(mut m)
+                    link(mut vm, mut m, id, m.pick(edges), to)
+                }
+            }
+            let parent = some(mut m)
+            let edges = m.nodes[parent as usize].edges.len
+            if parent != 0 && edges > 0 && m.pick(3) != 0 {
+                link(mut vm, mut m, parent, m.pick(edges), id)
+            } else {
+                root(vm, mut m, m.pick(ROOTS), id)
+            }
+        } else if chance < 90 {
+            let (from, to) = (some(mut m), some(mut m))
+            let edges = m.nodes[from as usize].edges.len
+            if edges > 0 { link(mut vm, mut m, from, m.pick(edges), to) }
+        } else if chance < 99 {
+            root(vm, mut m, m.pick(ROOTS), 0)
+        } else {
+            external(mut vm, 1000)
+            external(mut vm, -1000)
+        }
+    }
+}
+
+fn add_wide(mut vm: Vm, mut m: Model)
+    needs Alloc
+{
+    for r in 0..8 {
+        let wide = add(mut vm, mut m, INTERNAL, 1500)
+        root(vm, mut m, r, wide)
+        for i in 0..1500 {
+            let leaf = add(mut vm, mut m, OBJECT, 2)
+            link(mut vm, mut m, wide, i, leaf)
+            if i > 0 { link(mut vm, mut m, leaf, 1, m.nodes[wide as usize].edges[i - 1]) }
+        }
+    }
+}
+
+fn run(seed: u64, steps: usize, stress: u32, slice: i64, fixed: bool = false)
+    needs Alloc
+{
+    var (vm, m) = open(seed)
+    vm.heap.stack.fixed = fixed
+    if fixed { add_wide(mut vm, mut m) }
+    vm.heap.stress = stress
+    vm.heap.slice_most = slice
+    vm.heap.watcher = Some(watch)
+    for _ in 0..8 {
+        grow(mut vm, mut m, steps / 8)
+        let _ = check(m)
+    }
+    collect(mut vm)
+    let _ = check(m)
+    collect_young(mut vm)
+    let _ = check(m)
+    close(mut vm)
+}
+
+struct Weak {
+    map: u64
+    set: u64
+    link: u64
+    registry: u64
+    pairs: Vec<(u32, u32)>
+}
+
+fn table_of(mut vm: Vm, owner: u64, cap: usize, width: usize) -> u64 {
+    let table = made(try alloc(mut vm, 32 + cap * (8 + width * 8), BYTES)).bits
+    let entries = table + 32 + cap as u64 * 8
+    Gc<Table>.at(table).now().cap = cap as u32
+    Gc<Collection>.at(owner).now().table = Link { bits: table }
+    Gc<Collection>.at(owner).now().entries = entries
+    Gc<Collection>.at(owner).now().size = cap as u32
+    barrier_cell(mut vm, Gc.at(owner))
+    entries
+}
+
+fn weak_add(mut vm: Vm, mut m: Model, at: usize, count: usize) -> Weak
+    needs Alloc
+{
+    let map = made(try alloc(mut vm, 40, WEAK_MAP)).bits
+    put_word(vm.stack + (ROOTS + at * 4) as u64 * 8, map)
+    let set = made(try alloc(mut vm, 40, WEAK_SET)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 1) as u64 * 8, set)
+    let link = made(try alloc(mut vm, 32, WEAK_REF)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 2) as u64 * 8, link)
+    let registry = made(try alloc(mut vm, 56, FINALIZATION_REGISTRY)).bits
+    put_word(vm.stack + (ROOTS + at * 4 + 3) as u64 * 8, registry)
+    let cells = made(try alloc(mut vm, 16 + (count + 1) * 40, BYTES)).bits
+    Gc<FinalTable>.at(cells).now().used = count as u32 + 1
+    Gc<Registry>.at(registry).now().table = Link { bits: cells }
+    barrier_cell(mut vm, Gc.at(registry))
+    let values = table_of(mut vm, map, count, 2)
+    let keys = table_of(mut vm, set, count, 1)
+    var pairs: Vec<(u32, u32)> = []
+    for owner in [map, set] {
+        Gc<Table>.at(Gc<Collection>.at(owner).table.bits).now().used = count as u32
+    }
+    for i in 0..count {
+        let (key, value) = (inner(mut m), inner(mut m))
+        pairs.push((key, value))
+        let (k, v) = (m.nodes[key as usize].at, m.nodes[value as usize].at)
+        put_word(values + i as u64 * 16, k)
+        put_word(values + i as u64 * 16 + 8, v)
+        put_word(keys + i as u64 * 8, k)
+        put_word(cells + 16 + (i as u64 + 1) * 40, k)
+        if i == 0 { put_word(link + 16, k) }
+    }
+    for owner in [map, set, link, registry] { barrier_cell(mut vm, Gc.at(owner)) }
+    Weak { map, set, link, registry, move pairs }
+}
+
+fn inner(mut m: Model) -> u32 {
+    loop {
+        let id = some(mut m)
+        if id != 0 && m.nodes[id as usize].kind != STRING { return id }
+    }
+}
+
+fn weak_reached(m: Model, weak: [Weak]) -> Vec<bool>
+    needs Alloc
+{
+    var seen = reached(m)
+    loop {
+        var grew = false
+        for w in weak {
+            for (key, value) in w.pairs {
+                if !seen[key as usize] || seen[value as usize] { continue }
+                grew = true
+                var work: Vec<u32> = [value]
+                while work.pop() is Some(id) {
+                    if id == 0 || seen[id as usize] { continue }
+                    seen[id as usize] = true
+                    for to in m.nodes[id as usize].edges { work.push(to) }
+                }
+            }
+        }
+        if !grew { return move seen }
+    }
+}
+
+fn weak_check(vm: Vm, m: Model, weak: [Weak], seen: [bool]) -> (usize, usize) {
+    var (gone, kept) = (0usize, 0usize)
+    for w in weak {
+        var ready = 0usize
+        let registry = Gc<Registry>.at(w.registry)
+        let cells = registry.table.bits + 16
+        var next = registry.ready
+        while next != 0 {
+            ready += 1
+            next = word_at(cells + next as u64 * 40 + 32) as u32
+        }
+        for (i, pair) in w.pairs.iter().enumerate() {
+            let key = m.nodes[pair.0 as usize].at
+            let value = m.nodes[pair.1 as usize].at
+            let entry = Gc<Collection>.at(w.map).entries + i as u64 * 16
+            let member = word_at(Gc<Collection>.at(w.set).entries + i as u64 * 8)
+            let target = word_at(cells + (i as u64 + 1) * 40)
+            if word_at(entry) == 0 {
+                expect !seen[pair.0 as usize]
+                expect word_at(entry + 8) == 0 && member == 0 && target == 0
+                if i == 0 { expect word_at(w.link + 16) == UNDEFINED.bits }
+                gone += 1
+                ready -= 1
+            } else {
+                expect word_at(entry) == key && word_at(entry + 8) == value
+                expect member == key && target == key
+                expect vm.heap.is_marked(key) && vm.heap.is_marked(value)
+                if !seen[pair.0 as usize] { kept += 1 }
+            }
+        }
+        expect ready == 0
+        expect Gc<Collection>.at(w.map).size == Gc<Collection>.at(w.set).size
+    }
+    (gone, kept)
+}
+
+fn run_weak(seed: u64, slice: i64)
+    needs Alloc
+{
+    var (vm, m) = open(seed)
+    vm.top += 64 * 8
+    grow(mut vm, mut m, 1500)
+    let first = add(mut vm, mut m, OBJECT, 3)
+    root(vm, mut m, 0, first)
+    var weak: Vec<Weak> = []
+    for i in 0..16 {
+        let count = 1 + m.pick(if i == 0 { 600 } else { 20 })
+        weak.push(weak_add(mut vm, mut m, i, count))
+    }
+    for i in 0..ROOTS { if m.pick(4) != 0 { root(vm, mut m, i, 0) } }
+    let after = weak_reached(m, weak)
+    if slice != 0 {
+        vm.heap.slice_most = slice
+        vm.heap.wanted = true
+        vm.heap.young_limit = 0
+        for _ in 0..2000 { let _ = made(try alloc(mut vm, 128, OBJECT)) }
+        vm.heap.slice_most = 0
+    }
+    collect(mut vm)
+    let (gone, kept) = weak_check(vm, m, weak, after)
+    expect kept <= gone / 4 + 40
+    close(mut vm)
+}
+
+test "weak entries last exactly as long as their keys"(seed: u64) { run_weak(seed, 0) }
+
+test "weak entries last through slices"(seed: u64) { run_weak(seed, 100) }
+
+test "a steady load needs a bounded heap"(seed: u64) {
+    var (vm, m) = open(seed)
+    vm.heap.slice_most = 8000
+    for _ in 0..40 {
+        for _ in 0..4000 {
+            let size = 16 + m.pick(if m.pick(50) == 0 { 40000 } else { 300 })
+            let cell = made(try alloc(mut vm, size, INTERNAL))
+            put_word(vm.stack + m.pick(ROOTS) as u64 * 8, cell.bits)
+        }
+    }
+    expect vm.heap.count < 256
+    close(mut vm)
+}
+
+@noinline
+fn fill(mut vm: Vm, mut m: Model) -> u64 {
+    var held = 0u64
+    loop {
+        let size = 32 + m.pick(if m.pick(20) == 0 { 30000 } else { 400 })
+        let cell = alloc(mut vm, size, INTERNAL) catch { _ => return held }
+        put_word(cell.bits + 8, word_at(vm.stack))
+        put_word(vm.stack, cell.bits)
+        held += size as u64
+    }
+}
+
+test "cells of a middle size share their blocks"(seed: u64) {
+    var (vm, m) = open(seed)
+    let before = vm.heap.count
+    var bytes = 0usize
+    vm.heap.disabled += 1
+    for _ in 0..600 {
+        let size = 136 + m.pick(1800)
+        bytes += size
+        let _ = made(try alloc(mut vm, size, BYTES))
+    }
+    expect (vm.heap.count - before) as usize < bytes / 0x8000 + bytes / 0x1_0000 + 14
+    close(mut vm)
+}
+
+test "blocks half in use are filled again"(seed: u64) {
+    var (vm, m) = open(seed)
+    vm.heap.slice_most = 3000
+    let slots = 20000usize
+    let table = made(try alloc(mut vm, 16 + slots * 8, INTERNAL)).bits
+    put_word(vm.stack, table)
+    for _ in 0..400000 {
+        let cell = made(try alloc(mut vm, 48, INTERNAL))
+        let slot = table + 16 + m.pick(slots) as u64 * 8
+        put_word(slot, cell.bits)
+        barrier_at(mut vm, Gc.at(table), slot, cell.value())
+    }
+    expect vm.heap.count < 200
+    close(mut vm)
+}
+
+test "a wide array written all the time does not hold a cycle open"(seed: u64) {
+    var (vm, m) = open(seed)
+    let slots = 200000usize
+    let table = made(try alloc(mut vm, 16 + slots * 8, INTERNAL)).bits
+    put_word(vm.stack, table)
+    for _ in 0..1500000 {
+        let cell = made(try alloc(mut vm, 48, INTERNAL))
+        let slot = table + 16 + m.pick(slots) as u64 * 8
+        put_word(slot, cell.bits)
+        barrier_at(mut vm, Gc.at(table), slot, cell.value())
+    }
+    expect vm.heap.count < 900
+    close(mut vm)
+}
+
+test "a limit ends in an error and room comes back"(seed: u64) {
+    var (vm, m) = open(seed)
+    limit_set(mut vm, 0x80_0000)
+    for _ in 0..3 {
+        let held = fill(mut vm, mut m)
+        expect vm.exception.is_string()
+        expect held > 0x58_0000 && held < 0xa0_0000
+        loop {
+            let cell = word_at(vm.stack)
+            let next = word_at(cell + 8)
+            if next == 0 { break }
+            put_word(cell + 8, 0)
+            put_word(vm.stack, next)
+        }
+        put_word(vm.stack, 0)
+        vm.exception = UNDEFINED
+        collect(mut vm)
+        expect vm.heap.live < 0x20_0000
+    }
+    expect !claim(mut vm, 0x100_0000)
+    expect claim(mut vm, 0x20_0000)
+    close(mut vm)
+}
+
+fn give_back(mut vm: Vm, cell: Gc<Cell>) { external(mut vm, -(word_at(cell.bits + 8) as i64)) }
+
+test "what is outside goes with its cell"(seed: u64) {
+    var (vm, m) = open(seed)
+    var held = [0i64; ROOTS]
+    let slots = vm.stack
+    for step in 0..20000 {
+        let i = m.pick(ROOTS)
+        let bytes = m.pick(5000) as i64
+        let cell = made(try alloc(mut vm, 32, INTERNAL))
+        put_word(cell.bits + 8, bytes as u64)
+        put_word(slots + i as u64 * 8, cell.bits)
+        held[i] = bytes
+        external(mut vm, bytes)
+        if try finalizer(mut vm, cell, give_back) is Err(_) { panic("no memory") }
+        if step == 9000 { vm.heap.slice_most = 100 }
+        if step == 15000 { vm.heap.slice_most = 0 }
+    }
+    collect(mut vm)
+    collect(mut vm)
+    var total = 0i64
+    for bytes in held { total += bytes }
+    expect vm.heap.outside >= total && vm.heap.outside < total + 20000
+    expect vm.heap.finals.len >= ROOTS && vm.heap.finals.len < ROOTS + 5
+    finals_release(mut vm)
+    expect vm.heap.outside == 0
+    close(mut vm)
+}
+
+fn give_back_once(mut vm: Vm, cell: Gc<Cell>) {
+    let bytes = word_at(cell.bits + 8) as i64
+    if bytes == 0 { panic("a cell is given back twice") }
+    put_word(cell.bits + 8, 0)
+    external(mut vm, -bytes)
+}
+
+fn give_nothing(mut vm: Vm, _: Gc<Cell>) { vm.heap.wanted = false }
+
+test "a few finalizers leave the nursery alone, many end that at once" {
+    var vm = vm_new() else { panic("no memory") }
+    let (live, cell) = (vm.heap.live, made(try alloc(mut vm, 32, INTERNAL)))
+    vm.heap.live = 0x400_0000
+    vm.heap.pace.major_at = 0x800_0000
+    vm.heap.pace.mark_work = 100
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    let alone = vm.heap.young_limit
+    expect alone >= 0x3f0_0000
+    for _ in 0..4096 {
+        if try finalizer(mut vm, cell, give_nothing) is Err(_) { panic("no memory") }
+        expect vm.heap.young_limit == alone
+    }
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    expect vm.heap.young_limit == alone
+    if try finalizer(mut vm, cell, give_nothing) is Err(_) { panic("no memory") }
+    expect vm.heap.young_limit <= alone / 2 + 0x10_0000
+    nursery_plan(mut vm.heap, vm.heap.total(), true)
+    expect vm.heap.young_limit <= alone / 2 + 0x10_0000
+    vm.heap.live = live
+    vm.close()
+}
+
+test "holes that cost more than a full collection call for one, unless the heap has grown" {
+    for (over, grown, is_full) in [(0i64, 0i64, false), (1, 0, true), (1, 0x8_0000, false)] {
+        var vm = vm_new() else { panic("no memory") }
+        collect(mut vm)
+        let total = vm.heap.total()
+        let due = total + 0x4000
+        vm.heap.pace.settled = total - grown
+        vm.heap.pace.major_at = due
+        vm.heap.pace.lead = 0
+        vm.heap.pace.mark_work = 0
+        vm.heap.pace.survival = 0
+        vm.heap.pace.density = 16
+        vm.worn.refills = vm.heap.live / 1024 * 16 + 24000 + over
+        vm.heap.young = vm.heap.young_limit
+        let major = vm.heap.stats.major
+        expect poll(mut vm, 0)
+        while vm.heap.cycle.phase != IDLE {
+            vm.heap.young = max(vm.heap.young, vm.heap.young_limit)
+            expect poll(mut vm, 0)
+        }
+        expect (vm.heap.stats.major > major) == is_full
+        expect vm.heap.pace.major_at <= due
+        vm.close()
+    }
+}
+
+test "what is outside goes once when the heap ends in the middle of it"(seed: u64) {
+    var (vm, m) = open(seed)
+    let slots = vm.stack
+    vm.heap.slice_most = 100
+    var between = 0
+    for step in 0..60000 {
+        let cell = made(try alloc(mut vm, 32, INTERNAL))
+        let bytes = 1 + m.pick(5000) as i64
+        put_word(cell.bits + 8, bytes as u64)
+        put_word(slots + m.pick(ROOTS) as u64 * 8, cell.bits)
+        external(mut vm, bytes)
+        if try finalizer(mut vm, cell, give_back_once) is Err(_) { panic("no memory") }
+        let cycle = vm.heap.cycle
+        if cycle.phase == PURGE && cycle.step == PURGE_FINALS && cycle.at > cycle.keep + 50 {
+            between += 1
+            if between == 1 + seed as i32 % 40 { break }
+        }
+    }
+    expect between > 0
+    finals_release(mut vm)
+    expect vm.heap.outside == 0
+    close(mut vm)
+}
+
+test "idle time ends the work and gives pages back"(seed: u64) {
+    var (vm, m) = open(seed)
+    grow(mut vm, mut m, 3000)
+    for i in 0..ROOTS { if i % 4 != 0 { root(vm, mut m, i, 0) } }
+    var turns = 0
+    while turns < 400 && !vm.heap.pace.trimmed {
+        let _ = idle(mut vm, 1_000_000)
+        turns += 1
+    }
+    expect vm.heap.pace.trimmed && vm.heap.cycle.phase == 0 && vm.heap.young == 0
+    let _ = check(m)
+    grow(mut vm, mut m, 1500)
+    trim(mut vm)
+    collect(mut vm)
+    trim(mut vm)
+    let _ = check(m)
+    grow(mut vm, mut m, 1500)
+    let _ = check(m)
+    close(mut vm)
+}
+
+test "cells stay as they are when tables move or go back at rest"(seed: u64, sizes: [u8]) {
+    var (vm, m) = open(seed)
+    for size in sizes[..min(sizes.len(), 6)] {
+        grow(mut vm, mut m, 400)
+        let bytes = (size as usize % 5 + 1) * 0x90_0000 >> size as usize % 12
+        let _ = buffer_new(mut vm, bytes, BYTES, false) else { return }
+        for i in 0..size / 64 { if i % 2 == 0 { collect(mut vm) } else { collect_young(mut vm) } }
+        trim(mut vm)
+        grow(mut vm, mut m, 300)
+        let _ = check(m)
+    }
+    grow(mut vm, mut m, 1500)
+    collect(mut vm)
+    let _ = check(m)
+    close(mut vm)
+}
+
+test "what caches learn goes to the own ones, whatever was read before" {
+    var (vm, _) = open(1)
+    let blank = vm.stack + 0x10_0000
+    vm.blank = blank
+    vm.cached = false
+    vm.caches_blank()
+    let (gets, sets, key) = (vm.gets, vm.sets, vm.names.length)
+    expect gets.at == blank && sets.at != blank
+    for i in 1..MISSES { remember(mut vm, gets, i * 4, key, i as u64, 1) }
+    expect !vm.cached && vm.gets.at == blank
+    remember(mut vm, sets, 4, key, 7, 1)
+    expect vm.cached && vm.gets.at == vm.megas
+    expect entry(vm.sets, tag_of(4, key)).at == 7 && entry(vm.gets, tag_of(4, key)).tag == 0
+    remember(mut vm, gets, 8, key, 8, 1)
+    expect entry(vm.gets, tag_of(8, key)).at == 8 && entry(vm.sets, tag_of(8, key)).tag == 0
+    let (near, far) = (vm.gets, vm.sets)
+    collect(mut vm)
+    trim(mut vm)
+    expect !vm.cached && vm.gets.at == blank && vm.sets.at == sets.at
+    for i in 0..CACHE_BYTES as u64 / 8 { expect word_at(vm.megas + i * 8) == 0 }
+    for i in 1..MISSES { remember(mut vm, far, i * 4, key, i as u64, 1) }
+    remember(mut vm, near, 12, key, 9, 1)
+    expect vm.cached && entry(vm.gets, tag_of(12, key)).at == 9
+    expect entry(vm.sets, tag_of(12, key)).tag == 0
+    for i in 0..CACHE_BYTES as u64 / 16 { expect word_at(blank + i * 8) == 0 }
+    close(mut vm)
+}
+
+test "runs are closed by memory of the host once and again when one was opened" {
+    var vm = vm_new() else { panic("no memory") }
+    vm.heap.young_limit = vm.heap.young + 0x10_0000
+    let _ = made(try alloc(mut vm, 32, INTERNAL))
+    external(mut vm, 1)
+    expect vm.heap.young_used() < vm.heap.young
+    vm.heap.young_limit = 0
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    vm.heap.young_limit = i64.MAX
+    let _ = made(try alloc(mut vm, 32, INTERNAL))
+    expect vm.heap.young_used() < vm.heap.young
+    vm.heap.young_limit = 0
+    external(mut vm, 1)
+    expect vm.heap.young_used() == vm.heap.young && vm.heap.young_closed == vm.heap.young
+    vm.close()
+}
+
+test "what dies during a collection goes in idle time"(seed: u64) {
+    var (vm, m) = open(seed)
+    grow(mut vm, mut m, 3000)
+    collect(mut vm)
+    vm.heap.slice_most = 1000
+    var steps = 0
+    while steps < 3000 && !(vm.heap.cycle.full && vm.heap.cycle.phase > 1) {
+        grow(mut vm, mut m, 50)
+        vm.heap.pace.major_at = 0
+        steps += 1
+    }
+    expect steps < 3000
+    for i in 0..ROOTS { root(vm, mut m, i, 0) }
+    vm.heap.slice_most = 0
+    let before = vm.heap.live
+    var turns = 0
+    while turns < 400 && !vm.heap.pace.trimmed {
+        let _ = idle(mut vm, 1_000_000)
+        turns += 1
+    }
+    expect vm.heap.pace.trimmed && vm.heap.live < before / 4
+    let _ = check(m)
+    close(mut vm)
+}
+
+@noinline
+fn chained(mut vm: Vm, mut m: Model, turn: u64)
+    needs Alloc
+{
+    var last = 0u32
+    for i in 0..4000u64 {
+        let count = 1 + (i % (turn + 2)) as usize
+        let next = add(mut vm, mut m, OBJECT, count)
+        if last != 0 { link(mut vm, mut m, next, 0, last) }
+        root(vm, mut m, 0, next)
+        last = next
+    }
+}
+
+test "no run of free cells holds the list after it"(seed: u64) {
+    var (vm, m) = open(seed)
+    var most = 0i64
+    for turn in 0..12u64 {
+        chained(mut vm, mut m, turn)
+        root(vm, mut m, 0, 0)
+        stack_wipe<2048>()
+        collect(mut vm)
+        most = max(most, vm.heap.live)
+    }
+    expect most < 0x10000
+    close(mut vm)
+}
+
+test "a block given back while the list of free blocks is full is one block, not many"(seed: u64) {
+    var vm = vm_new() else { panic("no memory") }
+    vm.top = vm.stack + ROOTS as u64 * 8
+    for i in 0..ROOTS as u64 {
+        let text = alloc_leaf(mut vm, BLOCK as usize * 3, BYTES) else { panic("no memory") }
+        put_word(vm.stack + i * 8, text.bits)
+    }
+    let room = vm.heap.spans.row
+    vm.heap.spans = List.over(room.at, 0)
+    vm.heap.spans.fixed = true
+    for i in 0..ROOTS as u64 {
+        if seed >> i & 1 != 0 { continue }
+        expect buffer_trim(mut vm, Gc.at(word_at(vm.stack + i * 8)), BLOCK as usize)
+    }
+    vm.heap.spans = List.over(room.at, room.len)
+    collect(mut vm)
+    for span in vm.heap.spans.items() {
+        for b in span.start..span.start + span.count.n {
+            expect vm.heap.block(b).state == FREE_BLOCK
+        }
+    }
+    vm.close()
+}
+
+test "what stays as a whole is old and hides nothing young"(seed: u64) {
+    var (vm, m) = open(seed)
+    vm.heap.watcher = Some(watch)
+    vm.heap.young_limit = i64.MAX
+    for _ in 0..3 {
+        grow(mut vm, mut m, 200)
+        all_stay(mut vm)
+        vm.heap.young_limit = i64.MAX
+        for node in m.nodes[1..] { expect vm.heap.is_marked(node.at) }
+        let _ = check(m)
+    }
+    let told = vm.heap.live
+    collect_young(mut vm)
+    expect vm.heap.live <= told && vm.heap.live >= told / 8 * 7
+    let _ = check(m)
+    for _ in 0..4 {
+        grow(mut vm, mut m, 1000)
+        let _ = check(m)
+    }
+    collect(mut vm)
+    let _ = check(m)
+    close(mut vm)
+}
+
+test "random graphs live through collections"(seed: u64) { run(seed, 20000, 0, 0) }
+
+test "random graphs live through a collection at every cell"(seed: u64) { run(seed, 320, 1, 0) }
+
+test "random graphs live through a mark stack that cannot grow"(seed: u64) {
+    run(seed, 1500, 0, 0, true)
+}
+
+test "random graphs live through slices of a few cells"(seed: u64) { run(seed, 1000, 2, 40) }

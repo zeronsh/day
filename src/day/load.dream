@@ -1,0 +1,830 @@
+use std.alloc.Fixed
+use day.whole.Whole
+use day.cache.CODE_BYTES
+use day.calls.{CODE_ENTRY_CLASS, entry_word}
+use day.scratch.scratch_open
+use day.bigint.bigint_of_limbs
+use day.builtin_regexp.regexp_literal
+use day.bytecode.{Ins, Op}
+use day.compile_source.Compiled
+use day.frame.{Pc, Regs}
+use day.compile_module.NO_IMPORT_POS
+use day.function.{closure_new, upvalues_of}
+use day.gc.{alloc, alloc_leaf, barrier_cell, collect}
+use day.image.{Image, open}
+use day.key.Key
+use day.layout.{
+    BYTES, CODE, Cell, Code, Declared, Gc, INTERNAL, Link, STR_ATOM, Source, Template, Text, Thrown
+}
+use day.module.{
+    Counts, Exported, Imported, export_put, import_put, module_new, request_put, slot_code, slot_put
+}
+use day.names.{Name, Text as Extent}
+use day.trace_lines.{lines_at, source_new}
+use std.alloc.Arena
+use std.intrinsics.size_of
+use day.join.LATIN
+use day.string.{new_narrow, new_wide, slice_of, text_of_bytes}
+use day.throw.syntax_error
+use day.unit.{
+    ASYNC, CLASS_CTOR as CLASS, Constant, EvalEntry, EvalEnv, EvalPrivate, EvalScope, FREE_MODULE,
+    FREE_SOON, FRESH, Function, GENERATOR, Handler, Module as UnitModule, Kind, LAZY, NONE, Span,
+    Unit, Upvalue
+}
+use day.value.{EMPTY, UNDEFINED, Value}
+use day.vm.{Vm, vm_new}
+
+pub struct Jumps {
+    pub cell: Cell
+    pub low: i32
+    pub n: u32
+}
+
+impl Gc<Jumps> {
+    @inline
+    pub fn offset(self, at: u32) -> i32 { self.items<i32>(16 +% at as usize *% 4, 1)[0] }
+}
+
+@ordered
+pub struct Site {
+    pub cell: Cell
+    pub n: u32
+    pub first: u32
+}
+
+@ordered
+pub struct Wait {
+    pub cell: Cell
+    pub parameters_at: u32
+    pub n: u32
+    pub knowledge: Value
+    pub known_from: u32
+    pub known_to: u32
+    pub host: u8
+    pub is_named: bool
+    pub in_module: bool
+    pub f: u32
+}
+
+@ordered
+struct Words {
+    pub cell: Cell
+    n: u64
+}
+
+const WORDS_BYTES: usize = 16
+const ALL: u32 = 0xffff_ffff
+
+@ordered
+pub struct Known {
+    pub name: Value
+    pub value: Value
+    pub kind: u8
+    pub flags: u8
+    pub upvalue: u16
+}
+
+@ordered
+pub struct Scope {
+    pub cell: Cell
+    pub modes: u32
+    pub this: u32
+    pub new_target: u32
+    pub callee: u32
+    pub arguments: u32
+    pub field_init: u32
+    pub entries: u32
+    pub privates: u32
+    pub envs: u32
+}
+
+const WAIT_BYTES: u64 = 40
+const KNOWN_BYTES: u64 = 24
+const SCOPE_BYTES: u64 = 48
+
+impl Gc<Wait> {
+    pub fn inside(self) -> [u32] {
+        let Some(words) = self.knowledge.cell() else { return [] }
+        let all: Gc<Words> = words.to()
+        all.items<u32>(
+            WORDS_BYTES,
+            all.n as usize
+        )[self.known_from as usize..self.known_to as usize]
+    }
+    @inline
+    pub fn known(self) -> [Known] {
+        self.items<Known>(WAIT_BYTES as usize, self.n as usize)
+    }
+}
+
+impl Gc<Scope> {
+    @noinline
+    fn after_entries(self) -> usize {
+        SCOPE_BYTES as usize + self.entries as usize *% size_of<EvalEntry>()
+    }
+    fn after_privates(self) -> usize {
+        self.after_entries() +% self.privates as usize *% size_of<EvalPrivate>()
+    }
+    pub fn entry_list(self) -> [EvalEntry] {
+        self.items<EvalEntry>(SCOPE_BYTES as usize, self.entries as usize)
+    }
+    pub fn private_list(self) -> [EvalPrivate] {
+        self.items<EvalPrivate>(self.after_entries(), self.privates as usize)
+    }
+    pub fn env_list(self) -> [EvalEnv] {
+        self.items<EvalEnv>(self.after_privates(), self.envs as usize)
+    }
+}
+
+enum Texts {
+    Stored(Image)
+    Made(view Compiled, Regs, u32)
+}
+
+struct Load {
+    unit: view Unit
+    texts: Texts
+    source: Gc<Source>
+    knowledge: Value = UNDEFINED
+    known_from: u32 = 0
+}
+
+fn fill(mut to: [u8], from: [u8]) {
+    for (i, b) in from.iter().enumerate() { if i < to.len { to[i] = b } }
+}
+
+fn fill_units(mut to: [u16], from: [u8]) {
+    for i in 0..to.len {
+        if i * 2 + 1 < from.len { to[i] = from[i * 2] as u16 + from[i * 2 + 1] as u16 * 256 }
+    }
+}
+
+fn stored_text(mut vm: Vm, image: Image, at: u32) -> Gc<Text>
+    fails Thrown
+{
+    match image.text(at) {
+        Latin1(bytes) => {
+            if bytes.len == 0 { return vm.empty() }
+            let s = new_narrow(mut vm, bytes.len)?
+            fill(mut s.narrow_room(0, bytes.len), bytes)
+            s
+        }
+        Utf16(bytes) => {
+            let n = bytes.len / 2
+            let s = new_wide(mut vm, n)?
+            fill_units(mut s.wide_room(0, n), bytes)
+            s
+        }
+    }
+}
+
+fn unique(mut vm: Vm, text: Gc<Text>) -> Value
+    fails Thrown
+{
+    let key = vm.key_of(text)?
+    if key.is_index() { text.value() } else { key.value() }
+}
+
+@noinline
+fn word_new(mut vm: Vm, source: Gc<Source>, made: Compiled, at: u32, as_name: bool) -> Value
+    fails Thrown
+{
+    let bytes = made.text(at)
+    if at >= FRESH && !as_name && source.part(bytes) is Some((text, start)) {
+        return slice_of(mut vm, text, LATIN, start, bytes.len)?.value()
+    }
+    let key = if !as_name {
+        Key.of_index(0)
+    } else if at < FRESH {
+        vm.key_of_word(bytes, made.names.hash(Name { at }))?
+    } else {
+        vm.key_of_bytes(bytes)?
+    }
+    if key.is_index() { text_of_bytes(mut vm, bytes)?.value() } else { key.value() }
+}
+
+fn text_at(mut vm: Vm, l: Load, at: u32, as_name: bool) -> Value
+    fails Thrown
+{
+    if at == NONE { return EMPTY }
+    match l.texts {
+        Stored(image) => {
+            let text = stored_text(mut vm, image, at)?
+            if as_name { unique(mut vm, text)? } else { text.value() }
+        }
+        Made(made, memo, covered) => {
+            if covered != ALL && at >= covered {
+                return word_new(mut vm, l.source, made, at, as_name)?
+            }
+            let i = if at < FRESH {
+                at as u64
+            } else {
+                made.names.count() as u64 + (at - FRESH) as u64
+            }
+            let v = if memo.pick(i).string() is Some(text) {
+                if !as_name || text.flags & STR_ATOM != 0 { return text.value() }
+                unique(mut vm, text)?
+            } else {
+                word_new(mut vm, l.source, made, at, as_name)?
+            }
+            memo.put(i, v)
+            barrier_cell(mut vm, Gc.at(memo.at - 8))
+            v
+        }
+    }
+}
+
+fn copy_all<T: Copy>(mut to: [T], from: [T]) {
+    if to.len == from.len { to.copy_from(from) }
+}
+
+fn scope_cell(mut vm: Vm, l: Load, s: EvalScope) -> Value
+    fails Thrown
+{
+    let size = SCOPE_BYTES as usize +
+        s.entries.len * size_of<EvalEntry>() +
+        s.privates.len * size_of<EvalPrivate>() +
+        s.envs.len * size_of<EvalEnv>()
+    let cell = alloc(mut vm, size, INTERNAL)?
+    let c: Gc<Scope> = cell.to()
+    let head = Cell { shape: 0, kind: INTERNAL, flags: 0, gc: cell.gc, aux: Kind.EvalScope as u8 }
+    c.write(Scope {
+        cell: head
+        modes: s.modes
+        this: s.this
+        new_target: s.new_target
+        callee: s.callee
+        arguments: s.arguments
+        field_init: s.field_init
+        entries: s.entries.len as u32
+        privates: s.privates.len as u32
+        envs: s.envs.len as u32
+    })
+    let entries = Gc<EvalEntry>.at(cell.bits + SCOPE_BYTES)
+    for (i, e) in s.entries.iter().enumerate() {
+        let name = text_at(mut vm, l, e.name.index(), true)?
+        let place = Gc<EvalEntry>.at(entries.bits + (i * size_of<EvalEntry>()) as u64)
+        place.write(EvalEntry { ..e, name: Constant { bits: name.bits } })
+        barrier_cell(mut vm, cell)
+    }
+    for (i, p) in s.privates.iter().enumerate() {
+        let name = text_at(mut vm, l, p.name.index(), true)?
+        let place =
+            Gc<EvalPrivate>.at(cell.bits + (c.after_entries() + i * size_of<EvalPrivate>()) as u64)
+        place.write(EvalPrivate { ..p, name: Constant { bits: name.bits } })
+        barrier_cell(mut vm, cell)
+    }
+    for (i, e) in s.envs.iter().enumerate() {
+        Gc<EvalEnv>.at(cell.bits + (c.after_privates() + i * size_of<EvalEnv>()) as u64).write(e)
+    }
+    cell.value()
+}
+
+fn constant(mut vm: Vm, l: Load, c: Constant) -> Value
+    fails Thrown
+{
+    match c.kind() {
+        Primitive | Hole | Int | Double => Value { bits: c.bits }
+        Atom => text_at(mut vm, l, c.index(), true)?
+        String | ModuleName => text_at(mut vm, l, c.index(), false)?
+        ObjectTemplate => {
+            let keys = l.unit.list(c)
+            let cell = alloc(mut vm, 24 + keys.len * 8, INTERNAL)?
+            let t: Gc<Template> = cell.to()
+            t.now().head = 0
+            t.now().shape = 0
+            t.now().n = 0
+            t.now().cell.aux = Kind.ObjectTemplate as u8
+            for (i, at) in keys.iter().enumerate() {
+                let key = text_at(mut vm, l, at, true)?
+                Regs { at: t.bits + 24 }.put(i as u64, key)
+                t.now().n = i as u32 + 1
+                barrier_cell(mut vm, cell)
+            }
+            t.value()
+        }
+        JumpTable => {
+            let list = l.unit.list(c)
+            let n = list.len -| 1
+            let j: Gc<Jumps> = alloc_leaf(mut vm, 16 + n * 4, BYTES)?.to()
+            j.now().cell.aux = Kind.JumpTable as u8
+            j.now().n = n as u32
+            j.now().low = if list.len > 0 { list[0] as i32 } else { 0 }
+            fill_offsets(mut j.room<i32>(16, n), list)
+            j.value()
+        }
+        Globals => {
+            let Some(g) = l.unit.globals.at(c.index() as usize) else { return EMPTY }
+            let lists = [g.lets, g.consts, g.vars, g.annex_b, g.functions]
+            var total = 0usize
+            for list in lists { total += list.len }
+            let cell = alloc(mut vm, 32 + total * 8, INTERNAL)?
+            let to = Regs { at: cell.bits + 32 }
+            for j in 0..total as u64 { to.put(j, EMPTY) }
+            let d: Gc<Declared> = cell.to()
+            let head = Cell {
+                shape: 0,
+                kind: INTERNAL,
+                flags: 0,
+                gc: cell.gc,
+                aux: Kind.Globals as u8
+            }
+            d.write(Declared {
+                cell: head
+                lets: g.lets.len as u32
+                consts: g.consts.len as u32
+                vars: g.vars.len as u32
+                loose: g.annex_b.len as u32
+                functions: g.functions.len as u32
+                deletable: g.deletable as u32
+            })
+            var n = 0u64
+            for list in lists {
+                for at in list {
+                    to.put(n, text_at(mut vm, l, at, true)?)
+                    barrier_cell(mut vm, cell)
+                    n += 1
+                }
+            }
+            cell.value()
+        }
+        TemplateSite => {
+            let list = l.unit.list(c)
+            let cell = alloc_leaf(mut vm, 16, INTERNAL)?
+            let site: Gc<Site> = cell.to()
+            site.now().cell.aux = Kind.TemplateSite as u8
+            site.now().n = list.at(0) else { 0 }
+            site.now().first = list.at(1) else { 0 }
+            site.value()
+        }
+        BigInt => {
+            let minus = l.unit.list(c).at(2) == Some(1)
+            bigint_of_limbs(mut vm, l.unit.limbs_of(c), minus)?
+        }
+        RegExp => {
+            let Some(r) = l.unit.regexps.at(c.index() as usize) else { return EMPTY }
+            let (from, flags) = (r.source, r.flags)
+            let pattern = text_at(mut vm, l, from, false)?
+            regexp_literal(mut vm, Gc.at(pattern.bits), flags)?
+        }
+        EvalScope => {
+            let Some(s) = l.unit.scopes.at(c.index() as usize) else { return EMPTY }
+            scope_cell(mut vm, l, s)?
+        }
+        Module => Value.int(c.index() as i32)
+    }
+}
+
+fn fill_offsets(mut to: [i32], from: [u32]) {
+    for i in 0..to.len { if i + 1 < from.len { to[i] = from[i + 1] as i32 } }
+}
+
+fn code_cell(mut vm: Vm, l: Load, f: Function) -> Gc<Code>
+    fails Thrown
+{
+    let name = text_at(mut vm, l, f.name.index(), true)?
+    let c: Gc<Code> = alloc(mut vm, CODE_BYTES, CODE)?.to()
+    let cell = c.cell
+    c.write(Code {
+        cell
+        start: Pc { at: 0 }
+        k: Regs { at: 0 }
+        entry: 0
+        closure: 0
+        name
+        source: l.source.link()
+        nparams: f.parameters
+        n_upvals: 0
+        flags: f.flags
+        length: f.length
+        n_ins: 0
+        n_k: 0
+        n_inner: 0
+        n_handlers: 0
+        n_lines: 0
+        from: f.start
+        to: f.end
+        body: f.body
+        hint: f.inline_hint
+        upvalues_at: 0
+    })
+    barrier_cell(mut vm, c.cell())
+    c
+}
+
+struct Sizes {
+    ins: usize
+    k: usize = 0
+    inner: usize = 0
+    handlers: usize = 0
+    lines: usize = 0
+}
+
+fn block(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], s: Sizes)
+    fails Thrown
+{
+    let inner = s.inner + (s.k + s.inner) % 2
+    let words = s.k + inner + s.ins
+    let size = 16 + words * 8 + upvalues.len * 4 + s.handlers * 16 + s.lines
+    let block = alloc_leaf(mut vm, size, BYTES, true)?
+    let k = Regs { at: block.bits + 16 }
+    k.set_link(1, Value { bits: registers as u64 * 8 })
+    block.room<u64>(16, s.k + inner).fill(EMPTY.bits)
+    let ins = Pc { at: k.above((s.k + inner) as u64).at }
+    c.now().k = k
+    c.now().start = ins
+    c.now().n_k = s.k as u32
+    c.now().n_inner = inner as u32
+    c.now().n_ins = s.ins as u32
+    c.now().n_upvals = upvalues.len as u16
+    c.now().upvalues_at = (words * 8) as u32
+    c.now().n_handlers = s.handlers as u32
+    c.now().n_lines = s.lines as u32
+    c.now().entry = entry_of(vm, c, ins)
+    copy_all<Upvalue>(mut c.room_at<Upvalue>(c.upvalues_from(), upvalues.len), upvalues)
+    barrier_cell(mut vm, c.cell())
+}
+
+fn entry_of(vm: Vm, c: Gc<Code>, ins: Pc) -> u64 {
+    if c.flags & CLASS != 0 { return CODE_ENTRY_CLASS }
+    entry_word(ins.at -% vm.handlers.at, c.nparams)
+}
+
+fn unloaded(mut vm: Vm, c: Gc<Code>, registers: u32, upvalues: [Upvalue], k: usize)
+    fails Thrown
+{
+    block(mut vm, c, registers, upvalues, Sizes { ins: 2, k })?
+    c.start.put(0, Ins.of(LoadBody).bits)
+    c.start.put(1, Ins.of(Nop).bits)
+}
+
+fn waiting(mut vm: Vm, l: Load, c: Gc<Code>, f: Function)
+    fails Thrown
+{
+    unloaded(mut vm, c, f.registers, l.unit.upvalues_of(f), 1)?
+    let Some(w) = l.unit.waiting.at(f.body as usize) else { return }
+    let free = l.unit.free_of(w)
+    let cell = alloc(mut vm, WAIT_BYTES as usize + free.len * KNOWN_BYTES as usize, INTERNAL)?
+    let to: Gc<Wait> = cell.to()
+    to.now().parameters_at = w.parameters_at
+    to.now().n = free.len as u32
+    to.now().knowledge = l.knowledge
+    to.now().known_from = w.known.from + l.known_from
+    to.now().known_to = w.known.to + l.known_from
+    to.now().host = w.host
+    to.now().is_named = w.is_named
+    to.now().in_module = w.in_module
+    to.now().f = w.f
+    c.k.put(0, cell.value())
+    barrier_cell(mut vm, c.cell())
+    for (i, x) in free.iter().enumerate() {
+        let name = constant(mut vm, l, x.name)?
+        let value = if x.flags & FREE_MODULE != 0 {
+            Value.int(x.value.index() as i32)
+        } else {
+            constant(mut vm, l, x.value)?
+        }
+        let (kind, flags, upvalue) = (x.kind, x.flags, x.upvalue)
+        Gc<Known>.at(cell.bits + WAIT_BYTES + i as u64 * KNOWN_BYTES).write(Known {
+            name,
+            value,
+            kind,
+            flags,
+            upvalue
+        })
+        barrier_cell(mut vm, cell)
+    }
+}
+
+fn code_new(mut vm: Vm, l: Load, n: u32) -> Gc<Code>
+    fails Thrown
+{
+    let Some(f) = l.unit.functions.at(n as usize) else { fail damaged(mut vm) }
+    let c = code_cell(mut vm, l, f)?
+    if l.texts is Stored(_) {
+        unloaded(mut vm, c, f.registers, l.unit.upvalues_of(f), 2)?
+        c.k.put(0, Value.int(f.lines.from as i32))
+        c.k.put(1, Value.int(f.lines.to as i32))
+    } else if f.flags & LAZY != 0 {
+        waiting(mut vm, l, c, f)?
+    } else {
+        code_fill(mut vm, l, c, f, l.unit.upvalues_of(f))?
+    }
+    c
+}
+
+pub fn code_own(mut vm: Vm, c: Gc<Code>) -> Gc<Code>
+    fails Thrown
+{
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    var soon = false
+    for x in wait.known() { soon = soon || x.flags & FREE_SOON != 0 }
+    if !soon { return c }
+    let own: Gc<Code> = alloc(mut vm, CODE_BYTES, CODE)?.to()
+    let cell = own.cell
+    own.write(Code { ..c.it(), cell })
+    unloaded(mut vm, own, (c.k.link(1).bits / 8) as u32, upvalues_of(c), 2)?
+    own.k.put(0, wait.cell().value())
+    barrier_cell(mut vm, own.cell())
+    own
+}
+
+fn code_fill(mut vm: Vm, l: Load, c: Gc<Code>, f: Function, upvalues: [Upvalue])
+    fails Thrown
+{
+    let (code, constants, inner) = (l.unit.code_of(f), l.unit.constants_of(f), l.unit.inner_of(f))
+    let handlers = l.unit.handlers_of(f)
+    let lines = match l.texts {
+        Stored(image) => image.lines_of(f)
+        Made(_, _, _) => l.unit.lines_of(f)
+    }
+    block(mut vm, c, f.registers, upvalues, Sizes {
+        ins: code.len
+        k: constants.len
+        inner: inner.len
+        handlers: handlers.len
+        lines: lines.len
+    })?
+    copy_all<Ins>(mut c.room_at<Ins>(c.start.at, code.len), code)
+    let after = c.start.on(code.len as u64).at + upvalues.len as u64 * 4
+    copy_all<Handler>(mut c.room_at<Handler>(after, handlers.len), handlers)
+    copy_all<u8>(mut c.room_at<u8>(after + handlers.len as u64 * 16, lines.len), lines)
+    for (i, x) in constants.iter().enumerate() {
+        let v = constant(mut vm, l, x)?
+        c.k.put(i as u64, v)
+        barrier_cell(mut vm, c.cell())
+    }
+    for (i, x) in inner.iter().enumerate() {
+        let child = code_new(mut vm, l, x)?
+        c.k.put((constants.len + i) as u64, child.value())
+        barrier_cell(mut vm, c.cell())
+    }
+}
+
+@cold
+@noinline
+fn damaged(mut vm: Vm) -> Thrown {
+    syntax_error(mut vm, "Cannot load compiled code: it is cut off or damaged")
+}
+
+fn name_at(mut vm: Vm, l: Load, at: u32) -> Value
+    fails Thrown
+{
+    let v = text_at(mut vm, l, at, true)?
+    let Some(text) = v.string() else { return v }
+    vm.key_of(text)?.value()
+}
+
+fn word_at(mut vm: Vm, l: Load, at: Extent) -> Value
+    fails Thrown
+{
+    let bytes = match l.texts {
+        Stored(image) => image.extent(at)
+        Made(made, _, _) => made.names.text(at)
+    }
+    text_of_bytes(mut vm, bytes)?.value()
+}
+
+fn module_cell(mut vm: Vm, l: Load, x: UnitModule, code: Gc<Code>)
+    fails Thrown
+{
+    let name = l.source.name.value()
+    let m = module_new(mut vm, name, Counts {
+        requests: x.requests.len
+        imports: x.imports.len
+        exports: x.exports.len
+        slots: x.slots.len
+    })?
+    m.now().has_await = code.flags & (ASYNC | GENERATOR) == ASYNC
+    m.now().body = closure_new(mut vm, code)?.link()
+    barrier_cell(mut vm, m.cell())
+    for (i, r) in x.requests.iter().enumerate() {
+        let list = vm.array_new(0)?
+        for (key, v) in r.attributes {
+            vm.array_push(list, word_at(mut vm, l, key)?)?
+            vm.array_push(list, word_at(mut vm, l, v)?)?
+        }
+        let specifier = word_at(mut vm, l, r.specifier)?
+        request_put(mut vm, m, i, specifier, list.link())
+    }
+    for (i, s) in x.slots.iter().enumerate() {
+        if !s.is_boxed { continue }
+        slot_put(mut vm, m, i, if s.starts_undefined { UNDEFINED } else { EMPTY }, s.is_const)?
+        if s.function != NONE {
+            let made = code_new(mut vm, l, s.function)?
+            slot_code(mut vm, m, i, made)
+        }
+    }
+    for (i, s) in x.imports.iter().enumerate() {
+        let name = name_at(mut vm, l, s.name)?
+        import_put(mut vm, m, i, Imported {
+            name
+            request: s.request
+            slot: s.slot
+            is_optional: s.position == NO_IMPORT_POS
+        })
+    }
+    for (i, e) in x.exports.iter().enumerate() {
+        let name = name_at(mut vm, l, e.name)?
+        let other = name_at(mut vm, l, e.import_name)?
+        export_put(
+            mut vm,
+            m,
+            i,
+            Exported { name, other, request: e.request, kind: e.kind },
+            e.slot
+        )?
+    }
+    l.source.now().module = m.value()
+    barrier_cell(mut vm, l.source.cell())
+}
+
+fn whole(mut vm: Vm, l: Load) -> Gc<Code>
+    fails Thrown
+{
+    let code = code_new(mut vm, l, l.unit.root)?
+    if l.unit.module is Some(x) { module_cell(mut vm, l, x, code)? }
+    code
+}
+
+fn known_cell(mut vm: Vm, words: [u32]) -> Value
+    fails Thrown
+{
+    if words.len == 0 { return UNDEFINED }
+    let cell = alloc_leaf(mut vm, WORDS_BYTES + words.len * 4, INTERNAL)?
+    let to: Gc<Words> = cell.to()
+    to.now().n = words.len as u64
+    copy_all<u32>(mut cell.room_at<u32>(cell.bits + WORDS_BYTES as u64, words.len), words)
+    cell.value()
+}
+
+pub fn load_made(mut vm: Vm, made: Compiled, source: Gc<Source>) -> Gc<Code>
+    fails Thrown
+{
+    let memo = memo_new(mut vm, made)?
+    load_noting(mut vm, made, source, memo)?
+}
+
+pub fn memo_new(mut vm: Vm, made: Compiled) -> Gc<Cell>
+    fails Thrown
+{
+    alloc(mut vm, 8 + (made.names.count() + made.unit.texts.len) * 8, INTERNAL)?
+}
+
+pub fn load_noting(mut vm: Vm, made: Compiled, source: Gc<Source>, memo: Gc<Cell>) -> Gc<Code>
+    fails Thrown
+{
+    let texts = Made(made, Regs { at: memo.bits + 8 }, ALL)
+    let knowledge = known_cell(mut vm, made.unit.known)?
+    whole(mut vm, Load { unit: made.unit, texts, source, knowledge })?
+}
+
+fn adopt(mut vm: Vm, c: Gc<Code>, from: Gc<Code>) {
+    let to = mut c.now()
+    to.k = from.k
+    to.start = from.start
+    to.entry = from.entry
+    to.flags = from.flags
+    to.hint = from.hint
+    to.n_ins = from.n_ins
+    to.n_k = from.n_k
+    to.n_inner = from.n_inner
+    to.n_handlers = from.n_handlers
+    to.n_lines = from.n_lines
+    to.upvalues_at = from.upvalues_at
+    barrier_cell(mut vm, c.cell())
+}
+
+pub fn body_made(mut vm: Vm, made: Compiled, c: Gc<Code>)
+    fails Thrown
+{
+    let memo = memo_new(mut vm, made)?
+    let texts = Made(made, Regs { at: memo.bits + 8 }, ALL)
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    body_filled(mut vm, made, c, Load {
+        unit: made.unit
+        texts
+        source: Gc.at(c.source.bits)
+        knowledge: wait.knowledge
+        known_from: wait.known_from
+    })?
+}
+
+pub fn body_noted(mut vm: Vm, made: Compiled, c: Gc<Code>, memo: Link<Cell>, covered: u32)
+    fails Thrown
+{
+    let knowledge = known_cell(mut vm, made.unit.known)?
+    let texts = Made(made, Regs { at: memo.bits + 8 }, covered)
+    body_filled(mut vm, made, c, Load {
+        unit: made.unit
+        texts
+        source: Gc.at(c.source.bits)
+        knowledge
+    })?
+}
+
+fn body_filled(mut vm: Vm, made: Compiled, c: Gc<Code>, l: Load)
+    fails Thrown
+{
+    let Some(f) = made.unit.functions.at(made.unit.root as usize) else { fail damaged(mut vm) }
+    let fresh = code_cell(mut vm, l, f)?
+    code_fill(mut vm, l, fresh, f, upvalues_of(c))?
+    adopt(mut vm, c, fresh)
+}
+
+pub fn body_stored(mut vm: Vm, c: Gc<Code>)
+    fails Thrown
+{
+    let source: Gc<Source> = Gc.at(c.source.bits)
+    let mark = scratch_open(mut vm, source.image_bytes as usize)?
+    defer vm.scratch.close(false)
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
+    let image = open(source.stored(), true) else { fail damaged(mut vm) }
+    let image = Image { ..image, trusted: source.trusted }
+    var unit = Unit {}
+    unit.upvalues.extend(upvalues_of(c))
+    let registers = (c.k.link(1).bits / 8) as u32
+    unit.functions.push(Function {
+        name: Constant.of(String, NONE)
+        flags: c.flags
+        parameters: c.nparams
+        length: c.length
+        inline_hint: c.hint
+        registers
+        start: c.from
+        end: c.to
+        upvalues: Span { from: 0, to: c.n_upvals as u32 }
+        body: c.body
+        lines: Span { from: c.k.pick(0).to_int() as u32, to: c.k.pick(1).to_int() as u32 }
+    })
+    if try image.read_body(0, mut unit) is Err(_) { fail damaged(mut vm) }
+    let Some(f) = unit.functions.at(0) else { fail damaged(mut vm) }
+    let l = Load { unit, texts: Stored(image), source }
+    let fresh = code_cell(mut vm, l, f)?
+    code_fill(mut vm, l, fresh, f, upvalues_of(c))?
+    adopt(mut vm, c, fresh)
+}
+
+fn set_image(mut vm: Vm, source: Gc<Source>, image: Image)
+    fails Thrown
+{
+    let kept = alloc_leaf(mut vm, 8 + image.bytes.len, BYTES)?
+    kept.room<u8>(8, image.bytes.len).copy_from(image.bytes)
+    source.now().image = kept.link()
+    source.now().image_bytes = image.bytes.len as u64
+    if image.source.len > 0 {
+        source.now().text = Link { bits: kept.bits + image.source_at() as u64 }
+        source.now().bytes = image.source.len as u64
+    }
+    barrier_cell(mut vm, source.cell())
+}
+
+pub fn load_image(mut vm: Vm, bytes: [u8], trusted: bool = false) -> Gc<Code>
+    fails Thrown
+{
+    let mark = scratch_open(mut vm, bytes.len)?
+    defer vm.scratch.close(bytes.len > 0x1000)
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
+    let image = open(bytes, trusted) catch {
+        e => {
+            fail syntax_error(mut vm, match e {
+                SomethingElse => "Cannot load compiled code: it is something else"
+                OtherByteOrder =>
+                    "Cannot load compiled code: it is for machines of the other byte order"
+                OtherVersion =>
+                    "Cannot load compiled code: it is from another version of the engine"
+                Damaged => "Cannot load compiled code: it is cut off or damaged"
+            })
+        }
+    }
+    let starts: Vec<u32> = if image.source.len > 0 { [] } else { image.line_starts() }
+    let source = source_new(mut vm, image.name, [], starts)?
+    source.now().trusted = trusted
+    set_image(mut vm, source, image)?
+    var unit = Unit {}
+    if image.is_module() && try image.read_module(mut unit) is Err(_) { fail damaged(mut vm) }
+    if try image.read_root(mut unit) is Err(_) { fail damaged(mut vm) }
+    let l = Load { unit, texts: Stored(image), source }
+    whole(mut vm, l)?
+}
+
+test "constants are empty until they are made"(sizes: [u8]) {
+    var vm = vm_new() else { panic("no memory") }
+    for round in 0..16 {
+        for n in sizes {
+            let words = n as usize % 32 + 2
+            let old = alloc_leaf(mut vm, 8 + words * 8, BYTES) catch { _ => panic("no memory") }
+            old.room<u64>(8, words).fill(vm.heap.base + 24)
+            if round % 2 == 0 { expect vm.heap.kept.push(old.bits) }
+        }
+    }
+    collect(mut vm)
+    for n in sizes {
+        let c: Gc<Code> = (alloc(mut vm, CODE_BYTES, CODE) catch { _ => panic("no memory") }).to()
+        let k = n as usize % 32
+        let sizes = Sizes { ins: 0, k, inner: 1 }
+        if try block(mut vm, c, 0, [], sizes) is Err(_) { panic("no memory") }
+        for i in 0..k as u64 + 1 { expect c.k.pick(i) == EMPTY }
+    }
+    vm.close()
+}

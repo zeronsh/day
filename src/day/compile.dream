@@ -1,0 +1,839 @@
+use std.alloc.Fixed
+use day.whole.Whole
+use day.compile_eval.{is_hidden, is_pseudo}
+use day.scratch.{Mark, PLACE, laid, scratch_for_source}
+use day.bounds.Ground
+use day.platform.pages_give_back
+use day.ast.FuncKind
+use day.calls.{call, frame_argc, op_unwind, stack_low, too_deep}
+use day.chars.{Chars, is_ascii}
+use day.chars.Chars.Narrow
+use day.compile_source.{
+    Compiled, Inside, Refused, compile as compile_text, compile_eval, compile_waiting
+}
+use day.frame.{Pc, Regs}
+use day.function.{closure_new, upvalues_of}
+use day.nested.own_length
+use day.raw.{held_at, here, place, top}
+use day.later.{Later, later_check, later_drop, later_fits, later_keep, later_leaves}
+use day.image_write.{Keep, write}
+use day.first_load.{load_begins, load_ends}
+use day.layout.{Box, Code, Function, Gc, Link, Source, Text, Thrown}
+use day.load.{
+    Known, Scope, Wait, body_made, body_noted, body_stored, load_made, load_noting, memo_new
+}
+use day.parser.{Form, Goal, Options}
+use day.resolve.{BindKind, World}
+use day.property.global_lexical
+use day.key.Key
+use day.module.{BOX_CONST, module_of}
+use day.seen_code.WHOLE
+use day.shape.{ACCESSOR, WRITABLE}
+use day.roots.ran_out
+use std.alloc.Arena
+use day.step.{callee_of, go, jump, op, sync}
+use day.string.{TEXT_MOST, text_of_bytes, too_long}
+use day.throw.syntax_error
+use day.trace_lines.{line_of, put_source, source_new, source_room}
+use day.bytecode.Op
+use day.calls.op_call_slow
+use day.gc.barrier_apart as barrier_cell
+use day.quick.EVAL
+use day.native.arg
+use day.layout.{NATIVE_FUNCTION, NativeFunction, Object}
+use day.throw.raise
+use day.unit.{
+    ARROW, ASYNC, Constant, EvalEntry, EvalPrivate, EvalScope, FREE_GLOBAL, FREE_LITERAL,
+    FREE_BOXED, FREE_MODULE, FREE_SOON, FREE_TDZ, Free, GENERATOR, HOLE, LAZY, METHOD, STRICT, Told,
+    UNTOLD
+}
+use day.value.{EMPTY, UNDEFINED, Value}
+use day.vm.Vm
+use day.ops_module.box_bound
+
+pub const HOSTS: [FuncKind; 12] = [
+    Normal, Arrow, Method, Getter, Setter, ClassCtor, DerivedCtor, FieldInit, StaticBlock, Script,
+    Module, Eval
+]
+
+const STACK_MOST: usize = 4 << 20
+const STACK_KEPT: usize = 64 << 10
+const TOO_DEEP: [u8] = b"Maximum nesting depth exceeded"
+
+struct Realm { vm: mut Vm }
+
+impl Realm {
+    fn found(mut self, name: [u8]) -> (u8, bool)
+        fails Thrown
+    {
+        let key = self.vm.key_of_bytes(name)?
+        let Some(global) = self.vm.global.get() else { return (0, false) }
+        let s = self.vm.shape_of(global)
+        let Some(e) = self.vm.shape_lookup(s, key)?.get() else { return (0, false) }
+        (e.attrs, true)
+    }
+    fn lexical(mut self, name: [u8]) -> bool
+        fails Thrown
+    {
+        let key = self.vm.key_of_bytes(name)?
+        let Some(o) = self.vm.lexicals.get() else { return false }
+        let s = self.vm.shape_of(o)
+        self.vm.shape_lookup(s, key)?.get() is Some(_)
+    }
+
+    fn known(mut self, name: [u8]) -> Value?
+        fails Thrown
+    {
+        let key = self.vm.key_of_bytes(name)?
+        settled(mut self.vm, key)?
+    }
+}
+
+impl World for Realm {
+    @noinline
+    fn writes_plainly(mut self, name: [u8]) -> bool {
+        let (attrs, found) = self.found(name) else {
+            self.vm.exception = EMPTY
+            return false
+        }
+        !found || attrs & (ACCESSOR | WRITABLE) == WRITABLE
+    }
+    @noinline
+    fn has_lexical(mut self, name: [u8]) -> bool {
+        self.lexical(name) else {
+            self.vm.exception = EMPTY
+            false
+        }
+    }
+    @noinline
+    fn settled(mut self, name: [u8]) -> (Constant, Told)?
+        needs Alloc
+    {
+        let found = try self.known(name) else {
+            self.vm.exception = EMPTY
+            return None
+        }
+        let v = found?
+        var told = Told {}
+        if v.string() is Some(text) {
+            let chars = try self.vm.chars(text) else {
+                self.vm.exception = EMPTY
+                return None
+            }
+            let Narrow(plain) = chars else { return None }
+            if !is_ascii(plain) { return None }
+            told.bytes.extend(plain)
+            let k = told.end()
+            return Some((k, move told))
+        }
+        Some((Constant { bits: v.bits }, move told))
+    }
+}
+
+const TEXT_COPIED: u32 = 64
+
+fn settled(mut vm: Vm, key: Key) -> Value?
+    fails Thrown
+{
+    let (box, mutable) = global_lexical(mut vm, key)??
+    if mutable { None } else { plain(box.value) }
+}
+
+fn bound(source: Gc<Source>, slot: u32) -> Value? {
+    let box = module_of(source.module)?.slot(slot as usize).box.get()?
+    if box.cell.aux & BOX_CONST != 0 { plain(box.value) } else { None }
+}
+
+fn plain(v: Value) -> Value? {
+    if v == EMPTY { return None }
+    if v.string() is Some(text) { return if text.len <= TEXT_COPIED { Some(v) } else { None } }
+    if v.is_cell() { None } else { Some(v) }
+}
+
+@noinline
+fn room(vm: Vm) -> usize {
+    min(here() -| vm.native_limit -| STACK_KEPT, STACK_MOST)
+}
+
+@noinline
+pub fn bytes_of(mut vm: Vm, s: Gc<Text>) -> Vec<u8>
+    needs Alloc
+    fails Thrown
+{
+    let text = vm.chars(s)?
+    if text is Narrow(plain) && is_ascii(plain) { return plain.to_vec() }
+    var bytes: Vec<u8> = [0; text.utf8_len()]
+    text.utf8_into(mut bytes)
+    bytes
+}
+
+@cold
+fn refused(mut vm: Vm, source: Gc<Source>, e: Refused, told: bool = true) -> Thrown {
+    if Ground.is_spent(vm.scratch.ground) { return ran_out(mut vm) }
+    if e.message == TOO_DEEP { return too_deep(mut vm) }
+    let message = text_of_bytes(mut vm, e.message) catch { _ => return Thrown {} }
+    if !told { return syntax_error(mut vm, "%", message.value()) }
+    let line = Value.int(line_of(source.told(), e.pos) as i32)
+    syntax_error(mut vm, "% (%:%)", message.value(), source.name.value(), line)
+}
+
+fn made_of(mut vm: Vm, source: Gc<Source>, options: Options) -> Compiled from Alloc
+    needs Alloc
+    fails Refused
+{
+    provide World = Realm { vm: mut vm }
+    compile_text(source.told(), options)?
+}
+
+pub fn compile_in(mut vm: Vm, source: Gc<Source>, options: Options) -> Gc<Code>
+    fails Thrown
+{
+    if source.bytes > SMALL { later_leaves(mut vm, source.bytes) }
+    vm.scratch.soiled |= source.bytes > MIDDLE as u64
+    load_begins(mut vm.heap, source.bytes as i64)
+    defer load_ends(mut vm)
+    let mark = scratch_for_source(mut vm, source.bytes as usize)?
+    var used = usize.MAX
+    defer vm.scratch.close(source.bytes > SMALL, used)
+    compile_within(mut mark.whole(), mark, mut used, mut vm, source, options)?
+}
+
+fn compile_within(
+    mut space: [u8],
+    mark: Mark,
+    mut used: usize,
+    mut vm: Vm,
+    source: Gc<Source>,
+    options: Options
+) -> Gc<Code>
+    fails Thrown
+{
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let stack = room(vm)
+    let made = made_of(mut vm, source, Options {
+        ..options,
+        stack,
+        ground: vm.scratch.ground
+    }) catch {
+        e => fail refused(mut vm, source, e)
+    }
+    if made.rest is Some(_) &&
+        mark.room() == PLACE &&
+        mark.is_whole() &&
+        source.bytes <= KEPT_MOST &&
+        later_fits(vm, source.bytes, made.weight())
+    {
+        return kept_load(mut vm, move made, source, mark)?
+    }
+    room_back(mark, made.from, made.done)
+    used = room_used(mark)
+    load_made(mut vm, made, source)?
+}
+
+fn room_used(mark: Mark) -> usize
+    needs Alloc
+{
+    top() -| mark.start()
+}
+
+@noinline
+fn kept_load(mut vm: Vm, move made: Compiled, source: Gc<Source>, mark: Mark) -> Gc<Code>
+    needs Alloc
+    fails Thrown
+{
+    var all: Vec<Compiled> = Vec.with_capacity(1)
+    all.push(move made)
+    let at = place(all.leak())
+    let kept = mut held_at<Compiled>(at)
+    let memo = memo_new(mut vm, kept)?
+    let covered = kept.names.count() as u32
+    let code = load_noting(mut vm, kept, source, memo)?
+    kept.unit.clear()
+    room_back(mark, kept.first, kept.last -| kept.first)
+    let used = room_used(mark)
+    if vm.scratch.keep(mark) {
+        let weight = kept.weight() as i64
+        later_keep(mut vm, Later {
+            source: source.link()
+            memo: memo.link()
+            covered
+            at: at as usize
+            used
+            weight
+        })
+    }
+    code
+}
+
+@noinline
+fn compile_later(mut vm: Vm, c: Gc<Code>, f: u32)
+    fails Thrown
+{
+    let (aside, used) = (vm.scratch.aside_mark(), vm.later.used)
+    let mark = laid(mut vm, aside, 0, used)
+    compile_more(mut mark.whole(), mark, mut vm, c, f)?
+}
+
+fn compile_more(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, f: u32)
+    fails Thrown
+{
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let below: Vec<u8> = Vec.with_capacity(vm.later.used)
+    below.leak()
+    let (memo, covered) = (vm.later.memo, vm.later.covered)
+    let stack = room(vm)
+    let made = mut held_at<Compiled>(vm.later.begin() as u64)
+    provide World = Realm { vm: mut vm }
+    let refusal = if try made.one_more(f, stack) is Err(e) {
+        Some(refused(mut vm, Gc.at(c.source.bits), e, false))
+    } else if try body_noted(mut vm, made, c, memo, covered) is Err(e) {
+        Some(e)
+    } else {
+        None
+    }
+    let fits = vm.later.end(room_used(mark)) && mark.is_whole()
+    mark.narrow()
+    vm.scratch.ground = 0
+    if refusal is Some(e) {
+        later_drop(mut vm)
+        fail e
+    }
+    if fits { later_check(mut vm) } else { later_drop(mut vm) }
+}
+
+fn room_back(mark: Mark, from: usize, bytes: usize) {
+    let start = mark.start()
+    if bytes < WORTH_GIVING || from < start { return }
+    if from - start +| bytes <= mark.room() { pages_give_back(from, bytes) }
+}
+
+pub fn compile_code(mut vm: Vm, name: [u8], text: [u8], options: Options = Options {}) -> Gc<Code>
+    fails Thrown
+{
+    let source = source_new(mut vm, name, text, [])?
+    compile_in(mut vm, source, options)?
+}
+
+const SMALL: u64 = 0x1000
+const MIDDLE: u32 = 0x2000
+const WORTH_GIVING: usize = 0x10_0000
+const KEPT_MOST: u64 = 0x1000_0000
+
+fn told_put(mut told: Told, mut vm: Vm, v: Value) -> Constant
+    needs Alloc
+    fails Thrown
+{
+    let Some(text) = v.string() else { return Constant { bits: v.bits } }
+    let chars = vm.chars(text)?
+    if chars is Narrow(plain) && is_ascii(plain) {
+        told.bytes.extend(plain)
+    } else {
+        let from = told.bytes.len
+        told.bytes.resize(from + chars.utf8_len(), 0)
+        chars.utf8_into(mut told.bytes[from..])
+    }
+    told.end()
+}
+
+fn given(c: Gc<Code>, x: Known) -> Value? {
+    if c.n_k < 2 { return None }
+    let f: Gc<Function> = Gc.at(c.k.pick(1).bits)
+    let held = Regs { at: f.bits + 32 }.pick(x.upvalue as u64)
+    let v = plain(if x.flags & FREE_BOXED != 0 { Gc<Box>.at(held.bits).value } else { held })?
+    if v == UNDEFINED && x.kind == BindKind.Var as u8 { None } else { Some(v) }
+}
+
+fn turns_known(c: Gc<Code>, wait: Gc<Wait>) -> bool {
+    var soon = false
+    for x in wait.known() {
+        if x.flags & FREE_SOON == 0 { continue }
+        soon = true
+        if given(c, x) is Some(_) { return true }
+    }
+    soon && c.n_k < 2
+}
+
+fn compile_again(mut vm: Vm, c: Gc<Code>)
+    fails Thrown
+{
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let source: Gc<Source> = Gc.at(c.source.bits)
+    let own = own_length(wait.inside(), c.to - c.from)
+    if wait.f != 0 && vm.later.has(source.link()) && !turns_known(c, wait) {
+        return compile_later(mut vm, c, wait.f)?
+    }
+    let mark = scratch_for_source(mut vm, own as usize + wait.inside().len)?
+    defer vm.scratch.close(own > MIDDLE)
+    compile_alone(mut mark.whole(), mark, mut vm, c, own)?
+}
+
+fn compile_alone(mut space: [u8], mark: Mark, mut vm: Vm, c: Gc<Code>, own: u32)
+    fails Thrown
+{
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let wait: Gc<Wait> = Gc.at(c.k.pick(0).bits)
+    let source: Gc<Source> = Gc.at(c.source.bits)
+    var told = Told {}
+    var free: Vec<Free> = []
+    for x in wait.known() {
+        var (found, flags) = (x.value, x.flags)
+        let known = if flags & FREE_SOON != 0 {
+            given(c, x)
+        } else if flags & FREE_MODULE != 0 {
+            bound(source, x.value.to_int() as u32)
+        } else if flags & (FREE_GLOBAL | FREE_LITERAL) == FREE_GLOBAL &&
+            x.kind == BindKind.Const as u8
+        {
+            settled(mut vm, Key { bits: x.name.bits })?
+        } else {
+            None
+        }
+        if known is Some(v) {
+            found = v
+            flags = flags & ~(FREE_MODULE | FREE_SOON | FREE_TDZ) | FREE_LITERAL
+        }
+        let value = if flags & FREE_MODULE != 0 {
+            Constant.of(Module, found.to_int() as u32)
+        } else {
+            told_put(mut told, mut vm, found)?
+        }
+        let (kind, upvalue) = (x.kind, x.upvalue)
+        free.push(Free { name: told_put(mut told, mut vm, x.name)?, value, kind, flags, upvalue })
+    }
+    let name: Vec<u8> = if c.name.string() is Some(text) { bytes_of(mut vm, text)? } else { [] }
+    let flags = c.flags
+    let inside = Inside {
+        form: Form {
+            kind: if flags & ARROW != 0 {
+                Arrow
+            } else if flags & METHOD != 0 {
+                Method
+            } else {
+                Normal
+            }
+            name
+            is_async: flags & ASYNC != 0
+            is_generator: flags & GENERATOR != 0
+            strict: flags & STRICT != 0
+            module: wait.in_module
+            named_expression: wait.is_named
+            pos: c.from
+            params_pos: wait.parameters_at
+            end: c.to
+        }
+        host: HOSTS[min(wait.host as usize, HOSTS.len - 1)]
+        free
+        upvalues: c.n_upvals as usize
+        known: wait.inside()
+    }
+    let made = compile_waiting(source.told(), inside, told, room(vm), vm.scratch.ground) catch {
+        e => fail refused(mut vm, source, e, false)
+    }
+    room_back(mark, made.from, made.done)
+    body_made(mut vm, made, c)?
+}
+
+pub fn body_load(mut vm: Vm, c: Gc<Code>)
+    fails Thrown
+{
+    if c.start.ins().op_byte() != Op.LoadBody as u8 { return }
+    if here() < vm.native_limit { fail too_deep(mut vm) }
+    if c.flags & LAZY != 0 { compile_again(mut vm, c)? } else { body_stored(mut vm, c)? }
+}
+
+@op
+@noinline
+pub fn op_load_body() {
+    let code = callee_of(r).code
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = r.above(max(k.link(1).bits / 8, frame_argc(vm, r) + 1)).at
+    if try body_load(mut vm, code) is Err(_) { jump! { op_unwind } }
+    let k = code.k
+    r.set_link(1, Value { bits: k.at })
+    let pc = code.start
+    go! {}
+}
+
+const EVERY: [u64; 2] = [u64.MAX; 2]
+const EVAL_UNITS: u64 = letters(b"eval")
+
+const PSEUDO_UNITS: [u64; 4] = [
+    letters(b"this"),
+    letters(b"super"),
+    letters(b"arguments"),
+    letters(b"new")
+]
+
+fn letters(word: [u8]) -> u64 {
+    var units = 0u64
+    for c in word { units |= 1 << (c % 64) as u32 }
+    units
+}
+
+fn units_in(text: [u8]) -> [u64; 2] {
+    if text.len > 256 { return EVERY }
+    var units = [0u64; 2]
+    for c in text {
+        if c >= 0x80 || c == b'\\' { return EVERY }
+        units[c as usize / 64] |= 1 << (c % 64) as u32
+    }
+    if units[1] & EVAL_UNITS == EVAL_UNITS { EVERY } else { units }
+}
+
+fn first_unit(mut vm: Vm, name: Value) -> u16
+    fails Thrown
+{
+    let Some(text) = name.string() else { return 0 }
+    let units = vm.chars(text)?
+    if units.len() == 0 { 0 } else { units.at(0) }
+}
+
+@noinline
+fn scope_of(mut vm: Vm, s: Gc<Scope>, text: [u8], mut told: Told) -> EvalScope
+    needs Alloc
+    fails Thrown
+{
+    var out = EvalScope {
+        modes: s.modes
+        this: s.this
+        new_target: s.new_target
+        callee: s.callee
+        arguments: s.arguments
+        field_init: s.field_init
+        entries: Vec.with_capacity(s.entry_list().len)
+        envs: Vec.with_capacity(s.env_list().len)
+    }
+    let units = if s.private_list().len == 0 { units_in(text) } else { EVERY }
+    let speaks = PSEUDO_UNITS.iter().any(|w| units[1] & w == w)
+    for e in s.entry_list() {
+        let name = Value { bits: e.name.bits }
+        var told_name = UNTOLD
+        if is_pseudo(e) {
+            if speaks { told_name = HOLE }
+        } else {
+            let unit = first_unit(mut vm, name)?
+            if is_hidden(e) || unit > 127 || units[unit as usize / 64] >> unit % 64 & 1 != 0 {
+                told_name = told_put(mut told, mut vm, name)?
+            }
+        }
+        out.entries.push(EvalEntry { ..e, name: told_name })
+    }
+    for p in s.private_list() {
+        out.privates.push(EvalPrivate {
+            ..p,
+            name: told_put(mut told, mut vm, Value { bits: p.name.bits })?
+        })
+    }
+    for e in s.env_list() { out.envs.push(e) }
+    out
+}
+
+fn eval_compiled(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<Code>
+    fails Thrown
+{
+    let mark = scratch_for_source(mut vm, text.len as usize)?
+    defer vm.scratch.close(text.len as u64 > SMALL)
+    eval_within(mut mark.whole(), mut vm, caller, s, text)?
+}
+
+fn eval_within(
+    mut space: [u8],
+    mut vm: Vm,
+    caller: Gc<Code>,
+    s: Gc<Scope>,
+    text: Gc<Text>
+) -> Gc<Code>
+    fails Thrown
+{
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let from: Gc<Source> = Gc.at(caller.source.bits)
+    let source = source_of(mut vm, b"eval", text)?
+    source.now().module = from.module
+    source.now().referrer = path_of(from)
+    var told = Told {}
+    let scope = scope_of(mut vm, s, source.told(), mut told)?
+    let made = eval_made(mut vm, source, scope, told) catch {
+        e => fail refused(mut vm, source, e, false)
+    }
+    load_made(mut vm, made, source)?
+}
+
+pub fn path_of(source: Gc<Source>) -> Link<Text> {
+    if module_of(source.module) is Some(m) && m.name.string() is Some(name) { return name.link() }
+    if source.referrer.is_none() { source.name.link() } else { source.referrer }
+}
+
+@noinline
+fn eval_made(mut vm: Vm, source: Gc<Source>, scope: EvalScope, told: Told) -> Compiled from Alloc
+    needs Alloc
+    fails Refused
+{
+    let (stack, ground) = (room(vm), vm.scratch.ground)
+    provide World = Realm { vm: mut vm }
+    compile_eval(source.told(), scope, told, stack, ground)?
+}
+
+@noinline
+pub fn eval_allowed(mut vm: Vm)
+    fails Thrown
+{
+    if vm.eval_denied {
+        let proto = vm.protos.eval_error
+        fail raise(mut vm, proto, "Code generation from strings is not allowed here", [])
+    }
+}
+
+fn eval_code(mut vm: Vm, caller: Gc<Code>, s: Gc<Scope>, text: Gc<Text>) -> Gc<Code>
+    fails Thrown
+{
+    let by = path_of(Gc.at(caller.source.bits))
+    let site = s.cell().link()
+    if vm.chars(text)? is Narrow(plain) && vm.seen_code.find(site, plain, WHOLE, by) is Some(code) {
+        return code
+    }
+    let code = eval_compiled(mut vm, caller, s, text)?
+    vm.seen_code.note(site, WHOLE, code)
+    code
+}
+
+fn source_code(mut vm: Vm, source: Gc<Source>, goal: Goal, split: u32) -> Gc<Code>
+    fails Thrown
+{
+    let found = vm.seen_code.find(Link.none(), source.told(), split, source.referrer)
+    if found is Some(code) { return code }
+    let params_end = if split == WHOLE { 0 } else { split }
+    let code = compile_in(mut vm, source, Options { goal, params_end })?
+    vm.seen_code.note(Link.none(), split, code)
+    code
+}
+
+@noinline
+fn direct_eval(mut vm: Vm, r: Regs, s: Gc<Scope>, v: Value) -> Value
+    fails Thrown
+{
+    let Some(text) = v.string() else { return v }
+    eval_allowed(mut vm)?
+    let caller = callee_of(r)
+    let code = eval_code(mut vm, caller.code, s, text)?
+    let f = closure_new(mut vm, code)?
+    let entries = s.entry_list()
+    let to = Regs { at: f.bits + 32 }
+    let outer = Regs { at: caller.bits + 32 }
+    for (i, u) in upvalues_of(code).iter().enumerate() {
+        let Some(e) = entries.at(u.index as usize) else { fail unseen(mut vm) }
+        if u.from_register || u.boxed() != e.boxed { fail unseen(mut vm) }
+        to.put(i as u64, match e.place {
+            Register => r.pick(e.index as u64)
+            Upvalue => outer.pick(e.index as u64)
+            Constant => constant_of(mut vm, caller.code, e)?
+            Nowhere => UNDEFINED
+        })
+    }
+    f.now().home = caller.home
+    barrier_cell(mut vm, f.cell())
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn constant_of(mut vm: Vm, code: Gc<Code>, e: EvalEntry) -> Value
+    fails Thrown
+{
+    let v = code.k.pick(e.index as u64)
+    if e.boxed && v.is_int() { box_bound(mut vm, code, e.index as u64)?.value() } else { v }
+}
+
+@cold
+fn unseen(mut vm: Vm) -> Thrown {
+    syntax_error(mut vm, "eval captures a variable that does not exist")
+}
+
+fn is_eval(v: Value) -> bool {
+    let Some(o) = v.object() else { return false }
+    o.kind() == NATIVE_FUNCTION && o.to<NativeFunction>().quick == EVAL as u16
+}
+
+@op
+@noinline
+pub fn op_call_eval() {
+    let f = r.above(i.b() as u64 + 4)
+    if i.x() & 2 == 0 { f.set(0, UNDEFINED) }
+    if !is_eval(f.link(4)) { jump! { op_call_slow } }
+    sync(mut vm, pc, r, k)
+    var argc = i.c() as u32
+    var v = f.get(1)
+    if i.x() & 1 != 0 {
+        let list: Gc<Object> = Gc.at(v.bits)
+        argc = list.extent().len
+        if argc != 0 { v = list.element_get(0) }
+    }
+    let acc = 0.0
+    if argc == 0 { v = UNDEFINED }
+    match try direct_eval(mut vm, r, Gc.at(k.pick(pc.ins().bc() as u32 as u64).bits), v) {
+        Ok(v) => {
+            r.set(i.a(), v)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+pub fn indirect_eval(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(text) = arg(args, 0).string() else { return arg(args, 0) }
+    eval_allowed(mut vm)?
+    let source = source_of(mut vm, b"eval", text)?
+    let code = source_code(mut vm, source, Eval, WHOLE)?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+fn source_of(mut vm: Vm, name: [u8], text: Gc<Text>) -> Gc<Source>
+    fails Thrown
+{
+    let size = vm.chars(text)?.utf8_len()
+    let source = source_room(mut vm, name, size)?
+    let _ = put_source(source, 0, vm.chars(text)?)
+    refer(vm, source)
+    source
+}
+
+fn refer(vm: Vm, source: Gc<Source>) {
+    if vm.base == 0 { return }
+    let from: Link<Source> = callee_of(Regs { at: vm.base }).code.source
+    if from.get() is Some(s) { source.now().referrer = path_of(s) }
+}
+
+const PREFIXES: [str; 4] = [
+    "function anonymous(",
+    "function* anonymous(",
+    "async function anonymous(",
+    "async function* anonymous("
+]
+
+const AFTER_PARAMS: [u8] = b"\n) {\n"
+const AFTER_BODY: [u8] = b"\n}"
+
+fn texts_held(mut vm: Vm, args: [Value]) -> Regs
+    fails Thrown
+{
+    if args.iter().all(|v| v.is_string()) { return Regs.of(args) }
+    let (outer, n) = (vm.top, args.len as u64)
+    let at = Regs { at: outer }
+    if stack_low(vm, at.above(n)) { fail too_deep(mut vm) }
+    for i in 0..n { at.put(i, UNDEFINED) }
+    vm.top = at.above(n).at
+    for (i, v) in args.iter().enumerate() {
+        let text = vm.to_text(v) catch {
+            e => {
+                vm.top = outer
+                fail e
+            }
+        }
+        at.put(i as u64, text.value())
+    }
+    at
+}
+
+pub fn compile_function(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -> Gc<Function>
+    fails Thrown
+{
+    eval_allowed(mut vm)?
+    let outer = vm.top
+    let made = {
+        let texts = texts_held(mut vm, args)?
+        try function_source(mut vm, generator, is_async, texts.values(args.len as u64))
+    }
+    vm.top = outer
+    let (source, params_end) = made?
+    let code = source_code(mut vm, source, FunctionBody, params_end)?
+    closure_new(mut vm, code)?
+}
+
+fn function_source(mut vm: Vm, generator: bool, is_async: bool, args: [Value]) -> (Gc<Source>, u32)
+    fails Thrown
+{
+    let prefix = PREFIXES[generator as usize + is_async as usize * 2].bytes()
+    var (units, size) = (0usize, prefix.len + AFTER_PARAMS.len + AFTER_BODY.len +% (args.len -| 2))
+    for v in args {
+        let text = vm.chars(Gc.at(v.bits))?
+        units = units +| text.len()
+        size = size +% text.utf8_len()
+    }
+    if units > TEXT_MOST { fail too_long(mut vm) }
+    let source = source_room(mut vm, b"anonymous", size)?
+    var (at, params_end) = (0usize, 0usize)
+    at = put_source(source, at, Narrow(prefix))
+    let n = max(args.len, 1)
+    for i in 0..n {
+        if i + 1 == n {
+            params_end = at +% 1
+            at = put_source(source, at, Narrow(AFTER_PARAMS))
+        } else if i > 0 {
+            at = put_source(source, at, Narrow(b","))
+        }
+        if i < args.len {
+            at = put_source(source, at, vm.chars(Gc.at(args[i].bits))?)
+        }
+    }
+    at = put_source(source, at, Narrow(AFTER_BODY))
+    refer(vm, source)
+    (source, params_end as u32)
+}
+
+pub fn script_run(mut vm: Vm, name: [u8], text: [u8]) -> Value
+    fails Thrown
+{
+    let source = source_new(mut vm, name, text, [])?
+    source_run(mut vm, source)?
+}
+
+pub fn source_run(mut vm: Vm, source: Gc<Source>) -> Value
+    fails Thrown
+{
+    let code = compile_in(mut vm, source, Options {})?
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+}
+
+@cold
+pub fn compile_image(
+    mut vm: Vm,
+    name: [u8],
+    text: [u8],
+    given: Options,
+    keep: Keep,
+    to: fn(mut Vm, [u8]) -> Value fails Thrown
+) -> Value
+    fails Thrown
+{
+    let mark = scratch_for_source(mut vm, text.len)?
+    defer vm.scratch.close(true)
+    image_within(mut mark.whole(), mut vm, name, text, given, keep, to)?
+}
+
+@cold
+fn image_within(
+    mut space: [u8],
+    mut vm: Vm,
+    name: [u8],
+    text: [u8],
+    given: Options,
+    keep: Keep,
+    to: fn(mut Vm, [u8]) -> Value fails Thrown
+) -> Value
+    fails Thrown
+{
+    provide Alloc = Whole { room: Fixed { buffer: mut space } }
+    let source = source_new(mut vm, name, text, [])?
+    let stack = room(vm)
+    let options = Options { ..given, stack, ground: vm.scratch.ground }
+    let made = {
+        provide World = Realm { vm: mut vm }
+        try compile_text(source.told(), options, true)
+    }
+    let c = made catch { e => fail refused(mut vm, source, e) }
+    let image = write(c.unit, c.names, name, keep)
+    to(mut vm, image)?
+}

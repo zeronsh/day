@@ -1,0 +1,89 @@
+use day.elements
+use day.frame.Slot
+use day.gc.barrier
+use day.key.Key
+use day.layout.{
+    ARRAY, EXOTIC, Gc, Link, NON_EXTENSIBLE, OBJECT, Object, PropEntry, PropTable, SHAPE_DICTIONARY,
+    SHAPE_UNBUILT, Shape, Thrown
+}
+use day.shape.{ACCESSOR, PLAIN, WRITABLE}
+use day.value.{EMPTY, UNDEFINED, Value}
+use day.vm.Vm
+
+pub enum Place {
+    Unknown
+    Absent
+    Held(Slot, u8)
+}
+
+@inline
+pub fn is_dictionary(vm: Vm, o: Gc<Object>) -> bool { vm.shape_of(o).has(SHAPE_DICTIONARY) }
+
+fn place_from(vm: Vm, first: Link<Object>, key: Key) -> Place {
+    var at = first
+    while at.get() is Some(o) {
+        if o.has(EXOTIC) || (o.kind() == ARRAY && key == vm.names.length) { return Unknown }
+        let s = vm.shape_of(o)
+        if s.count != 0 {
+            let table: Gc<PropTable> = Gc.at(s.table.bits)
+            if table.find(s.count, key).get() is Some(e) {
+                return if e.attrs & ACCESSOR != 0 { Unknown } else { Held(o.slot_here(e.slot), e.attrs) }
+            }
+        } else if s.has(SHAPE_UNBUILT) {
+            return Unknown
+        }
+        at = s.proto
+    }
+    Absent
+}
+
+pub fn dictionary_place(vm: Vm, o: Gc<Object>, key: Key) -> Place {
+    place_from(vm, o.link(), key)
+}
+
+@inline
+pub fn own_entry(vm: Vm, s: Gc<Shape>, key: Key) -> Link<PropEntry> {
+    if s.count == 0 { Link.none() } else { Gc<PropTable>.at(s.table.bits).find_here(s.count, key) }
+}
+
+pub fn get_above(vm: Vm, above: Link<Object>, key: Key) -> Value {
+    match place_from(vm, above, key) {
+        Unknown => EMPTY
+        Absent => UNDEFINED
+        Held(slot, _) => slot.get()
+    }
+}
+
+pub fn dictionary_get(vm: Vm, o: Gc<Object>, key: Key) -> Value {
+    match place_from(vm, o.link(), key) {
+        Unknown => EMPTY
+        Absent => UNDEFINED
+        Held(slot, _) => slot.get()
+    }
+}
+
+pub fn dictionary_put(mut vm: Vm, o: Gc<Object>, key: Key, v: Value) -> bool
+    fails Thrown
+{
+    if o.kind() != OBJECT || o.has(EXOTIC) { return false }
+    let s = vm.shape_of(o)
+    if s.count != 0 {
+        let table: Gc<PropTable> = Gc.at(s.table.bits)
+        if table.find(s.count, key).get() is Some(e) {
+            if e.attrs & (ACCESSOR | WRITABLE) != WRITABLE { return false }
+            o.slot_here(e.slot).set(v)
+            barrier(mut vm, o.cell(), v)
+            return true
+        }
+    } else if s.has(SHAPE_UNBUILT) {
+        return false
+    }
+    if o.has(NON_EXTENSIBLE) { return false }
+    match place_from(vm, s.proto, key) {
+        Unknown => return false
+        Absent => {}
+        Held(_, attrs) => if attrs & WRITABLE == 0 { return false }
+    }
+    vm.slot_add(o, key, v, PLAIN)?
+    true
+}

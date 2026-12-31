@@ -1,0 +1,507 @@
+@trusted
+
+use day.value.TAG_INT
+use day.realm.realm_open
+use day.platform.clock_nanos
+use day.frame.Regs
+use day.gc.{limit_set, poll}
+use day.handles.{HELD_BYTES, Handles, INDEX_MOST}
+use day.raw.here
+use day.regexp_room.{shared_drop, shared_keep_one}
+use day.scratch.{rooms_drop, rooms_keep_one}
+use day.sharing.{HOME, Lent}
+use day.spare_rooms.{blank, spare_rooms}
+use day.layout.Thrown
+use day.platform.{Bounds, Registers, on_windows, stack_bounds, stack_wipe}
+use day.raw
+use day.roots.ran_out
+use day.mark.mark_range
+use day.heap.Heap
+use day.space.{bytes_of, place_of}
+use std.c.{Foreign, Outside}
+use std.cpu.{likely, unlikely}
+use std.intrinsics.{addr_of, addr_of_mut}
+use day.halting.{limits_open, stop_open, stop_throw}
+use day.system.{ERRORS, put_out}
+use day.throw.{error_spared, range_error}
+use day.value.{EMPTY, UNDEFINED, Value}
+use day.vm.{Vm, vm_home}
+
+pub const FAILED: u64 = 0x0e
+const FIRST_HELD: usize = 256
+const FIRST_REFS: usize = 16
+const RUNNING: u64 = 0
+const OWN_LOW: u64 = 1
+const OWN_HIGH: u64 = 2
+const THREAD_LOW: u64 = 3
+const THREAD_HIGH: u64 = 4
+const REFUSED: u64 = 5
+const UNKNOWN_STACK: u64 = 1
+const SMALL_STACK: u64 = 2
+const STACK_LEAST: usize = 32 << 10
+
+type Told = static fn(mut Vm, bool, [u8])
+
+pub struct Embed {
+    pub handles: Handles = Handles.over(8, 0, 0)
+    pub refs: Handles = Handles.over(8, 0, 0)
+    pub pending: Value = EMPTY
+    pub floor_count: u32 = 0
+    pub floor_level: u32 = 0
+    pub level: u32 = 0
+    pub depth: u32 = 0
+    away: bool = false
+    pub mode: u64 = 0
+    mine: u64 = 0
+    own: Bounds = Bounds { low: 0, high: 0 }
+    bounds: Bounds = Bounds { low: 0, high: 0 }
+    steady: Bounds = Bounds { low: 0, high: 0 }
+    pub told: Told? = None
+    pub console: usize = 0
+    pub console_data: usize = 0
+    pub resolve: usize = 0
+    pub load: usize = 0
+    pub loader_data: usize = 0
+}
+
+foreign "day_own" {
+    fn own_words() -> u64
+        needs ()
+    fn own_calm() -> u64
+        needs ()
+    fn own_arrived(mode: u64) -> u64
+        needs ()
+    fn own_uncalm(mode: u64)
+        needs ()
+    fn own_end()
+        needs ()
+    fn own_registers(into: ptr<Registers>)
+        needs ()
+}
+
+@cold
+@noinline
+pub fn misuse(what: str) {
+    for part in ["day: ", what, "\n"] { put_out(ERRORS, part.bytes()) }
+    own_end()
+}
+
+pub fn embed_mark(mut h: Heap, e: Embed) {
+    for held in [e.handles, e.refs] {
+        let from = held.list.row.at as u64
+        mark_range(mut h, from, from + (held.list.len * HELD_BYTES) as u64)
+    }
+}
+
+@inline
+pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
+
+pub fn vm_taken(home: usize) -> Vm { raw.taken_out<Vm>(home as u64) }
+
+@noinline
+fn registers_told(mut registers: Registers) { own_registers(addr_of_mut(mut registers)) }
+
+pub fn embed_new() -> usize {
+    let mine = own_words()
+    let bounds = bounds_here(mine)
+    let refused = if !bounds.holds(here()) {
+        UNKNOWN_STACK
+    } else if here() - bounds.low < STACK_LEAST {
+        SMALL_STACK
+    } else {
+        0
+    }
+    raw.store_nth<u64>(mine, REFUSED, refused)
+    if refused != 0 { return 0 }
+    let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
+    stack_wipe<2048>()
+    let home = vm_home(more, bounds, sharing, registers_told)
+    if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
+}
+
+@noinline
+fn set_up(mut vm: Vm) -> bool {
+    let home = place_of(vm) as usize
+    stop_open(mut vm)
+    vm.blank = blank()
+    vm.scratch.sharing.vm_made()
+    vm.caches_blank()
+    let seed = clock_nanos() ^ home as u64 >> 12
+    let first = vm.held
+    let refs = first + FIRST_HELD * HELD_BYTES
+    vm.embed.handles = Handles.over(first, FIRST_HELD, seed)
+    vm.embed.refs = Handles.over(refs, FIRST_REFS, seed >> 20)
+    vm.embed.told = Some(told_quietly)
+    let outer = enter(mut vm)
+    let opened = try furnish(mut vm)
+    leave(mut vm, outer)
+    if opened is Err(_) {
+        embed_free(mut vm)
+        return false
+    }
+    vm.exception = EMPTY
+    true
+}
+
+pub fn told_quietly(mut vm: Vm, is_error: bool, text: [u8]) {}
+
+fn furnish(mut vm: Vm)
+    fails Thrown
+{
+    realm_open(mut vm)?
+    error_spared(mut vm)?
+}
+
+pub fn embed_free(mut vm: Vm) {
+    if vm.embed.depth != 0 || vm.heap.cycle.running {
+        return misuse("a VM was freed while it was running")
+    }
+    vm.stop.close()
+    vm.heap.cycle.running = true
+    let (home, placed) = (place_of(vm) as usize, vm.heap.placed)
+    vm.close()
+    let sharing = spare_rooms()
+    if placed { sharing.left(HOME, Lent { at: home, size: 1 }) }
+    if !sharing.vm_was_last() { return }
+    if on_windows() {
+        shared_drop(sharing)
+        rooms_drop(sharing)
+    } else {
+        shared_keep_one(sharing)
+        rooms_keep_one(sharing)
+    }
+}
+
+@noinline
+fn arrive<const CALMS: bool>(mut vm: Vm) -> usize {
+    if vm.embed.depth == 0 || vm.embed.away { return turn_to<CALMS>(mut vm) }
+    come(mut vm)
+    if CALMS { calm(mut vm) }
+    0
+}
+
+@inline
+fn come(mut vm: Vm) {
+    if unlikely(vm.heap.cycle.running) { misuse("a finalizer called into the VM") }
+    vm.embed.depth +%= 1
+}
+
+@inline
+pub fn enter(mut vm: Vm) -> usize { arrive<true>(mut vm) }
+
+@inline
+pub fn visit(mut vm: Vm) -> usize { arrive<false>(mut vm) }
+
+@inline
+fn depart(mut vm: Vm, outer: usize) {
+    vm.embed.depth -%= 1
+    if vm.embed.depth == 0 || outer != 0 { turn_back(mut vm, outer) }
+}
+
+@inline
+pub fn leave(mut vm: Vm, outer: usize) {
+    depart(mut vm, outer)
+    uncalm(vm)
+}
+
+@inline
+pub fn calm(mut vm: Vm) { vm.embed.mode = own_calm() }
+
+@inline
+pub fn uncalm(vm: Vm) { if unlikely(vm.embed.mode != 0) { own_uncalm(vm.embed.mode) } }
+
+pub fn visit_end(mut vm: Vm, outer: usize) {
+    if vm.embed.depth == 0 { return misuse("a VM was left more often than it was entered") }
+    if raw.load_nth<u64>(own_words(), RUNNING) != place_of(vm) {
+        return misuse("visits to VMs have to end in the reverse order")
+    }
+    depart(mut vm, outer)
+}
+
+fn away_set(vm: Vm, other: usize, away: bool) {
+    let shift = other as u64 -% place_of(vm)
+    raw.store(addr_of(vm.embed.away).address() as u64 +% shift, away)
+}
+
+fn bounds_of(vm: Vm, other: usize) -> Bounds {
+    raw.load<Bounds>(addr_of(vm.embed.bounds).address() as u64 +% other as u64 -% place_of(vm))
+}
+
+fn running_set(mut vm: Vm, mine: u64, to: usize, leaves: bool) {
+    if leaves { vm.embed.away = true }
+    let bounds = if to == 0 {
+        Bounds { low: 0, high: 0 }
+    } else {
+        away_set(vm, to, false)
+        bounds_of(vm, to)
+    }
+    raw.store_nth<u64>(mine, RUNNING, to as u64)
+    raw.store_nth<u64>(mine, OWN_LOW, bounds.low as u64)
+    raw.store_nth<u64>(mine, OWN_HIGH, bounds.high as u64)
+}
+
+pub fn thread_told(low: usize, high: usize) {
+    let mine = own_words()
+    raw.store_nth<u64>(mine, THREAD_LOW, low as u64)
+    raw.store_nth<u64>(mine, THREAD_HIGH, high as u64)
+}
+
+fn bounds_here(mine: u64) -> Bounds {
+    let outer = Bounds {
+        low: raw.load_nth<u64>(mine, OWN_LOW) as usize
+        high: raw.load_nth<u64>(mine, OWN_HIGH) as usize
+    }
+    let (at, is_outer) = (here(), outer.holds(here()))
+    if likely(is_outer && raw.load_nth<u64>(mine, THREAD_LOW) as usize <= outer.low) {
+        return outer
+    }
+    let thread = thread_bounds(mine)
+    if is_outer && !thread.holds(at) { outer } else { thread }
+}
+
+fn thread_bounds(mine: u64) -> Bounds {
+    if raw.load_nth<u64>(mine, THREAD_HIGH) == 0 {
+        let found = stack_bounds()
+        raw.store_nth<u64>(mine, THREAD_LOW, found.low as u64)
+        raw.store_nth<u64>(mine, THREAD_HIGH, found.high as u64)
+    }
+    Bounds {
+        low: raw.load_nth<u64>(mine, THREAD_LOW) as usize
+        high: raw.load_nth<u64>(mine, THREAD_HIGH) as usize
+    }
+}
+
+@inline
+fn is_steady(vm: Vm, mine: u64) -> bool {
+    let (steady, at) = (vm.embed.steady, here())
+    raw.load_nth<u64>(mine, RUNNING) == 0 &&
+        raw.load_nth<u64>(mine, THREAD_HIGH) as usize == steady.high &&
+        raw.load_nth<u64>(mine, THREAD_LOW) as usize == steady.low &&
+        at >= steady.low &&
+        at < steady.high &&
+        vm.stop.is_calm()
+}
+
+@inline
+fn turn_to<const CALMS: bool>(mut vm: Vm) -> usize {
+    let mine = own_arrived(if CALMS { addr_of(vm.embed.mode).address() as u64 } else { 0 })
+    vm.embed.mine = mine
+    if likely(is_steady(vm, mine)) {
+        raw.store_nth<u64>(mine, RUNNING, place_of(vm))
+        vm.heap.stack_base = vm.embed.steady.high as u64
+        vm.heap.pace.turned = true
+        come(mut vm)
+        return 0
+    }
+    let outer = turn_far(mut vm, mine)
+    come(mut vm)
+    outer
+}
+
+@noinline
+fn turn_far(mut vm: Vm, mine: u64) -> usize {
+    let outer = raw.load_nth<u64>(mine, RUNNING) as usize
+    if vm.embed.depth == 0 {
+        let is_own = vm.embed.own.high != 0
+        vm.embed.bounds = if is_own { vm.embed.own } else { bounds_here(mine) }
+        vm.embed.steady = if is_own { Bounds { low: 0, high: 0 } } else { vm.embed.bounds }
+    }
+    let me = place_of(vm) as usize
+    if outer != 0 { away_set(vm, outer, true) }
+    running_set(mut vm, mine, me, false)
+    let bounds = vm.embed.bounds
+    if !bounds.holds(here()) {
+        misuse("this thread runs on a stack Day does not know; describe it with day_set_stack")
+    }
+    if vm.embed.depth > 0 { return outer }
+    vm.heap.stack_base = bounds.high as u64
+    vm.heap.pace.turned = true
+    limits_open(mut vm, bounds)
+    vm.stop.begin()
+    outer
+}
+
+pub fn host_forgotten(mut vm: Vm) {
+    if vm.embed.depth == 1 { vm.heap.stack_base = 0 }
+}
+
+@noinline
+fn turn_back(mut vm: Vm, outer: usize) {
+    if vm.embed.depth == 0 {
+        vm.heap.refused = 0
+        vm.stop.leave()
+        if vm.scratch.held != 0 { vm.scratch.leave() }
+        if vm.regexps.room.is_open() { vm.regexps.room.leave(vm.scratch.sharing) }
+    }
+    if likely(outer == 0 && vm.embed.depth == 0) {
+        let mine = vm.embed.mine
+        for i in RUNNING..OWN_HIGH + 1 { raw.store_nth<u64>(mine, i, 0) }
+        return
+    }
+    running_set(mut vm, vm.embed.mine, outer, vm.embed.depth > 0)
+}
+
+pub fn stack_set(mut vm: Vm, low: usize, high: usize) {
+    if vm.embed.depth != 0 {
+        return misuse("the stack was changed while the VM was running")
+    }
+    vm.embed.own = Bounds { low, high }
+    vm.embed.steady = Bounds { low: 0, high: 0 }
+}
+
+const NUMBERS_FROM: u64 = 0x0002_0000_0000_0000
+const NUMBERS: u64 = TAG_INT + 0x1_0000_0000 - NUMBERS_FROM
+
+@inline
+pub fn known(vm: Vm, handle: u64) -> Value? {
+    if handle -% NUMBERS_FROM < NUMBERS { return Some(Value { bits: handle }) }
+    vm.embed.handles.get(handle)
+}
+
+@inline
+pub fn given(mut vm: Vm, handle: u64) -> Value
+    fails Thrown
+{
+    if known(vm, handle) is Some(v) { return v }
+    plain(mut vm, handle)?
+}
+
+@noinline
+fn plain(mut vm: Vm, handle: u64) -> Value
+    fails Thrown
+{
+    let v = Value { bits: handle }
+    if handle == 0 { return UNDEFINED }
+    if v.is_nullish() || v.is_bool() { return v }
+    if handle != FAILED {
+        misuse(if v.is_cell() {
+            "a value was used after its scope closed, or in another VM"
+        } else {
+            "not a value"
+        })
+    }
+    vm.exception = EMPTY
+    fail Thrown {}
+}
+
+@inline
+pub fn kept(mut vm: Vm, v: Value) -> u64 {
+    if !v.is_cell() { return v.bits }
+    vm.embed.handles.add(v) else { unkept(mut vm) }
+}
+
+@inline
+pub fn kept_surely(mut vm: Vm, v: Value) -> u64 {
+    if !v.is_cell() { return v.bits }
+    vm.embed.handles.add(v) else { FAILED }
+}
+
+@cold
+@noinline
+fn unkept(mut vm: Vm) -> u64 {
+    let _ = crowded(mut vm, 1)
+    failed(mut vm)
+}
+
+@inline
+pub fn room_for(mut vm: Vm, more: usize)
+    fails Thrown
+{
+    if unlikely(!vm.embed.handles.ready(more)) { fail crowded(mut vm, more) }
+}
+
+pub fn firm_open(mut vm: Vm, handles: usize)
+    fails Thrown
+{
+    room_for(mut vm, handles)?
+    if !vm.heap.is_calm() { poll(mut vm, 0) }
+    vm.heap.disabled += 1
+}
+
+@inline
+pub fn firm_close(mut vm: Vm) { vm.heap.disabled -= 1 }
+
+@cold
+@noinline
+fn crowded(mut vm: Vm, more: usize) -> Thrown {
+    let outer = enter(mut vm)
+    defer leave(mut vm, outer)
+    if !vm.embed.handles.is_crowded(more) {
+        vm.heap.starved = true
+        return ran_out(mut vm)
+    }
+    vm.embed.handles.widen()
+    range_error(mut vm, "Too many values are held; open and close a scope around repeated work")
+}
+
+@cold
+@noinline
+pub fn failed(mut vm: Vm) -> u64 {
+    if vm.exception != EMPTY {
+        vm.embed.pending = vm.exception
+        vm.exception = EMPTY
+    }
+    FAILED
+}
+
+@inline
+pub fn finished(mut vm: Vm, made: Result<Value, Thrown>) -> u64 {
+    match made {
+        Ok(v) if likely(!vm.is_stopping()) => kept(mut vm, v)
+        Ok(_) => {
+            let _ = stop_throw(mut vm)
+            failed(mut vm)
+        }
+        Err(_) => failed(mut vm)
+    }
+}
+
+pub fn granted(mut vm: Vm, made: Result<Value, Thrown>) -> u64 {
+    if made is Ok(v) { kept(mut vm, v) } else { failed(mut vm) }
+}
+
+@inline
+pub fn passed(mut vm: Vm, done: Result<(), Thrown>) -> bool {
+    finished(mut vm, match done { Ok(_) => Ok(UNDEFINED), Err(e) => Err(e) }) != FAILED
+}
+
+pub fn scope_open(mut vm: Vm) -> u64 {
+    vm.embed.level +%= 1
+    vm.embed.handles.count() as u64 | vm.embed.level as u64 << 32
+}
+
+pub fn scope_close(mut vm: Vm, scope: u64, keep: Value) -> u64 {
+    let (count, level) = (scope as u32, (scope >> 32) as u32)
+    if level > vm.embed.level ||
+        level <= vm.embed.floor_level ||
+        count as usize > vm.embed.handles.count() ||
+        count < vm.embed.floor_count
+    {
+        misuse("a scope was closed twice or out of order")
+    }
+    vm.embed.handles.cut(count as usize)
+    vm.embed.level = level -% 1
+    kept(mut vm, keep)
+}
+
+pub fn reference_new(mut vm: Vm, v: Value) -> u64 {
+    if vm.embed.refs.hold(v) is Some(name) { return name }
+    if vm.embed.refs.is_crowded(1) { misuse("too many references are held") }
+    vm.embed.pending = vm.spare_error
+    0
+}
+
+@cold
+fn dropped_already() { misuse("a reference was used after it was dropped, or in another VM") }
+
+pub fn reference_get(vm: Vm, name: u64) -> Value {
+    if name == 0 { return UNDEFINED }
+    vm.embed.refs.get(name) else {
+        dropped_already()
+        UNDEFINED
+    }
+}
+
+pub fn reference_drop(mut vm: Vm, name: u64) {
+    if name != 0 && !vm.embed.refs.drop(name) { dropped_already() }
+}

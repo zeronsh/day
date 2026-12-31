@@ -1,0 +1,43 @@
+use day.add_text.FORM
+use day.atom.{Counted, NUMBERS}
+use day.chars.Chars.Narrow
+use day.layout.{Gc, STR_LATIN1, Text, Thrown}
+use day.number.{F64_ROOM, f64_write}
+use day.number_read.{few_digits, str_to_num}
+use day.space.word_at
+use day.string.text_of
+use day.vm.Vm
+
+@inline
+pub fn digits_of(s: Gc<Text>) -> u64? {
+    let n = s.len
+    if s.cell.flags & FORM != STR_LATIN1 || n == 0 || n > 8 { return None }
+    few_digits(word_at(s.bits +% 16), n)
+}
+
+@noinline
+pub fn text_number(mut vm: Vm, s: Gc<Text>) -> f64
+    fails Thrown
+{
+    if digits_of(s) is Some(n) { return n as f64 }
+    str_to_num(vm.chars(s)?)
+}
+
+@inline
+pub fn place_of(bits: u64) -> usize { (bits ^ bits >> 32 ^ bits >> 48) as usize % NUMBERS }
+
+@noinline
+pub fn number_text(mut vm: Vm, f: f64) -> Gc<Text>
+    fails Thrown
+{
+    let bits = f.to_bits()
+    let at = place_of(bits)
+    let known = vm.atoms.numbers.read(at)
+    if known.bits == bits && known.text.get() is Some(s) { return s }
+    var out = [0u8; F64_ROOM]
+    let n = f64_write(mut out, f)
+    let s = text_of(mut vm, Narrow(out[..n]))?
+    vm.atoms.numbers.write(at, Counted { bits, text: s.link() })
+    vm.atoms.counted = true
+    s
+}

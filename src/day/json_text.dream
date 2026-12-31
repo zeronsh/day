@@ -1,0 +1,518 @@
+use day.base64.hex_value
+use day.chars.Chars.Narrow
+use day.near.{load_at, look, peek, place}
+use day.number.truncated_near
+use day.number_read.{Unit, decimal_to_f64, eight_value, parse_f64}
+use std.cpu.{likely, unlikely}
+
+const LANES: usize = 32
+const STEP: usize = 16
+const QUOTE: u32 = 34
+const SLASH: u32 = 92
+const DIGITS_MOST: usize = 19
+const ZEROS: u64 = 0x3030_3030_3030_3030
+const TENS: [u32; 8] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000]
+pub const LETTERS: [u8] = b"0123456789abcdef"
+
+@derive(Eq, Debug)
+pub enum JsonError {
+    End
+    Token(usize)
+    Control(usize)
+    Escape(usize)
+}
+
+@derive(Eq, Debug)
+pub enum Number {
+    Whole(i32)
+    Real(f64)
+}
+
+@derive(Eq, Debug)
+pub struct Body {
+    pub end: usize
+    pub units: usize
+    pub wide: bool
+}
+
+comptime fn meanings() -> [u8; 128] {
+    var all = [0u8; 128]
+    for (letter, unit) in [
+        (b'"', 34u8),
+        (b'\\', 92u8),
+        (b'/', 47u8),
+        (b'b', 8u8),
+        (b'f', 12u8),
+        (b'n', 10u8),
+        (b'r', 13u8),
+        (b't', 9u8)
+    ] {
+        all[letter as usize] = unit
+    }
+    all
+}
+
+const MEANINGS: [u8; 128] = meanings()
+
+@inline
+pub fn meaning(c: u32) -> u8 { if c < 128 { MEANINGS[c as usize] } else { 0 } }
+
+@inline
+fn lanes<T: Letter, const N: usize>(c: u8) -> Simd<T, N> { Simd<u8, N>.splat(c).to<T>() }
+
+@inline
+pub fn is_space(c: u32) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
+
+@inline
+fn at(text: [u8], i: usize) -> u32
+    ensures result != 0 implies i < text.len
+{
+    if i < text.len { text[i] as u32 } else { 0 }
+}
+
+trait Search {
+    fn stops(v: Simd<u8, 32>) -> u32
+}
+
+struct Special {}
+
+impl Search for Special {
+    @inline
+    fn stops(v: Simd<u8, 32>) -> u32 { special(v).mask() }
+}
+
+struct Solid {}
+
+impl Search for Solid {
+    @inline
+    fn stops(v: Simd<u8, 32>) -> u32 {
+        let spaces = v.lanes_eq(lanes(32)) | v.lanes_eq(lanes(13))
+        ~(spaces | (v - lanes(9)).lanes_lt(lanes(2))).mask()
+    }
+}
+
+@inline
+fn seek<X: Search>(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var i = from
+    while i < text.len
+        invariant from <= i
+        decreases text.len - i
+    {
+        let found = X.stops(look(text, i))
+        if likely(found != 0) { return min(i + found.trailing_zeros() as usize, text.len) }
+        i += LANES
+    }
+    text.len
+}
+
+@inline
+pub fn skip(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    if at(text, from) > 32 { from } else { skip_run(text, from) }
+}
+
+@noinline
+pub fn skip_run(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    if at(text, from) == 32 && at(text, from + 1) > 32 { return from + 1 }
+    seek<Solid>(text, from)
+}
+
+@inline
+pub fn special<T: Letter, const N: usize>(v: Simd<T, N>) -> Simd<T, N> {
+    let turned = v ^ lanes(2)
+    turned.min(lanes(32)).lanes_eq(turned) | v.lanes_eq(lanes(92))
+}
+
+@noinline
+pub fn plain_end(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    seek<Special>(text, from)
+}
+
+pub fn string_scan(text: [u8], from: usize) -> Body
+    requires from <= text.len
+    ensures from <= result.end && result.end < text.len && result.units <= result.end - from
+    fails JsonError
+{
+    var end = from
+    if text.len - from > LANES && Special.stops(look(text, from)) == 0 {
+        end = plain_end(text, from + LANES)
+        if likely(at(text, end) == QUOTE) { return Body { end, units: end - from, wide: false } }
+    }
+    string_rest(text, from, end)?
+}
+
+@noinline
+fn string_rest(text: [u8], from: usize, first: usize) -> Body
+    requires from <= first && first <= text.len
+    ensures from <= result.end && result.end < text.len && result.units <= result.end - from
+    fails JsonError
+{
+    var (i, dropped, wide) = (first, 0usize, false)
+    while i < text.len
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let base = i
+        var found = Special.stops(look(text, base))
+        i += min(LANES, text.len - i)
+        if found == 0 {
+            i = plain_end(text, i)
+            continue
+        }
+        while found != 0
+            invariant from <= base && base < i && i <= text.len
+        {
+            let at = base + found.trailing_zeros() as usize
+            if at >= text.len { break }
+            let c = text[at] as u32
+            if c == QUOTE { return Body { end: at, units: at - from -| dropped, wide } }
+            if c != SLASH { fail Control(at) }
+            let (next, big) = escape_end(text, at)?
+            wide = wide || big
+            dropped = dropped +% (next - at - 1)
+            if next - base >= LANES {
+                i = next
+                break
+            }
+            found = found & u32.MAX << (next - base) as u32
+        }
+    }
+    fail End
+}
+
+@inline
+fn escape_end(text: [u8], i: usize) -> (usize, bool)
+    requires i < text.len
+    ensures (result.0 == i + 2 || result.0 == i + 6) && result.0 <= text.len
+    fails JsonError
+{
+    let c = at(text, i + 1)
+    if likely(meaning(c) != 0) {
+        if i + 1 == text.len { fail End }
+        return (i + 2, false)
+    }
+    if c == b'u' as u32 && text.len - i >= 6 {
+        let unit = hex_four(text, i + 2)
+        if unit <= 0xffff { return (i + 6, unit > 0xff) }
+    }
+    fail bad_escape(text, i + 1)
+}
+
+@cold
+@noinline
+fn bad_escape(text: [u8], from: usize) -> JsonError {
+    if at(text, from) != b'u' as u32 { return if from < text.len { Escape(from) } else { End } }
+    var i = from + 1
+    while i < text.len && is_hex(text[i] as u32) { i += 1 }
+    if i < text.len { Escape(i) } else { End }
+}
+
+@noinline
+pub fn is_hex(c: u32) -> bool { c < 128 && hex_value(c as u8) < 16 }
+
+@inline
+fn hex_unit(c: u8) -> u32
+    ensures result <= 16
+{
+    if c < 128 { hex_value(c) as u32 } else { 16 }
+}
+
+@noinline
+fn hex_four(text: [u8], i: usize) -> u32
+    requires i <= text.len && text.len - i >= 4
+{
+    let (a, b) = (hex_unit(text[i]), hex_unit(text[i + 1]))
+    let (c, d) = (hex_unit(text[i + 2]), hex_unit(text[i + 3]))
+    if (a | b | c | d) > 15 { return u32.MAX }
+    (a * 16 + b) * 256 + c * 16 + d
+}
+
+@inline
+pub fn word(text: [u8], from: usize, wanted: [u8]) -> usize
+    requires from < text.len && wanted.len >= 4 && wanted.len <= 5
+    ensures result == from + wanted.len && result <= text.len
+    fails JsonError
+{
+    let last = wanted.len - 4
+    if likely(text.len - from >= wanted.len) {
+        if likely(text.read<u32>(from + last) == wanted.read<u32>(last)) {
+            return from + wanted.len
+        }
+    }
+    word_rest(text, from, wanted)?
+}
+
+fn word_rest(text: [u8], from: usize, wanted: [u8]) -> usize
+    requires from < text.len
+    ensures result == from + wanted.len && result <= text.len
+    fails JsonError
+{
+    for k in 0..wanted.len
+        invariant from + k <= text.len
+    {
+        if from + k == text.len { fail End }
+        if text[from + k] as u32 != wanted[k] as u32 { fail Token(from + k) }
+    }
+    from + wanted.len
+}
+
+@noinline
+pub fn number(text: [u8], from: usize) -> (Number, usize)
+    requires from < text.len
+    ensures from < result.1 && result.1 <= text.len
+    fails JsonError
+{
+    let (first, second) = (text[from] as u32 -% 48, at(text, from + 1))
+    if first <= 9 && (second == 44 || second | 32 == 125) {
+        return (Whole(first as i32), from + 1)
+    }
+    let minus = text[from] as u32 == 45
+    if minus && from + 1 == text.len { fail End }
+    let start = from + minus as usize
+    let beyond = 64 - min(text.len - start, 8) as u32 * 8
+    let word = u64.from_le_bytes(load_at<[u8; 8]>(place(text) +% start as u64))
+    let word = (word << beyond >> beyond) ^ ZEROS
+    let count = other_places(word).trailing_zeros() / 8
+    if unlikely(count == 0) { fail Token(start) }
+    let end = min(start + count as usize, text.len)
+    let next = at(text, end)
+    if unlikely(count == 8 || word & 0xff == 0 && (count > 1 || minus)) {
+        return number_rest(text, from, start, start)?
+    }
+    let value = eight_value(word << 64 - count * 8)
+    if next == 46 || next | 32 == 101 {
+        let read = if next == 46 {
+            places_read(text, end + 1, value, DIGITS_MOST - count as usize)
+        } else {
+            powered(text, end, value, 0)
+        }
+        if read is Some((size, end)) {
+            return (settled(if minus { -size } else { size }), end)
+        }
+        return number_rest(text, from, start, end)?
+    }
+    (Whole(if minus { 0 -% value as i32 } else { value as i32 }), end)
+}
+
+@noinline
+fn number_rest(text: [u8], from: usize, start: usize, read: usize) -> (Number, usize)
+    requires from <= start && start < text.len && start <= read && read <= text.len
+    ensures from < result.1 && result.1 <= text.len
+    fails JsonError
+{
+    if at(text, start) -% 48 > 9 { fail Token(start) }
+    let second = at(text, start + 1)
+    if at(text, start) == 48 && second != 46 && second | 32 != 101 {
+        return (if start == from { Whole(0) } else { Real(-0.0) }, start + 1)
+    }
+    var dot = read
+    if unlikely(at(text, read) -% 48 <= 9) { dot = digits_end(text, read) }
+    if at(text, dot) == 46 && at(text, dot + 1) -% 48 > 9 { fail stop(text, dot + 1) }
+    let (value, used) = parse_f64(Narrow(text[from..]))
+    if used == 0 { fail Token(start) }
+    let end = from + used
+    if unlikely(at(text, end) | 32 == 101) &&
+        (dot == end || at(text, dot) == 46 && digits_end(text, dot + 1) == end)
+    {
+        let sign = at(text, end + 1)
+        fail stop(text, end + 1 + (sign == 43 || sign == 45) as usize)
+    }
+    (settled(value), end)
+}
+
+fn settled(x: f64) -> Number {
+    let whole = truncated_near(x)
+    if whole as f64 == x && (whole != 0 || x.to_bits() == 0) { Whole(whole) } else { Real(x) }
+}
+
+@noinline
+fn places_read(text: [u8], from: usize, whole: u64, most: usize) -> (f64, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies from < r.1 && r.1 <= text.len
+{
+    var i = from
+    var value = whole
+    while text.len - i >= 8 && i - from <= most
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let word = text.read<u64>(i) ^ ZEROS
+        let count = other_places(word).trailing_zeros() / 8
+        if count > 7 {
+            value = value *% 100_000_000 +% eight_value(word)
+            i += 8
+            continue
+        }
+        let scale = TENS[count as usize] as u64
+        if count > 0 { value = value *% scale +% eight_value(word << 64 - count * 8) }
+        i += count as usize
+        if i == from || i - from > most { return None }
+        if at(text, i) | 32 == 101 { return powered(text, i, value, (i - from) as i32) }
+        if likely(i - from < 8) { return Some((value as i64 as f64 / scale as i64 as f64, i)) }
+        return Some((decimal_to_f64(value, -((i - from) as i32)), i))
+    }
+    None
+}
+
+@noinline
+fn powered(text: [u8], from: usize, value: u64, places: i32) -> (f64, usize)?
+    requires from <= text.len
+    ensures result is Some(r) implies from < r.1 && r.1 <= text.len
+{
+    let sign = at(text, from + 1)
+    let first = from + 1 + (sign == 43 || sign == 45) as usize
+    var (i, by) = (first, 0i32)
+    while at(text, i) -% 48 <= 9
+        invariant first <= i && (i == first || i <= text.len)
+        decreases text.len -| i
+    {
+        if i - first == 4 { return None }
+        by = by *% 10 +% (at(text, i) -% 48) as i32
+        i += 1
+    }
+    if i == first { return None }
+    Some((decimal_to_f64(value, (if sign == 45 { -by } else { by }) -% places), i))
+}
+
+@inline
+fn other_places(word: u64) -> u64 { (word | word +% 0x7676_7676_7676_7676) & 0x8080_8080_8080_8080 }
+
+@noinline
+pub fn digits_end(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var i = from
+    while i < text.len && at(text, i) -% 48 <= 9
+        invariant from <= i && i <= text.len
+    {
+        i += 1
+    }
+    i
+}
+
+@cold
+fn stop(text: [u8], i: usize) -> JsonError { if i < text.len { Token(i) } else { End } }
+
+pub trait Letter: Unit {
+    fn of(c: u32) -> Self
+}
+
+impl Letter for u8 {
+    @inline
+    fn of(c: u32) -> u8 { c as u8 }
+}
+
+impl Letter for u16 {
+    @inline
+    fn of(c: u32) -> u16 { c as u16 }
+}
+
+fn unescaped(text: [u8], i: usize) -> (u32, usize)
+    ensures result.1 >= 2 && result.1 <= 6
+{
+    let c = at(text, i +| 1)
+    if unlikely(c == b'u' as u32 && i < text.len && text.len - i >= 6) {
+        return (hex_four(text, i + 2), 6)
+    }
+    (meaning(c) as u32, 2)
+}
+
+@noinline
+pub fn unescape<S: Letter, D: Letter>(text: [u8], whole: [S], mut to: [D])
+    requires whole.len == text.len
+{
+    var (i, k) = (0usize, 0usize)
+    while to.len - k >= STEP
+        invariant k <= to.len
+    {
+        look<S, 16>(whole, i).to<D>().store(mut to[k..])
+        var found = look<u8, 16>(text, i).lanes_eq(lanes(92)).mask()
+        var left = STEP
+        while found != 0
+            invariant k <= to.len && to.len - k >= STEP && left <= STEP
+        {
+            let step = found.trailing_zeros() as usize % STEP
+            let simple = meaning(peek(text, i +% step +% 1) as u32) as u32
+            let (unit, read) = if likely(simple != 0) {
+                (simple, 2usize)
+            } else {
+                unescaped(text, i +% step)
+            }
+            to[k + step] = D.of(unit)
+            k += step + 1
+            i = i +% (step + read)
+            left = left -| (step + read)
+            if left == 0 || to.len - k < STEP {
+                left = 0
+                break
+            }
+            found = found >> (step + read) as u32
+            look<S, 16>(whole, i).to<D>().store(mut to[k..])
+        }
+        i = i +% left
+        k += left
+    }
+    while to.len - k > 8
+        invariant k <= to.len
+    {
+        look<S, 8>(whole, i).to<D>().store(mut to[k..])
+        let step = look<u8, 8>(text, i).lanes_eq(lanes(92)).mask().trailing_zeros() as usize
+        if step >= 8 {
+            i = i +% 8
+            k += 8
+            continue
+        }
+        let (unit, read) = unescaped(text, i +% step)
+        to[k + step] = D.of(unit)
+        i = i +% (step + read)
+        k += step + 1
+    }
+    while k < to.len
+        decreases to.len - k
+    {
+        let slash = at(text, i) == SLASH
+        let (unit, read) = if slash {
+            unescaped(text, i)
+        } else {
+            (if i < whole.len { whole[i].code() } else { 0 }, 1usize)
+        }
+        to[k] = D.of(unit)
+        i = i +% read
+        k += 1
+    }
+}
+
+pub const OTHERS: u32 = 35
+
+comptime fn escapes() -> [[u8; 8]; 36] {
+    var all = [[0u8; 8]; 36]
+    for c in 0..32usize {
+        all[c] = [b'\\', b'u', b'0', b'0', LETTERS[c / 16], LETTERS[c % 16], 0, 6]
+    }
+    for (letter, unit) in [
+        (b'"', 34u8),
+        (b'\\', 35u8),
+        (b'b', 8u8),
+        (b'f', 12u8),
+        (b'n', 10u8),
+        (b'r', 13u8),
+        (b't', 9u8)
+    ] {
+        all[unit as usize] = [b'\\', letter, 0, 0, 0, 0, 0, 2]
+    }
+    all
+}
+
+pub const KNOWN: [[u8; 8]; 36] = escapes()

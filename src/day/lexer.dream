@@ -1,0 +1,1099 @@
+use day.names.{Name, SHORT, Text}
+use day.parser.{Parser, check_regex}
+use day.chars.Chars.Narrow
+use day.number_read.{decimal_to_f64, parse_f64, parse_radix}
+use std.simd.scan
+use day.chars.utf8_decode
+use day.unicode.{is_id_continue, is_id_start, is_space}
+
+@derive(Eq, Debug)
+pub enum Tok {
+    Invalid, End, Num, BigInt, Str, Template, PrivateWord, LBrace, RBrace, LParen, RParen, LBracket,
+    RBracket, Semi, Comma, Colon, Dot, Ellipsis, Arrow, Question, QuestDot, Tilde, Bang, Inc, Dec,
+    Assign, AddAssign, SubAssign, MulAssign, DivAssign, ModAssign, ExpAssign, AndAssign, OrAssign,
+    XorAssign, ShlAssign, ShrAssign, UShrAssign, LAndAssign, LOrAssign, NullishAssign, LAnd, LOr,
+    Nullish, Add, Sub, Mul, Div, Mod, Exp, BitAnd, BitOr, BitXor, Shl, Shr, UShr, Lt, Le, Gt, Ge,
+    Eq, Ne, SEq, SNe, InstanceOf, In, Break, Case, Catch, Class, Const, Continue, Debugger, Default,
+    Delete, Do, Else, Enum, Export, Extends, False, Finally, For, Function, If, Import, New, Null,
+    Return, Super, Switch, This, Throw, True, Try, Typeof, Var, Void, While, With, EscapedKeyword,
+    Ident, As, Async, Await, From, Get, Of, Set, Using, Meta, Target, Eval, Arguments, Let, Static,
+    Yield, Implements, Interface, Package, Private, Protected, Public
+}
+
+impl Tok {
+    @inline
+    pub fn is_name(self) -> bool { self as u8 >= Tok.InstanceOf as u8 }
+    @inline
+    pub fn is_word(self) -> bool { self as u8 >= Tok.EscapedKeyword as u8 }
+    @inline
+    pub fn is_ident(self) -> bool { self as u8 >= Tok.Ident as u8 }
+    @inline
+    pub fn is_strict_word(self) -> bool { self as u8 >= Tok.Let as u8 }
+}
+
+const WORD_TOKS: [Tok; 61] = [
+    Ident, InstanceOf, In, Break, Case, Catch, Class, Const, Continue, Debugger, Default, Delete,
+    Do, Else, Enum, Export, Extends, False, Finally, For, Function, If, Import, New, Null, Return,
+    Super, Switch, This, Throw, True, Try, Typeof, Var, Void, While, With, As, Async, Await, From,
+    Get, Of, Set, Using, Meta, Target, Eval, Arguments, Let, Static, Yield, Implements, Interface,
+    Package, Private, Protected, Public, Ident, Ident, Ident
+]
+
+@inline
+pub fn tok_of(word: u32) -> Tok { if word < 61 { WORD_TOKS[word as usize] } else { Ident } }
+
+pub struct Token {
+    pub kind: Tok = Invalid
+    pub nl: bool = false
+    pub escaped: bool = false
+    pub octal: bool = false
+    pub tail: bool = false
+    pub bad_escape: bool = false
+    pub pos: u32 = 0
+    pub end: u32 = 0
+    pub name: Name = Name {}
+    pub text: Text = Text {}
+    pub raw: Text = Text {}
+    pub num: f64 = 0.0
+}
+
+pub struct Bad {}
+
+const START: u8 = 1
+const PART: u8 = 2
+const DIGIT: u8 = 4
+const HEX: u8 = 8
+const GAP: u8 = 16
+const MARK: u8 = 32
+
+const MARKS: [(u8, [Tok; 4]); 13] = [
+    (b'=', [Assign, Invalid, Eq, SEq]),
+    (b'!', [Bang, Ne, Invalid, Invalid]),
+    (b'+', [Add, AddAssign, Inc, Invalid]),
+    (b'-', [Sub, SubAssign, Dec, Invalid]),
+    (b'*', [Mul, MulAssign, Exp, ExpAssign]),
+    (b'/', [Div, DivAssign, Invalid, Invalid]),
+    (b'%', [Mod, ModAssign, Invalid, Invalid]),
+    (b'^', [BitXor, XorAssign, Invalid, Invalid]),
+    (b'&', [BitAnd, AndAssign, LAnd, LAndAssign]),
+    (b'|', [BitOr, OrAssign, LOr, LOrAssign]),
+    (b'?', [Question, Invalid, Nullish, NullishAssign]),
+    (b'<', [Lt, Le, Shl, ShlAssign]),
+    (b'>', [Gt, Ge, Shr, ShrAssign])
+]
+
+comptime fn mark_place(c: u8) -> usize { ((c + (c >> 6) * 4) & 31) as usize }
+
+comptime fn mark_toks() -> [[Tok; 4]; 32] {
+    var t: [[Tok; 4]; 32] = [[Invalid; 4]; 32]
+    for row in MARKS { t[mark_place(row.0)] = row.1 }
+    t
+}
+
+const MARK_TOKS: [[Tok; 4]; 32] = mark_toks()
+
+comptime fn classes() -> [u8; 256] {
+    var t = [0u8; 256]
+    for i in 0..256 {
+        let c = i as u8
+        let small = c | 0x20
+        if small >= b'a' && small <= b'z' {
+            t[i] = START | PART | if small <= b'f' { HEX } else { 0 }
+        }
+        if c >= b'0' && c <= b'9' { t[i] = PART | DIGIT | HEX }
+        if c == b'$' || c == b'_' { t[i] = START | PART }
+        if c == b' ' || c >= 9 && c <= 13 || c >= 0x80 || c == b'/' || c == b'<' || c == b'-' {
+            t[i] = GAP
+        }
+    }
+    for row in MARKS { t[row.0 as usize] |= MARK }
+    t
+}
+
+const CLASS: [u8; 256] = classes()
+
+const SINGLES: [Tok; 9] = [LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon]
+
+const SINGLE_BYTES: [u8; 9] = [40, 41, 123, 125, 91, 93, 59, 44, 58]
+const WORDS: u8 = 9
+const GAPS: u8 = 10
+const MARKED: u8 = 11
+
+comptime fn steps() -> [u8; 256] {
+    var t = [MARKED; 256]
+    for i in 0..256 {
+        if CLASS[i] & START != 0 { t[i] = WORDS }
+        if CLASS[i] & GAP != 0 { t[i] = GAPS }
+    }
+    for i in 0..9 { t[SINGLE_BYTES[i] as usize] = i as u8 }
+    t
+}
+
+const STEPS: [u8; 256] = steps()
+
+const BY_LOW: [u8; 16] = [
+    0x14, 0x15, 0x15, 0x15, 0x1d, 0x15, 0x15, 0x15, 0x15, 0x15, 0x11, 0x01, 0x01, 0x01, 0x01, 0x03
+]
+
+const BY_HIGH: [u8; 16] = [0, 0, 8, 4, 1, 18, 1, 16, 0, 0, 0, 0, 0, 0, 0, 0]
+const SPACES: u64 = 0x2020_2020_2020_2020
+
+@inline
+fn first_lane(kept: Simd<u8, 16>) -> usize
+    ensures result <= 16
+{
+    let nibbles = (kept.view_as<u16, 8>() >> 4).to<u8>()
+    let bits = nibbles.join<16>(nibbles).view_as<u64, 2>().lane(0)
+    min(bits.trailing_zeros() as usize / 4, 16)
+}
+
+@inline
+fn name_length(wide: Simd<u8, 16>) -> usize
+    ensures result <= 16
+{
+    let low: Simd<u8, 16> = Simd.load(BY_LOW)
+    let high: Simd<u8, 16> = Simd.load(BY_HIGH)
+    let parts = low.lookup(wide & Simd.splat(15)) & high.lookup(wide >> 4)
+    first_lane(parts.lanes_eq(Simd.splat(0)))
+}
+
+fn skip_spaces(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var i = from
+    while text.len - i >= 8
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        let other = text.read<u64>(i) ^ SPACES
+        if other != 0 { return min(i + other.trailing_zeros() as usize / 8, text.len) }
+        i += 8
+    }
+    for _ in 0..8
+        invariant from <= i && i <= text.len
+    {
+        if i >= text.len || text[i] != b' ' { break }
+        i += 1
+    }
+    i
+}
+
+@inline
+fn has(c: u8, class: u8) -> bool { CLASS[c as usize] & class != 0 }
+
+@inline
+pub fn at(text: [u8], i: usize) -> u8
+    ensures result != 0 implies i < text.len && text[i] == result
+{
+    if i < text.len { text[i] } else { 0 }
+}
+
+pub fn word_end(text: [u8], from: usize) -> usize {
+    var i = from
+    while i < text.len && has(text[i], PART) { i += 1 }
+    i
+}
+
+@inline
+pub fn is_digit(c: u8) -> bool { has(c, DIGIT) }
+
+@inline
+fn goes_on(c: u8) -> bool { has(c, PART) || c == b'\\' || c >= 0x80 }
+
+@inline
+fn hex_value(c: u8) -> u32 { (c & 15) as u32 + if c > b'9' { 9 } else { 0 } }
+
+@noinline
+fn is_line_mark(text: [u8], i: usize) -> bool {
+    at(text, i) == 0xe2 && at(text, i + 1) == 0x80 && at(text, i + 2) | 1 == 0xa9
+}
+
+@inline
+fn at_line_break(text: [u8], i: usize) -> bool {
+    let c = at(text, i)
+    c == b'\n' || c == b'\r' || c == 0xe2 && is_line_mark(text, i)
+}
+
+@noinline
+fn stop_from(text: [u8], from: usize, mark: u8, other: u8) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    scan(
+        text,
+        from,
+        |x| x.lanes_eq(Simd.splat(mark)) |
+            x.lanes_eq(Simd.splat(other)) |
+            x.lanes_eq(Simd.splat(b'\n')) |
+            x.lanes_eq(Simd.splat(b'\r'))
+    )
+}
+
+@noinline
+pub fn skip_line(text: [u8], from: usize) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    var i = from
+    loop
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        i = stop_from(text, i, b'\n', 0xe2)
+        if i >= text.len || text[i] != 0xe2 || is_line_mark(text, i) { return i }
+        i += 1
+    }
+}
+
+struct Comment {
+    end: usize
+    nl: bool
+}
+
+@noinline
+fn skip_comment(text: [u8], from: usize) -> Comment?
+    requires from <= text.len
+    ensures result is Some(c) implies from <= c.end && c.end <= text.len
+{
+    var i = from
+    var nl = false
+    loop
+        invariant from <= i && i <= text.len
+        decreases text.len - i
+    {
+        i = stop_from(text, i, b'*', 0xe2)
+        if i >= text.len { return None }
+        if text[i] == b'*' {
+            if i + 1 < text.len && text[i + 1] == b'/' { return Some(Comment { end: i + 2, nl }) }
+        } else if text[i] != 0xe2 || is_line_mark(text, i) {
+            nl = true
+        }
+        i += 1
+    }
+}
+
+struct Escape {
+    c: u32
+    end: usize
+}
+
+@noinline
+fn unicode_escape(text: [u8], from: usize) -> Escape?
+    ensures result is Some(e) implies from <= e.end && e.end <= text.len
+{
+    if at(text, from) != b'u' { return None }
+    var i = from + 1
+    var v = 0u32
+    if at(text, i) == b'{' {
+        i += 1
+        let start = i
+        while i < text.len && has(text[i], HEX) {
+            v = v << 4 | hex_value(text[i])
+            if v > 0x10_ffff { return None }
+            i += 1
+        }
+        if i == start || i >= text.len || text[i] != b'}' { return None }
+        return Some(Escape { c: v, end: i + 1 })
+    }
+    if text.len < 4 || i > text.len - 4 { return None }
+    for c in text[i..i + 4] {
+        if !has(c, HEX) { return None }
+        v = v << 4 | hex_value(c)
+    }
+    Some(Escape { c: v, end: i + 4 })
+}
+
+@noinline
+fn say(mut out: Vec<u8>, text: [u8])
+    needs Alloc
+{
+    out.extend(text)
+}
+
+@noinline
+pub fn push_rune(mut out: Vec<u8>, r: u32)
+    needs Alloc
+{
+    var c = r
+    let n = out.len
+    if c -% 0xdc00 < 0x400 &&
+        n >= 3 &&
+        out[n - 3] == 0xed &&
+        out[n - 2] >= 0xa0 &&
+        out[n - 2] < 0xb0
+    {
+        let high = (out[n - 2] & 15) as u32 << 6 | (out[n - 1] & 63) as u32
+        out.truncate(n - 3)
+        c = 0x1_0000 + (high << 10) + (c - 0xdc00)
+    }
+    let units = [
+        (0xf0 | c >> 18) as u8,
+        (0x80 | c >> 12 & 63) as u8,
+        (0x80 | c >> 6 & 63) as u8,
+        (0x80 | c & 63) as u8
+    ]
+    if c >= 0x1_0000 { return say(mut out, units) }
+    if c >= 0x800 { return say(mut out, [(0xe0 | c >> 12) as u8, units[2], units[3]]) }
+    if c >= 0x80 { return say(mut out, [(0xc0 | c >> 6) as u8, units[3]]) }
+    say(mut out, [c as u8])
+}
+
+@inline
+fn near_end(text: [u8], from: usize, mark: u8) -> usize
+    requires from <= text.len
+    ensures from <= result && result <= text.len
+{
+    if text.len - from < SHORT { return from }
+    let x: Simd<u8, 16> = Simd.load(text[from..from + SHORT])
+    let stops = x.lanes_eq(Simd.splat(mark)) |
+        x.lanes_eq(Simd.splat(b'\\')) |
+        x.lanes_eq(Simd.splat(b'\n')) |
+        x.lanes_eq(Simd.splat(b'\r'))
+    from + first_lane(stops)
+}
+
+struct Digits {
+    end: usize
+    separated: bool
+}
+
+impl Parser {
+    @noinline
+    pub fn lex_next(mut self)
+        needs Alloc
+        fails Bad
+    {
+        let text = self.text
+        var i = self.pos
+        self.prev_end = self.tok.end
+        self.tok.nl = false
+        self.tok.escaped = false
+        if i < text.len && text[i] == b' ' { i += 1 }
+        if i >= text.len { return self.lex_end() }
+        let step = STEPS[text[i] as usize]
+        self.tok.pos = i as u32
+        if step < WORDS {
+            self.tok.kind = SINGLES[step as usize]
+            self.tok.end = (i + 1) as u32
+            self.pos = i + 1
+            return
+        }
+        if step == WORDS { return self.lex_word(text, i)? }
+        if step == GAPS { return self.lex_after_gap(text, i)? }
+        self.lex_mark(text, i)?
+    }
+
+    @inline
+    fn lex_here(mut self, text: [u8], i: usize, step: u8)
+        needs Alloc
+        fails Bad
+        requires i < text.len && text.len <= self.text.len
+    {
+        self.tok.pos = i as u32
+        if step < WORDS {
+            self.tok.kind = SINGLES[step as usize]
+            self.tok.end = (i + 1) as u32
+            self.pos = i + 1
+            return
+        }
+        if step == WORDS { return self.lex_word(text, i)? }
+        self.lex_mark(text, i)?
+    }
+
+    @noinline
+    fn lex_after_gap(mut self, text: [u8], from: usize)
+        needs Alloc
+        fails Bad
+        requires from < text.len && text.len <= self.text.len
+    {
+        var i = from
+        if text[i] == b'\n' {
+            self.tok.nl = true
+            i = skip_spaces(text, i + 1)
+            while i < text.len && text[i] == b'\t'
+                invariant i <= text.len
+                decreases text.len - i
+            {
+                i += 1
+            }
+        }
+        if i < text.len && STEPS[text[i] as usize] == GAPS { i = self.skip_gap(text, i)? }
+        if i >= text.len { return self.lex_end() }
+        let step = STEPS[text[i] as usize]
+        self.lex_here(text, i, step)?
+    }
+
+    @noinline
+    fn lex_word(mut self, text: [u8], i: usize)
+        needs Alloc
+        fails Bad
+        requires i < text.len && text.len <= self.text.len
+    {
+        if text.len - i <= SHORT { return self.lex_name(text, i)? }
+        let wide: Simd<u8, 16> = Simd.load(text[i..i + SHORT])
+        let len = name_length(wide)
+        if goes_on(text[i + len]) { return self.lex_name(text, i)? }
+        self.tok.end = (i + len) as u32
+        self.pos = i + len
+        let name = self.tree.names.known_short(wide, len)
+        if name.is_none() { return self.lex_new_name(wide, i, len) }
+        self.tok.name = name
+        self.tok.kind = tok_of(name.at)
+    }
+
+    @noinline
+    fn lex_new_name(mut self, wide: Simd<u8, 16>, i: usize, len: usize)
+        needs Alloc
+        requires len <= SHORT
+    {
+        let name = self.tree.names.intern_short(wide, Text { from: i as u32, len: len as u32 })
+        self.tok.name = name
+        self.tok.kind = tok_of(name.at)
+    }
+
+    @noinline
+    fn lex_end(mut self) {
+        self.tok.kind = End
+        self.tok.end = self.text.len as u32
+        self.pos = self.text.len
+    }
+
+    fn skip_gap(mut self, text: [u8], from: usize) -> usize
+        fails Bad
+        requires from <= text.len && text.len <= self.text.len
+        ensures from <= result && result <= text.len
+        ensures self.text.len == old(self).text.len
+    {
+        let n = text.len
+        var i = from
+        let line_start = self.tok.kind == Invalid
+        var nl = self.tok.nl
+        while i < n
+            invariant from <= i && i <= n
+        {
+            let c = text[i]
+            if c == b' ' || c -% 9 < 5 {
+                nl = nl || c == b'\n' || c == b'\r'
+                i = skip_spaces(text, i + 1)
+            } else if c >= 0x80 {
+                let (r, len) = utf8_decode(text, i)
+                if !is_space(r) { break }
+                nl = nl || r | 1 == 0x2029
+                i += len
+            } else if c == b'/' {
+                if n - i < 2 { break }
+                if text[i + 1] == b'/' {
+                    i = skip_line(text, i + 2)
+                } else if text[i + 1] == b'*' {
+                    let Some(c) = skip_comment(text, i + 2) else {
+                        self.tok.pos = i as u32
+                        fail self.fault(i as u32, "Unterminated comment")
+                    }
+                    nl = nl || c.nl
+                    i = c.end
+                } else {
+                    break
+                }
+            } else if !self.module && c == b'<' && text[i..].starts_with(b"<!--") {
+                i = skip_line(text, i + 4)
+            } else if !self.module &&
+                c == b'-' &&
+                (nl || line_start) &&
+                text[i..].starts_with(b"-->")
+            {
+                i = skip_line(text, i + 3)
+            } else {
+                break
+            }
+        }
+        self.tok.nl = nl
+        i
+    }
+
+    @noinline
+    fn lex_mark(mut self, text: [u8], i: usize)
+        needs Alloc
+        fails Bad
+        requires i < text.len && text.len <= self.text.len
+    {
+        let c = text[i]
+        let c1 = at(text, i + 1)
+        let (kind, width): (Tok, usize) = match c {
+            b'0'..=b'9' => return self.lex_number(text, i)?
+            b'"' | b'\'' => return self.lex_string(text, i)?
+            b'`' => return self.lex_template(i)?
+            b'~' => (Tilde, 1)
+            b'.' => {
+                if c1 >= b'0' && c1 <= b'9' { return self.lex_number(text, i)? }
+                if c1 == b'.' && at(text, i + 2) == b'.' { (Ellipsis, 3) } else { (Dot, 1) }
+            }
+            _ if has(c, MARK) => {
+                let toks = MARK_TOKS[((c + (c >> 6) * 4) & 31) as usize]
+                let c2 = at(text, i + 2)
+                if c1 == c && toks[2] != Invalid {
+                    if c2 == b'=' && toks[3] != Invalid {
+                        (toks[3], 3)
+                    } else if c == b'>' && c2 == b'>' {
+                        if at(text, i + 3) == b'=' { (UShrAssign, 4) } else { (UShr, 3) }
+                    } else {
+                        (toks[2], 2)
+                    }
+                } else if c1 == b'=' && toks[1] != Invalid {
+                    if c == b'!' && c2 == b'=' { (SNe, 3) } else { (toks[1], 2) }
+                } else if c == b'=' && c1 == b'>' {
+                    (Arrow, 2)
+                } else if c == b'?' && c1 == b'.' && !has(c2, DIGIT) {
+                    (QuestDot, 2)
+                } else {
+                    (toks[0], 1)
+                }
+            }
+            b'#' => {
+                if !has(c1, START) && c1 != b'\\' && c1 < 0x80 { fail self.bad_token(i) }
+                self.lex_name_slow(i + 1, true)?
+                self.tok.pos = i as u32
+                return
+            }
+            _ => {
+                if c != b'\\' && c < 0x80 { fail self.bad_token(i) }
+                return self.lex_name_slow(i, false)?
+            }
+        }
+        let end = min(i + width, text.len)
+        self.tok.kind = kind
+        self.tok.end = end as u32
+        self.pos = end
+    }
+
+    @cold
+    @noinline
+    fn bad_token(mut self, i: usize) -> Bad
+        ensures self.text.len == old(self).text.len
+    {
+        self.fault(i as u32, "Invalid or unexpected token")
+    }
+
+    @noinline
+    fn lex_name(mut self, text: [u8], start: usize)
+        needs Alloc
+        fails Bad
+        requires start <= text.len && text.len <= self.text.len
+    {
+        var i = start
+        while text.len - i >= SHORT
+            invariant start <= i && i <= text.len
+        {
+            let len = name_length(Simd.load(text[i..i + SHORT]))
+            i += len
+            if len < SHORT { break }
+        }
+        while i < text.len && has(text[i], PART) { i += 1 }
+        if i < text.len && goes_on(text[i]) { return self.lex_name_slow(start, false)? }
+        self.tok.name =
+            self.tree.names.intern_text(Text { from: start as u32, len: (i - start) as u32 })
+        self.tok.kind = tok_of(self.tok.name.at)
+        self.tok.end = i as u32
+        self.pos = i
+    }
+
+    @noinline
+    fn lex_name_slow(mut self, start: usize, private: bool)
+        needs Alloc
+        fails Bad
+        requires start <= self.text.len
+        ensures self.text.len == old(self).text.len
+    {
+        let text = self.text
+        var i = start
+        self.buf.clear()
+        var escaped = false
+        while i < text.len
+            invariant i <= text.len && self.text.len == text.len
+        {
+            let first = i == start
+            var (c, len) = utf8_decode(text, i)
+            if c == b'\\' as u32 {
+                let Some(e) = unicode_escape(text, i + 1) else {
+                    fail self.fault(i as u32, "Invalid Unicode escape sequence")
+                }
+                if !is_id(e.c, first) {
+                    fail self.fault(i as u32, "Invalid Unicode escape sequence")
+                }
+                escaped = true
+                c = e.c
+                len = e.end - i
+            } else if !is_id(c, first) {
+                if first && c >= 0x80 { fail self.bad_token(i) }
+                break
+            }
+            push_rune(mut self.buf, c)
+            i += len
+        }
+        let name = self.tree.names.intern(self.buf)
+        self.tok.name = name
+        self.tok.escaped = escaped
+        self.tok.end = i as u32
+        self.pos = i
+        let kind = tok_of(name.at)
+        self.tok.kind = if private {
+            PrivateWord
+        } else if escaped && !kind.is_ident() {
+            EscapedKeyword
+        } else {
+            kind
+        }
+    }
+
+    fn lex_escape(mut self, text: [u8], from: usize, template: bool) -> usize?
+        needs Alloc
+        ensures result is Some(end) implies from <= end && end <= text.len
+        ensures self.text.len == old(self).text.len
+    {
+        if from >= text.len { return None }
+        let c = text[from]
+        var i = from + 1
+        var out = c as u32
+        match c {
+            b'n' => out = 10
+            b't' => out = 9
+            b'r' => out = 13
+            b'b' => out = 8
+            b'f' => out = 12
+            b'v' => out = 11
+            b'\n' => return Some(i)
+            b'\r' => return Some(if at(text, i) == b'\n' { i + 1 } else { i })
+            b'x' => {
+                let (high, low) = (at(text, i), at(text, i + 1))
+                if i + 2 > text.len || !has(high, HEX) || !has(low, HEX) { return None }
+                out = hex_value(high) << 4 | hex_value(low)
+                i += 2
+            }
+            b'u' => {
+                let e = unicode_escape(text, from)?
+                out = e.c
+                i = e.end
+            }
+            b'0'..=b'9' => {
+                let alone = c == b'0' && !has(at(text, i), DIGIT)
+                if alone { out = 0 } else if template { return None } else { self.tok.octal = true }
+                if !alone && c < b'8' {
+                    out = (c % 8) as u32
+                    var limit = if c <= b'3' { 2 } else { 1 }
+                    while limit > 0 && i < text.len && text[i] >= b'0' && text[i] <= b'7' {
+                        out = out % 64 * 8 + (text[i] % 8) as u32
+                        i += 1
+                        limit -= 1
+                    }
+                }
+            }
+            _ => if c >= 0x80 {
+                if is_line_mark(text, from) { return Some(from + 3) }
+                say(mut self.buf, [c])
+                return Some(i)
+            }
+        }
+        push_rune(mut self.buf, out)
+        Some(i)
+    }
+
+    @noinline
+    fn lex_string(mut self, text: [u8], start: usize)
+        needs Alloc
+        fails Bad
+        requires start < text.len && text.len <= self.text.len
+    {
+        let mark = text[start]
+        var i = start + 1
+        var chunk = i
+        self.tok.octal = false
+        loop
+            invariant start < chunk && chunk <= i && i <= text.len
+        {
+            i = near_end(text, i, mark)
+            if i < text.len && text[i] == mark { break }
+            i = stop_from(text, i, mark, b'\\')
+            if i >= text.len { fail self.bad_token(start) }
+            let c = text[i]
+            if c == mark { break }
+            if c == b'\n' || c == b'\r' { fail self.bad_token(start) }
+            if c != b'\\' {
+                i += 1
+                continue
+            }
+            if !self.tok.escaped {
+                self.buf.clear()
+                self.tok.escaped = true
+            }
+            say(mut self.buf, text[chunk..i])
+            let escaped = at(text, i + 1)
+            if escaped == b'n' {
+                self.buf.push(b'\n')
+                i += 2
+                chunk = i
+                continue
+            }
+            if escaped >= b' ' && escaped < 0x80 && !has(escaped, PART) {
+                chunk = i + 1
+                i += 2
+                continue
+            }
+            let Some(next) = self.lex_escape(text, i + 1, false) else {
+                fail self.fault(i as u32, "Invalid escape sequence")
+            }
+            i = next
+            chunk = i
+        }
+        if self.tok.escaped {
+            say(mut self.buf, text[chunk..i])
+            self.tok.text = self.tree.names.keep(self.buf)
+        } else {
+            self.tok.text = Text { from: chunk as u32, len: (i - chunk) as u32 }
+        }
+        self.tok.kind = Str
+        self.tok.end = (i + 1) as u32
+        self.pos = i + 1
+    }
+
+    @noinline
+    pub fn lex_template(mut self, start: usize)
+        needs Alloc
+        fails Bad
+    {
+        let text = self.text
+        if start >= text.len { fail self.bad_token(start) }
+        let first = start + 1
+        var i = first
+        var chunk = i
+        self.tok.bad_escape = false
+        self.tok.octal = false
+        var dirty = false
+        var returns = false
+        loop
+            invariant first <= chunk && chunk <= i
+        {
+            if i >= text.len {
+                fail self.fault(start as u32, "Unterminated template literal")
+            }
+            let c = text[i]
+            if c == b'`' || c == b'$' && at(text, i + 1) == b'{' { break }
+            if c != b'\\' && c != b'\r' {
+                i += 1
+                continue
+            }
+            if !dirty {
+                self.buf.clear()
+                dirty = true
+            }
+            say(mut self.buf, text[chunk..i])
+            if c == b'\r' {
+                returns = true
+                say(mut self.buf, b"\n")
+                i += if at(text, i + 1) == b'\n' { 2 } else { 1 }
+            } else {
+                if at(text, i + 1) == b'\r' { returns = true }
+                i = self.lex_escape(text, i + 1, true) else {
+                    self.tok.bad_escape = true
+                    i + 1
+                }
+            }
+            chunk = i
+        }
+        if dirty {
+            say(mut self.buf, text[chunk..i])
+            self.tok.text = self.tree.names.keep(self.buf)
+        }
+        self.tok.raw = if returns {
+            self.buf.clear()
+            var at = first
+            while at < i {
+                if text[at] == b'\r' {
+                    say(mut self.buf, b"\n")
+                    if at + 1 < i && text[at + 1] == b'\n' { at += 1 }
+                } else {
+                    say(mut self.buf, text[at..at + 1])
+                }
+                at += 1
+            }
+            self.tree.names.keep(self.buf)
+        } else {
+            Text { from: first as u32, len: (i - first) as u32 }
+        }
+        if !dirty { self.tok.text = self.tok.raw }
+        self.tok.kind = Template
+        self.tok.tail = text[i] == b'`'
+        i += if self.tok.tail { 1 } else { 2 }
+        self.tok.end = i as u32
+        self.pos = i
+    }
+
+    fn missing_slash(mut self) -> Bad {
+        self.fault(self.tok.pos, "Invalid regular expression: missing /")
+    }
+
+    fn bad_flags(mut self, i: usize) -> Bad {
+        self.fault(i as u32, "Invalid regular expression flags")
+    }
+
+    pub fn lex_regex(mut self) -> (Text, u8)
+        needs Alloc
+        fails Bad
+    {
+        let text = self.text
+        let start = self.tok.pos as usize + 1
+        var i = start
+        var in_class = false
+        loop
+            invariant start <= i && self.text.len == text.len
+        {
+            if i >= text.len || at_line_break(text, i) { fail self.missing_slash() }
+            match text[i] {
+                b'\\' => {
+                    i += 1
+                    if i >= text.len || at_line_break(text, i) { fail self.missing_slash() }
+                }
+                b'[' => in_class = true
+                b']' => in_class = false
+                b'/' => if !in_class { break }
+                _ => {}
+            }
+            i += 1
+        }
+        let pattern = Text { from: start as u32, len: (i - start) as u32 }
+        i += 1
+        let from = i
+        var seen = 0u32
+        while i < text.len && has(text[i], PART)
+            invariant i <= text.len && self.text.len == text.len
+        {
+            let bit = 1u32 << (text[i] & 31) as u32
+            if !b"dgimsuvy".contains(text[i]) || seen & bit != 0 { fail self.bad_flags(i) }
+            seen |= bit
+            i += 1
+        }
+        let both = 1u32 << (b'u' & 31) as u32 | 1u32 << (b'v' & 31) as u32
+        if seen & both == both || at(text, i) == b'\\' { fail self.bad_flags(from) }
+        if at(text, i) >= 0x80 && is_id(utf8_decode(text, i).0, false) { fail self.bad_flags(i) }
+        if !self.checked &&
+            check_regex(text[start..from - 1], text[from..i], self.bounds()) is Some(why)
+        {
+            fail self.fault_regex(pattern, why)
+        }
+        self.tok.end = i as u32
+        self.pos = i
+        (pattern, (i - from) as u8)
+    }
+
+    @noinline
+    fn lex_digits(mut self, text: [u8], from: usize, class: u8) -> Digits
+        fails Bad
+        requires from <= text.len
+        ensures from <= result.end && result.end <= text.len
+        ensures self.text.len == old(self).text.len
+    {
+        var i = from
+        var separated = false
+        while i < text.len
+            invariant from <= i && i <= text.len
+        {
+            let c = text[i]
+            if has(c, class) {
+                i += 1
+                continue
+            }
+            if c != b'_' { break }
+            if i == from || text[i - 1] == b'_' || !has(at(text, i + 1), class) {
+                fail self.fault(i as u32, "Numeric separators are not allowed here")
+            }
+            separated = true
+            i += 1
+        }
+        Digits { end: i, separated }
+    }
+
+    fn without_separators(mut self, digits: [u8])
+        needs Alloc
+        ensures self.text.len == old(self).text.len
+    {
+        self.buf.clear()
+        for c in digits { if c != b'_' { say(mut self.buf, [c]) } }
+    }
+
+    @noinline
+    fn lex_number(mut self, text: [u8], start: usize)
+        needs Alloc
+        fails Bad
+        requires start < text.len && text.len <= self.text.len
+    {
+        self.tok.kind = Num
+        self.tok.octal = false
+        var i = start
+        var small = 0u64
+        while i < text.len && i < start + 15 && has(text[i], DIGIT) {
+            small = small *% 10 +% (text[i] & 15) as u64
+            i += 1
+        }
+        if i < text.len &&
+            !goes_on(text[i]) &&
+            text[i] != b'.' &&
+            i > start &&
+            (text[start] != b'0' || i == start + 1)
+        {
+            self.tok.num = small as f64
+            self.tok.end = i as u32
+            self.pos = i
+            return
+        }
+        i = start
+        var big_allowed = true
+        if text[i] == b'0' && i + 1 < text.len {
+            let next = text[i + 1]
+            let radix = match next | 0x20 {
+                b'x' => 16u32
+                b'o' => 8
+                b'b' => 2
+                _ => 0
+            }
+            if radix != 0 {
+                let d = self.lex_digits(text, start + 2, HEX)?
+                let digits = text[start + 2..d.end]
+                if digits.len == 0 { fail self.bad_token(start) }
+                for c in digits {
+                    if c != b'_' && hex_value(c) as u32 >= radix { fail self.bad_token(start) }
+                }
+                self.without_separators(digits)
+                self.tok.num = parse_radix(Narrow(self.buf), radix).0
+                return self.lex_number_end(text, start, d, true)?
+            }
+            if has(next, DIGIT) || next == b'_' {
+                self.tok.octal = true
+                big_allowed = false
+                var octal = true
+                while i < text.len && has(text[i], DIGIT) {
+                    octal = octal && text[i] < b'8'
+                    i += 1
+                }
+                if at(text, i) == b'_' {
+                    fail self.fault(i as u32, "Numeric separators are not allowed here")
+                }
+                if octal {
+                    self.tok.num = parse_radix(Narrow(text[start..i]), 8).0
+                    return self.lex_number_end(
+                        text,
+                        start,
+                        Digits { end: i, separated: false },
+                        false
+                    )?
+                }
+            }
+        }
+        var d = self.lex_digits(text, start, DIGIT)?
+        i = d.end
+        var mantissa = 0u64
+        var digits = 0u32
+        var scale = 0i32
+        for c in text[start..i] {
+            if c != b'_' {
+                mantissa = mantissa *% 10 +% (c % 16) as u64
+                digits = digits +| 1
+            }
+        }
+        if at(text, i) == b'.' {
+            big_allowed = false
+            let from = i + 1
+            let more = self.lex_digits(text, from, DIGIT)?
+            i = more.end
+            d.separated = d.separated || more.separated
+            for c in text[from..i] {
+                if c != b'_' {
+                    mantissa = mantissa *% 10 +% (c % 16) as u64
+                    digits = digits +| 1
+                    scale = scale -| 1
+                }
+            }
+        }
+        if at(text, i) | 0x20 == b'e' {
+            big_allowed = false
+            var from = i + 1
+            let sign = at(text, from)
+            if sign == b'+' || sign == b'-' { from += 1 }
+            let more = self.lex_digits(text, from, DIGIT)?
+            i = more.end
+            if i == from { fail self.bad_token(start) }
+            d.separated = d.separated || more.separated
+            var exponent = 0i32
+            for c in text[from..i]
+                invariant exponent >= 0 && exponent <= 1 << 20
+            {
+                if c != b'_' { exponent = min(exponent * 10 + (c % 16) as i32, 1 << 20) }
+            }
+            scale = if sign == b'-' { scale -| exponent } else { scale +| exponent }
+        }
+        d.end = i
+        if digits <= 19 {
+            self.tok.num = decimal_to_f64(mantissa, scale)
+        } else if !(big_allowed && at(text, i) == b'n') {
+            self.tok.num = self.slow_number(text[start..i])
+        }
+        self.lex_number_end(text, start, d, big_allowed)?
+    }
+
+    @noinline
+    fn slow_number(mut self, digits: [u8]) -> f64
+        needs Alloc
+        ensures self.text.len == old(self).text.len
+    {
+        self.without_separators(digits)
+        parse_f64(Narrow(self.buf)).0
+    }
+
+    @noinline
+    fn lex_number_end(mut self, text: [u8], start: usize, d: Digits, big_allowed: bool)
+        needs Alloc
+        fails Bad
+        requires start <= d.end && d.end <= text.len && text.len <= self.text.len
+    {
+        var i = d.end
+        if big_allowed && at(text, i) == b'n' {
+            self.tok.kind = BigInt
+            self.tok.text = if d.separated {
+                self.without_separators(text[start..i])
+                self.tree.names.keep(self.buf)
+            } else {
+                Text { from: start as u32, len: (i - start) as u32 }
+            }
+            i += 1
+        }
+        if i < text.len {
+            let c = text[i]
+            if has(c, PART) || c == b'\\' || c >= 0x80 && is_id(utf8_decode(text, i).0, true) {
+                fail self.bad_token(i)
+            }
+        }
+        self.tok.end = i as u32
+        self.pos = i
+    }
+}
+
+@noinline
+fn is_id(c: u32, first: bool) -> bool {
+    if c < 0x80 { return has(c as u8, if first { START } else { PART }) }
+    if first { is_id_start(c) } else { is_id_continue(c) }
+}
+
+test "a name ends where its letters end"(bytes: [u8; 16]) {
+    var len = 0usize
+    while len < 16 && has(bytes[len], PART) { len += 1 }
+    expect name_length(Simd.load(bytes)) == len
+    var named = bytes
+    for i in 0..16 { named[i] = b"azAZ09_$mM5.,q w"[(bytes[i] % 16) as usize] }
+    len = 0
+    while len < 16 && has(named[len], PART) { len += 1 }
+    expect name_length(Simd.load(named)) == len
+}
+
+test "every byte is told apart" {
+    for c in 0..256usize {
+        expect name_length(Simd.splat(c as u8)) == if has(c as u8, PART) { 16 } else { 0 }
+    }
+}

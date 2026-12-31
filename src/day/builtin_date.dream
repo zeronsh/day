@@ -1,0 +1,416 @@
+use day.calls.call
+use day.convert.Hint
+use day.date.{
+    Field, Parts, Style, TEXT_MOST, Time, from_parts, parse, text, utc_from_local, widen_year,
+    with_fields
+}
+use day.function.proto_for
+use day.protos
+use day.gc.alloc_leaf_apart as alloc_leaf
+use day.layout
+use day.frame.Slot
+use day.layout.{BYTES, Gc, NativeFunction, Object, Thrown, Wrapper}
+use day.native.{Member, arg, fixed, method, same}
+use day.property.{kept_own, known_slot}
+use day.quick
+use day.space.bytes_of
+use std.cpu.likely
+use day.string.{new_text, text_of_bytes}
+use day.throw.{range_error, type_error}
+use day.value.{EMPTY, NULL, UNDEFINED, Value}
+use day.vm.Vm
+use day.zone.Zone
+
+const ZONE_AT: usize = 16
+const LOCAL: bool = false
+const UTC: bool = true
+
+const YEAR: usize = 0
+const MONTH: usize = 1
+const DATE_OF_MONTH: usize = 2
+const HOURS: usize = 3
+const MINUTES: usize = 4
+const SECONDS: usize = 5
+const MILLIS: usize = 6
+const FIELDS: [Field; 8] = [Year, Month, Date, Hours, Minutes, Seconds, Millis, Day]
+
+const TEXT: usize = 0
+const DATE_TEXT: usize = 1
+const TIME_TEXT: usize = 2
+const ISO: usize = 3
+const LOCALE: usize = 4
+const LOCALE_DATE: usize = 5
+const LOCALE_TIME: usize = 6
+const UTC_TEXT: usize = 7
+
+const TEXTS: [(Style, Parts); 8] = [
+    (Local, Both),
+    (Local, OnlyDate),
+    (Local, OnlyTime),
+    (Iso, Both),
+    (Locale, Both),
+    (Locale, OnlyDate),
+    (Locale, OnlyTime),
+    (Utc, Both)
+]
+
+pub const DATE: [Member; 47] = [
+    method("toString", 0, date_told<TEXT>),
+    method("toDateString", 0, date_told<DATE_TEXT>),
+    method("toTimeString", 0, date_told<TIME_TEXT>),
+    method("toISOString", 0, date_told<ISO>),
+    method("toLocaleString", 0, date_told<LOCALE>),
+    method("toLocaleDateString", 0, date_told<LOCALE_DATE>),
+    method("toLocaleTimeString", 0, date_told<LOCALE_TIME>),
+    method("getTime", 0, date_get_time, quick.DATE_VALUE),
+    method("valueOf", 0, date_get_time, quick.DATE_VALUE),
+    method("setTime", 1, date_set_time),
+    method("getTimezoneOffset", 0, date_get_timezone_offset),
+    method("getFullYear", 0, date_get, quick.DATE_GET + 0),
+    method("getUTCFullYear", 0, date_get, quick.DATE_GET + 8),
+    method("getMonth", 0, date_get, quick.DATE_GET + 1),
+    method("getUTCMonth", 0, date_get, quick.DATE_GET + 9),
+    method("getDate", 0, date_get, quick.DATE_GET + 2),
+    method("getUTCDate", 0, date_get, quick.DATE_GET + 10),
+    method("getDay", 0, date_get, quick.DATE_GET + 7),
+    method("getUTCDay", 0, date_get, quick.DATE_GET + 15),
+    method("getHours", 0, date_get, quick.DATE_GET + 3),
+    method("getUTCHours", 0, date_get, quick.DATE_GET + 11),
+    method("getMinutes", 0, date_get, quick.DATE_GET + 4),
+    method("getUTCMinutes", 0, date_get, quick.DATE_GET + 12),
+    method("getSeconds", 0, date_get, quick.DATE_GET + 5),
+    method("getUTCSeconds", 0, date_get, quick.DATE_GET + 13),
+    method("getMilliseconds", 0, date_get, quick.DATE_GET + 6),
+    method("getUTCMilliseconds", 0, date_get, quick.DATE_GET + 14),
+    method("setFullYear", 3, date_set<YEAR, LOCAL>),
+    method("setUTCFullYear", 3, date_set<YEAR, UTC>),
+    method("setMonth", 2, date_set<MONTH, LOCAL>),
+    method("setUTCMonth", 2, date_set<MONTH, UTC>),
+    method("setDate", 1, date_set<DATE_OF_MONTH, LOCAL>),
+    method("setUTCDate", 1, date_set<DATE_OF_MONTH, UTC>),
+    method("setHours", 4, date_set<HOURS, LOCAL>),
+    method("setUTCHours", 4, date_set<HOURS, UTC>),
+    method("setMinutes", 3, date_set<MINUTES, LOCAL>),
+    method("setUTCMinutes", 3, date_set<MINUTES, UTC>),
+    method("setSeconds", 2, date_set<SECONDS, LOCAL>),
+    method("setUTCSeconds", 2, date_set<SECONDS, UTC>),
+    method("setMilliseconds", 1, date_set<MILLIS, LOCAL>),
+    method("setUTCMilliseconds", 1, date_set<MILLIS, UTC>),
+    method("toJSON", 1, date_to_json),
+    method("getYear", 0, date_get_year),
+    method("setYear", 1, date_set_year),
+    method("toUTCString", 0, date_told<UTC_TEXT>),
+    same("toGMTString", "toUTCString"),
+    Member { quick: quick.DATE_PRIMITIVE, ..fixed("@@toPrimitive", 1, date_to_primitive) }
+]
+
+pub const DATE_CTOR: [Member; 3] = [
+    method("now", 0, date_now),
+    method("parse", 1, date_parse),
+    method("UTC", 7, date_utc)
+]
+
+fn this_date(mut vm: Vm, this: Value) -> Gc<Wrapper>
+    fails Thrown
+{
+    if this.of_kind<Wrapper>(layout.DATE) is Some(d) { return d }
+    fail type_error(mut vm, "this is not a Date object")
+}
+
+@inline
+fn time_in(v: Value) -> Time? {
+    if v.is_int() { return Time.at(v.to_int() as i64) }
+    Time.clip(v.to_double())
+}
+
+@noinline
+fn value_of(t: Time?) -> Value {
+    if t is Some(t) { Value.long(t.ms) } else { Value.double(f64.NAN) }
+}
+
+fn put_time(d: Gc<Wrapper>, t: Time?) -> Value {
+    let v = value_of(t)
+    d.now().value = v
+    v
+}
+
+fn date_get(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(f) = vm.callee.get() else { return UNDEFINED }
+    date_field(mut vm, this, f.quick as usize -% quick.DATE_GET as usize)?
+}
+
+@inline
+fn here(mut vm: Vm) -> Gc<Zone>
+    fails Thrown
+{
+    if vm.zone.get() is Some(zone) { return zone }
+    zone_made(mut vm)?
+}
+
+@cold
+@noinline
+fn zone_made(mut vm: Vm) -> Gc<Zone>
+    fails Thrown
+{
+    let cell = alloc_leaf(mut vm, ZONE_AT + bytes_of<Zone>() as usize, BYTES)?
+    let zone: Gc<Zone> = Gc.at(cell.bits + ZONE_AT as u64)
+    zone.now().begin()
+    vm.zone = zone.link()
+    zone
+}
+
+@noinline
+pub fn date_field(mut vm: Vm, this: Value, which: usize) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    let side = which / 8 % 2
+    if vm.fields.of[side] != d.value.bits {
+        let Some(t) = time_in(d.value) else { return d.value }
+        let m = if side == 1 { t.utc() } else { t.local(mut here(mut vm)?.now()) }
+        m.parts(mut vm.fields.parts, side * 8)
+        vm.fields.of[side] = d.value.bits
+    }
+    Value.int(vm.fields.parts[which % 16])
+}
+
+fn date_set<const F: usize, const IS_UTC: bool>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    date_with(mut vm, this, args, FIELDS[F], IS_UTC)?
+}
+
+@noinline
+fn date_with(mut vm: Vm, this: Value, args: [Value], first: Field, is_utc: bool) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    let before = time_in(d.value)
+    let most = if first as usize <= Field.Date as usize {
+        3 -% first as usize
+    } else {
+        7 -% first as usize
+    }
+    let n = max(min(args.len, min(most, 4)), 1)
+    var given = [0.0; 4]
+    for i in 0..n { given[i] = vm.to_number(arg(args, i))? }
+    if before is None && first != Year { return value_of(None) }
+    put_time(d, with_fields(before, first, given[..n], is_utc, mut here(mut vm)?.now()))
+}
+
+fn date_get_time(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    this_date(mut vm, this)?.value
+}
+
+fn date_set_time(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    put_time(d, Time.clip(vm.to_number(arg(args, 0))?))
+}
+
+fn date_get_timezone_offset(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    let Some(t) = time_in(d.value) else { return d.value }
+    Value.number(t.zone_minutes(mut here(mut vm)?.now()))
+}
+
+fn date_get_year(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let year = date_field(mut vm, this, YEAR)?
+    if year.is_int() { Value.int(year.to_int() -% 1900) } else { year }
+}
+
+fn date_set_year(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    let before = time_in(d.value)
+    let year = widen_year(vm.to_number(arg(args, 0))?)
+    put_time(d, with_fields(before, Year, [year], LOCAL, mut here(mut vm)?.now()))
+}
+
+fn date_told<const T: usize>(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    date_text(mut vm, this, TEXTS[T].0, TEXTS[T].1)?
+}
+
+@noinline
+fn date_text(mut vm: Vm, this: Value, style: Style, parts: Parts) -> Value
+    fails Thrown
+{
+    let d = this_date(mut vm, this)?
+    let Some(t) = time_in(d.value) else {
+        if style == Iso { fail range_error(mut vm, "Invalid time value") }
+        return text_of_bytes(mut vm, b"Invalid Date")?.value()
+    }
+    time_text(mut vm, t, style, parts)?
+}
+
+fn time_text(mut vm: Vm, t: Time, style: Style, parts: Parts) -> Value
+    fails Thrown
+{
+    var out = [0u8; TEXT_MOST]
+    let n = text(mut out, t, style, parts, mut here(mut vm)?.now())
+    new_text(mut vm, Narrow(out[..n]))?.value()
+}
+
+fn date_to_json(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let o = vm.to_object(this)?.value()
+    let time = vm.to_primitive(o, Number)?
+    if time.as_number() is Some(f) && f - f != 0.0 { return NULL }
+    let name = vm.names.toISOString
+    let f = vm.get(o, name)?
+    if !f.is_callable() { fail type_error(mut vm, "toISOString is not a function") }
+    call(mut vm, f, o, [])?
+}
+
+fn date_to_primitive(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    if !this.is_object() {
+        fail type_error(mut vm, "Date.prototype[Symbol.toPrimitive] called on non-object")
+    }
+    let hint = arg(args, 0)
+    if hint.string() is Some(s) {
+        let key = vm.key_of(s)?
+        if key == vm.names.string_ || key == vm.names.default_ {
+            return vm.ordinary_to_primitive(this, Text)?
+        }
+        if key == vm.names.number { return vm.ordinary_to_primitive(this, Number)? }
+    }
+    fail type_error(mut vm, "Invalid hint: %", hint)
+}
+
+fn is_own(v: Value, number: u8) -> bool {
+    v.of_kind<NativeFunction>(layout.NATIVE_FUNCTION) is Some(f) && f.quick == number as u16
+}
+
+pub struct PlainDates {
+    shape: u32 = 0
+    epoch: u32 = 0
+    primitive_at: Slot = Slot { at: 0 }
+    value_at: Slot = Slot { at: 0 }
+    primitive: Value = EMPTY
+    value: Value = EMPTY
+}
+
+impl PlainDates {
+    @inline
+    fn holds(self, shape: u32, epoch: u32) -> bool {
+        self.shape == shape &&
+            self.epoch == epoch &&
+            self.primitive_at.get() == self.primitive &&
+            self.value_at.get() == self.value
+    }
+}
+
+@noinline
+pub fn date_number(mut vm: Vm, v: Value) -> Value?
+    fails Thrown
+{
+    let Some(d) = v.of_kind<Wrapper>(layout.DATE) else { return None }
+    if likely(vm.dates.holds(d.cell().shape, vm.proto_epoch)) { return Some(d.value) }
+    date_number_asked(mut vm, v)?
+}
+
+@noinline
+fn date_number_asked(mut vm: Vm, v: Value) -> Value?
+    fails Thrown
+{
+    let d: Gc<Wrapper> = Gc.at(v.bits)
+    let (primitive, value) = (vm.names.Symbol_toPrimitive, vm.names.valueOf)
+    let Some(first) = known_slot(mut vm, v, primitive)? else { return None }
+    if !is_own(first.get(), quick.DATE_PRIMITIVE) { return None }
+    let Some(second) = known_slot(mut vm, v, value)? else { return None }
+    if !is_own(second.get(), quick.DATE_VALUE) { return None }
+    let o: Gc<Object> = Gc.at(v.bits)
+    if kept_own(vm, o, primitive) == Some(false) && kept_own(vm, o, value) == Some(false) {
+        vm.dates = PlainDates {
+            shape: o.cell.shape,
+            epoch: vm.proto_epoch,
+            primitive_at: first,
+            value_at: second,
+            primitive: first.get(),
+            value: second.get()
+        }
+    }
+    Some(d.value)
+}
+
+fn numbers_of(mut vm: Vm, args: [Value], mut given: [f64; 7]) -> usize
+    fails Thrown
+    ensures result <= 7
+{
+    let n = min(args.len, 7)
+    for i in 0..n { given[i] = vm.to_number(arg(args, i))? }
+    n
+}
+
+fn time_of_value(mut vm: Vm, v: Value) -> Time?
+    fails Thrown
+{
+    if v.of_kind<Wrapper>(layout.DATE) is Some(d) { return time_in(d.value) }
+    let p = vm.to_primitive(v)?
+    if p.string() is Some(s) {
+        let told = vm.chars(s)?
+        return parse(told, mut here(mut vm)?.now())
+    }
+    Time.clip(vm.to_number(p)?)
+}
+
+pub fn date_new(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let t = if args.len == 0 {
+        Some(Time.now())
+    } else if args.len == 1 {
+        time_of_value(mut vm, args[0])?
+    } else {
+        var given = [0.0; 7]
+        let n = numbers_of(mut vm, args, mut given)?
+        utc_from_local(from_parts(given[..n]), mut here(mut vm)?.now())
+    }
+    let proto = proto_for(mut vm, this, protos.DATE)?
+    let d: Gc<Wrapper> = vm.object_of_kind(layout.DATE, 24, proto)?.to()
+    let _ = put_time(d, t)
+    d.value()
+}
+
+pub fn date_call(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    time_text(mut vm, Time.now(), Local, Both)?
+}
+
+fn date_now(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    value_of(Some(Time.now()))
+}
+
+fn date_parse(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let s = vm.to_text(arg(args, 0))?
+    let told = vm.chars(s)?
+    value_of(parse(told, mut here(mut vm)?.now()))
+}
+
+fn date_utc(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    var given = [0.0; 7]
+    let n = numbers_of(mut vm, args, mut given)?
+    value_of(Time.clip(from_parts(given[..n])))
+}

@@ -1,0 +1,262 @@
+use std.alloc.Fixed
+use day.whole.Whole
+use day.agents.{agent_open, crowd_around}
+use day.buffer.{IMMUTABLE, buffer_detach}
+use day.throw.{error_spared, type_error}
+use day.compile.script_run
+use day.compile
+use day.calls.call
+use day.function.closure_new
+use day.gc.collect
+use day.layout.{ARRAY_BUFFER, ArrayBuffer, Code, Gc, Object, Text, Thrown}
+use day.message.quiet_get
+use day.native
+use day.module.{Module, module_evaluate, module_link, module_load, module_named}
+use day.module_files.{FILES, module_finish}
+use day.native.{Member, arg, members, method}
+use day.parser.Options
+use day.realm.realm_open
+use day.shape.{HIDDEN, PLAIN}
+use day.platform.on_windows
+use day.system.{
+    Ended, INPUT, OUTPUT, apart, file_read, isolated, leave, put_out, take_in, task_given
+}
+use day.timers.{TIMERS, events_run, jobs_drain}
+use day.value.{EMPTY, NULL, UNDEFINED, Value}
+use day.vm.{Vm, vm_new}
+
+const FAILED: [u8] = b"\x1f"
+const ENDED: [u8] = b"\x1e"
+const STRICT: [u8] = b"\"use strict\";\n"
+const CHUNK: usize = 4096
+
+const HOST: [Member; 4] = [
+    method("evalScript", 1, eval_script),
+    method("detachArrayBuffer", 1, detach_array_buffer),
+    method("gc", 0, host_gc),
+    method("drainJobs", 0, drain_jobs)
+]
+
+fn eval_script(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let text = vm.to_text(arg(args, 0))?
+    let old = vm.sink_open()?
+    defer vm.sink_close(old)
+    vm.say_text(text)?
+    let sink = vm.sink
+    script_run(mut vm, b"evalScript", sink.text(0))?
+}
+
+fn detach_array_buffer(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    let Some(b) = arg(args, 0).of_kind<ArrayBuffer>(ARRAY_BUFFER) else {
+        fail type_error(mut vm, "cannot detach this buffer")
+    }
+    if b.is(IMMUTABLE) { fail type_error(mut vm, "cannot detach this buffer") }
+    buffer_detach(vm, b)
+    NULL
+}
+
+fn host_gc(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    collect(mut vm)
+    UNDEFINED
+}
+
+fn drain_jobs(mut vm: Vm, this: Value, args: [Value]) -> Value
+    fails Thrown
+{
+    jobs_drain(mut vm, false)?
+    UNDEFINED
+}
+
+fn host_open(mut vm: Vm)
+    fails Thrown
+{
+    realm_open(mut vm, TIMERS)?
+    error_spared(mut vm)?
+    vm.modules.host = Some(FILES)
+    let Some(global) = vm.global.get() else { return }
+    let above = vm.protos.object
+    let host = vm.object_new(above)?
+    let (name, global_name) = (vm.key_of_bytes(b"$262")?, vm.key_of_bytes(b"global")?)
+    vm.put(global, name, host.value(), HIDDEN)?
+    vm.put(host, global_name, global.value(), PLAIN)?
+    members(mut vm, host, HOST)?
+    agent_open(mut vm, host)?
+}
+
+fn say_line(mut vm: Vm, s: Gc<Text>) {
+    let from = vm.sink.len
+    let _ = try vm.say_text(s)
+    let sink = vm.sink
+    for part in sink.text(from).split(b'\n') { vm.say(part); vm.say(b" ") }
+    vm.say_less(from, sink.len)
+    vm.sink.len -|= 1
+}
+
+fn told(mut vm: Vm, message: [u8]) -> bool {
+    vm.say(message)
+    vm.say(b"\n")
+    let sink = vm.sink
+    put_out(OUTPUT, sink.text(0))
+    false
+}
+
+fn told_thrown(mut vm: Vm, phase: [u8]) -> bool {
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
+    let thrown = vm.exception
+    vm.exception = EMPTY
+    for part in [FAILED, phase, b"\t"] { vm.say(part) }
+    if thrown.object() is Some(o) {
+        let (constructor, name_key) = (vm.names.constructor, vm.names.name)
+        if quiet_get(mut vm, o, constructor).object() is Some(f) {
+            if quiet_get(mut vm, f, name_key).string() is Some(s) {
+                say_line(mut vm, s)
+            }
+        }
+    }
+    vm.say(b"\t")
+    let Ok(text) = try vm.to_text(thrown) else { return told(mut vm, b"unprintable exception") }
+    say_line(mut vm, text)
+    told(mut vm, b"")
+}
+
+fn file_run(mut vm: Vm, path: [u8], before: [u8], may_be_crowd: bool) -> bool {
+    let mark = vm.scratch.open_surely()
+    defer vm.scratch.close(false)
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
+    let old = vm.sink_surely()
+    defer vm.sink_close(old)
+    let Some(text) = file_read(path) else {
+        return told(mut vm, b"\x1fhost\t\tcannot read file")
+    }
+    vm.say(before)
+    vm.say(text)
+    let sink = vm.sink
+    let source = sink.text(0)
+    if may_be_crowd && names_agent(text) {
+        return crowd_around(mut vm, |mut vm| text_run(mut vm, path, source), vm_of_agent, leave)
+    }
+    text_run(mut vm, path, source)
+}
+
+fn vm_of_agent() -> Vm? { preload([]) }
+
+const AGENT: [u8] = b"$262.agent"
+
+fn names_agent(text: [u8]) -> bool {
+    for i in 0..text.len -| AGENT.len {
+        if text[i] == b'$' && text[i..i + AGENT.len] == AGENT { return true }
+    }
+    false
+}
+
+fn text_run(mut vm: Vm, path: [u8], source: [u8]) -> bool {
+    let code = try compile.compile_code(mut vm, path, source) catch {
+        _ => return told_thrown(mut vm, b"parse")
+    }
+    if try code_run(mut vm, code) is Err(_) { return told_thrown(mut vm, b"runtime") }
+    true
+}
+
+fn module_job(mut vm: Vm, path: [u8]) -> bool {
+    let m = try module_named(mut vm, path) catch { _ => return told_thrown(mut vm, b"parse") }
+    if try module_prepared(mut vm, m) is Err(_) { return told_thrown(mut vm, b"resolution") }
+    let done = try module_evaluate(mut vm, m) catch {
+        _ => return told_thrown(mut vm, b"runtime")
+    }
+    if done.get() is Some(p) { p.now().handled = true }
+    if try module_finish(mut vm, done, false) is Err(_) { return told_thrown(mut vm, b"runtime") }
+    true
+}
+
+fn module_prepared(mut vm: Vm, m: Gc<Module>)
+    fails Thrown
+{
+    module_load(mut vm, m)?
+    module_link(mut vm, m)?
+}
+
+fn code_run(mut vm: Vm, code: Gc<Code>)
+    fails Thrown
+{
+    let f = closure_new(mut vm, code)?
+    call(mut vm, f.value(), UNDEFINED, [])?
+    events_run(mut vm, false)?
+}
+
+fn preload(paths: [str]) -> Vm? {
+    var vm = vm_new()?
+    if try host_open(mut vm) is Err(_) { return None }
+    for path in paths { if !file_run(mut vm, path.bytes(), b"", false) { return None } }
+    Some(move vm)
+}
+
+fn job_run(mut vm: Vm, line: [u8]) -> bool {
+    var fields = line.split(b'\t')
+    fields.next()
+    let mode = fields.next() else { return false }
+    let path = fields.next() else { return false }
+    for include in fields { if !file_run(mut vm, include, b"", false) { return false } }
+    if mode.ends_with(b"module") { return module_job(mut vm, path) }
+    file_run(mut vm, path, if mode == b"strict" { STRICT } else { b"" }, true)
+}
+
+fn job_start(mut vm: Vm, line: [u8]) -> bool {
+    if !names_raw(line) { return job_run(mut vm, line) }
+    var fresh = preload([]) else { return false }
+    job_run(mut fresh, line)
+}
+
+fn names_raw(line: [u8]) -> bool {
+    let Some(at) = line.iter().position(|b| b == b'\t') else { return false }
+    line[at + 1..].starts_with(b"raw")
+}
+
+fn seconds_of(line: [u8]) -> usize {
+    var n = 0usize
+    for b in line {
+        if b -% b'0' > 9 { break }
+        n = n +% n *% 9 +% (b - b'0') as usize
+    }
+    n
+}
+
+pub fn test262_serve(paths: [str]) {
+    var vm = preload(paths) else { leave(1); return }
+    let mark = vm.scratch.open_surely()
+    provide Alloc = Whole { room: Fixed { buffer: mut mark.place()[..mark.room()] } }
+    var line: Vec<u8> = []
+    vm.sink_surely()
+    var chunk = [0u8; CHUNK]
+    if task_given(mut chunk) is Some(n) {
+        return leave(if job_start(mut vm, chunk[..n]) { 0 } else { 1 })
+    }
+    loop {
+        let n = take_in(INPUT, mut chunk) else { 0 }
+        if n == 0 { return }
+        for b in chunk[..min(n, CHUNK)] {
+            if b != b'\n' { line.push(b); continue }
+            let ended = if on_windows() {
+                apart(seconds_of(line), line)
+            } else {
+                isolated(seconds_of(line), || job_start(mut vm, line))
+            }
+            let (word, code) = match ended {
+                Exit(code) => (b"exit ", code)
+                Signal(code) => (b"signal ", code)
+            }
+            vm.sink.len = 0
+            vm.say(ENDED)
+            vm.say(word)
+            vm.say_count(code as u64)
+            told(mut vm, b"")
+            line.clear()
+        }
+    }
+}

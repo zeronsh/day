@@ -1,0 +1,375 @@
+@trusted
+
+use std.intrinsics.{
+    addr_of, addr_of_mut, fn_addr, foreign, int_to_ptr, ptr_set, slice_ptr, switch_stack
+}
+use day.raw.{clear_bytes, here, load, load_nth, move_bytes, store, store_nth}
+use std.sys
+use std.windows.commit
+
+pub const PAGE_MOST: usize = 0x1_0000
+const CLEAR_BY_PAGES: usize = 0x100_0000
+const PAGE_LEAST: usize = 0x1000
+const SPACE: usize = 0x2000_0000_0000
+const SLOT: usize = 0x10_0000_0000
+const SLOTS: usize = 832
+const IMAGES: usize = 0x5555_0000_0000
+const STACK_LIMIT: usize = 3
+const STACK_MOST: u64 = 0x400_0000
+const OUT_OF_REACH: usize = 16 << 10
+const FRAME_ON_ARM: usize = 24
+const FRAME_ON_X64: usize = 12
+
+@inline
+pub fn on_mac() -> bool { sys.again() == -35 }
+
+@inline
+pub fn on_linux() -> bool { sys.moves_between_sockets() }
+
+@inline
+pub fn on_windows() -> bool { !on_mac() && !on_linux() }
+
+@inline
+pub fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
+
+@inline
+pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }
+
+@noinline
+pub fn pages_reserve(bytes: usize) -> usize {
+    let at = sys.map_reserved(bytes)
+    if sys.failed(at) { 0 } else { at as usize }
+}
+
+pub fn pages_map(bytes: usize) -> usize {
+    let at = pages_reserve(bytes)
+    if at != 0 && !pages_commit(at, bytes) { return 0 }
+    at
+}
+
+pub fn pages_opened(bytes: usize, first: usize) -> usize {
+    let at = pages_reserve(bytes)
+    if at != 0 && !pages_commit(at, first) {
+        pages_unmap(at, bytes)
+        return 0
+    }
+    at
+}
+
+@inline
+pub fn pages_commit(at: usize, bytes: usize) -> bool {
+    !on_windows() || !sys.failed(commit(at, bytes))
+}
+
+const READ_WRITE: i32 = 3
+
+fn pages_at(at: usize, bytes: usize, flags: i32, allowed: i32 = READ_WRITE) -> usize {
+    foreign("mmap", (at, bytes, allowed, flags, -1i32, 0u64))
+}
+
+@inline
+pub fn addresses() -> usize { sys.most_addresses() }
+
+pub fn pages_placed(bytes: usize, ahead: usize) -> usize
+    ensures result == 0 || result >= SPACE && result / SLOT * SLOT + SLOT <= IMAGES
+{
+    if bytes > SLOT || ahead > SLOT - bytes { return 0 }
+    var seed = clock_nanos() ^ here() as u64 >> 4
+    for _ in 0..4 {
+        seed = seed *% 0x9e37_79b9_7f4a_7c15 +% 1
+        let at = SPACE + (seed >> 48) as usize % SLOTS * SLOT + ahead
+        if pages_claim(at, bytes) { return at }
+    }
+    0
+}
+
+pub fn pages_claim(at: usize, bytes: usize) -> bool {
+    const FRESH: i32 = 0x1042
+    const FRESH_ON_LINUX: usize = 0x10_4022
+    if on_windows() { return false }
+    let got = if on_mac() {
+        pages_at(at, bytes, FRESH)
+    } else {
+        sys.linux(9, at, bytes, 3, FRESH_ON_LINUX, usize.MAX, 0) as usize
+    }
+    if got != at && !sys.failed(got as isize) { pages_unmap(got, bytes) }
+    got == at
+}
+
+@noinline
+pub fn pages_unmap(at: usize, bytes: usize) { sys.unmap(at, bytes) }
+
+fn pages_over(at: usize, bytes: usize, allowed: i32) -> bool {
+    const IN_PLACE_ON_MAC: i32 = 0x1052
+    const IN_PLACE_ON_LINUX: usize = 0x4032
+    if on_windows() { return false }
+    if on_mac() { return pages_at(at, bytes, IN_PLACE_ON_MAC, allowed) == at }
+    sys.linux(9, at, bytes, allowed as usize, IN_PLACE_ON_LINUX, usize.MAX, 0) == at as isize
+}
+
+pub fn pages_shut(at: usize, bytes: usize) -> bool { pages_over(at, bytes, 0) }
+
+pub fn pages_open(at: usize, bytes: usize) -> bool { pages_over(at, bytes, READ_WRITE) }
+
+pub fn pages_ajar(at: usize, bytes: usize) -> bool {
+    if on_linux() { return sys.linux(10, at, bytes, READ_WRITE as usize, 0, 0, 0) == 0 }
+    pages_open(at, bytes)
+}
+
+@inline
+pub fn pages_touched(at: usize, bytes: usize) { if on_linux() { populate(at, bytes) } }
+
+@noinline
+fn populate(at: usize, bytes: usize) {
+    const POPULATE: usize = 23
+    sys.linux(28, at, bytes, POPULATE, 0, 0, 0)
+}
+
+fn pages_renew(at: usize, bytes: usize) -> bool {
+    if on_mac() {
+        const FRESH_IN_PLACE: i32 = 0x1052
+        return pages_at(at, bytes, FRESH_IN_PLACE) == at
+    }
+    if on_linux() {
+        const DONT_NEED: usize = 4
+        return sys.linux(28, at, bytes, DONT_NEED, 0, 0, 0) == 0
+    }
+    sys.forget_pages(at, bytes)
+    pages_commit(at, bytes)
+}
+
+pub fn pages_clear(at: usize, bytes: usize) -> bool {
+    let page = page_size()
+    let end = at + bytes
+    let from = (at + page - 1) / page * page
+    let to = end / page * page
+    if from >= to {
+        memory_clear(at, bytes)
+        return true
+    }
+    if !pages_renew(from, to - from) { return false }
+    memory_clear(at, from - at)
+    memory_clear(to, end - to)
+    true
+}
+
+@noinline
+pub fn pages_give_back(at: usize, bytes: usize) {
+    if on_windows() { sys.forget_pages(at, bytes) } else { pages_clear(at, bytes) }
+}
+
+@inline
+pub fn memory_clear(at: usize, bytes: usize) { clear_bytes(at as u64, bytes) }
+
+@noinline
+pub fn memory_renew(at: usize, bytes: usize) {
+    if bytes < CLEAR_BY_PAGES { return memory_clear(at, bytes) }
+    pages_empty(at, bytes)
+}
+
+@noinline
+pub fn pages_empty(at: usize, bytes: usize) {
+    if !pages_clear(at, bytes) { memory_clear(at, bytes) }
+}
+
+@inline
+pub fn memory_copy(to: usize, from: usize, bytes: usize) {
+    move_bytes(to as u64, from as u64, bytes)
+}
+
+@derive(Debug)
+@ordered
+pub struct Bounds {
+    pub low: usize
+    pub high: usize
+}
+
+impl Bounds {
+    @inline
+    pub fn holds(self, at: usize) -> bool { at >= self.low && at < self.high }
+}
+
+@cold
+pub fn stack_bounds() -> Bounds {
+    if on_mac() {
+        let me = this_thread()
+        let high: usize = foreign("pthread_get_stackaddr_np", (me,))
+        let size: usize = foreign("pthread_get_stacksize_np", (me,))
+        return Bounds { low: high - size, high }
+    }
+    if on_linux() {
+        let at = here()
+        if sys.is_first_thread() {
+            let first = first_stack()
+            if first.low < at && at < first.high { return first }
+        }
+        return thread_stack()
+    }
+    var bounds = Bounds { low: 0, high: 0 }
+    let at = addr_of_mut(mut bounds).address()
+    foreign<(usize, usize), ()>("GetCurrentThreadStackLimits@kernel32", (at, at + 8))
+    bounds
+}
+
+fn this_thread() -> usize { foreign("pthread_self", ()) }
+
+fn thread_stack() -> Bounds {
+    var words = [0usize; 8]
+    var bounds = Bounds { low: 0, high: 0 }
+    let about = addr_of_mut(mut words).address()
+    let at = addr_of_mut(mut bounds).address()
+    if foreign<(usize, usize), i32>("pthread_getattr_np", (this_thread(), about)) != 0 {
+        return bounds
+    }
+    foreign<(usize, usize, usize), i32>("pthread_attr_getstack", (about, at, at + 8))
+    foreign<(usize,), i32>("pthread_attr_destroy", (about,))
+    bounds.high += bounds.low
+    bounds
+}
+
+fn first_stack() -> Bounds {
+    const PROGRAM_NAME: usize = 31
+    var high: usize = foreign("getauxval", (PROGRAM_NAME,))
+    if high == 0 { return Bounds { low: 0, high: 0 } }
+    while load<u8>(high as u64) != 0 { high += 1 }
+    high = (high / PAGE_LEAST + 1) * PAGE_LEAST
+    var limit = [0u64; 2]
+    sys.linux(302, 0, STACK_LIMIT, 0, addr_of_mut(mut limit).address(), 0, 0)
+    Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
+}
+
+pub const REGISTER_WORDS: usize = 160
+
+@align(16)
+pub struct Registers { pub words: [u64; REGISTER_WORDS] = [0; REGISTER_WORDS] }
+
+@ordered
+struct Side {
+    away: usize
+    into: usize
+}
+
+fn landing(at: usize) {
+    let side = load<Side>(at as u64)
+    for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
+        store_nth<u64>(side.into as u64, i as u64, load_nth<u64>(side.away as u64, i as u64))
+    }
+    var left = 0usize
+    switch_stack(addr_of_mut(mut left), side.away, 0)
+}
+
+@noinline
+pub fn registers_at(registers: Registers) -> usize { addr_of(registers.words[0]).address() }
+
+@cold
+@noinline
+pub fn registers_save(mut registers: Registers) {
+    let into = addr_of_mut(mut registers).address()
+    if on_windows() {
+        foreign<(usize,), ()>("RtlCaptureContext@kernel32", (into,))
+        return
+    }
+    var side = Side { away: 0, into }
+    let at = addr_of_mut(mut side)
+    let top = (at.address() -% OUT_OF_REACH) & ~15usize
+    let first = sys.prepare_stack(top, top, top, fn_addr(landing))
+    switch_stack(addr_of_mut(mut side.away), first, at.address())
+}
+
+@inline
+@noinline
+pub fn stack_wipe<const WORDS: usize>() {
+    var area = [0u64; WORDS]
+    wiped(mut area)
+}
+
+@noinline
+fn wiped(mut area: [u64]) { for i in 0..area.len { area[i] = 0 } }
+
+pub const ALL_WAITING: usize = 0x7fff_ffff
+
+@inline
+pub fn sleep_on(at: u64, while_it_is: u32) { sys.wait_on(at as usize, while_it_is) }
+
+@inline
+pub fn sleep_on_for(at: u64, while_it_is: u32, nanos: u64) {
+    sys.wait_on_for(at as usize, while_it_is, nanos)
+}
+
+@inline
+pub fn wake_up(at: u64, most: usize) { sys.wake(at as usize, most) }
+
+@noinline
+pub fn clock_nanos() -> u64 { sys.nanos(Steady) }
+
+pub fn wall_millis() -> i64 { (sys.nanos(Wall) / 1_000_000) as i64 }
+
+pub fn random_seed() -> u64 {
+    var seed = 0u64
+    sys.random(addr_of_mut(mut seed).address(), 8)
+    seed ^ clock_nanos()
+}
+
+test "pages come back zeroed" {
+    let page = page_size()
+    let at = pages_map(page * 4)
+    expect at != 0
+    for (i, x) in [(8, 5u64), (page, 6), (page * 2 + 8, 7)] { store((at + i) as u64, x) }
+    expect pages_clear(at + 8, page * 2)
+    for (i, x) in [(8, 0u64), (page, 0), (page * 2 + 8, 7)] {
+        expect load<u64>((at + i) as u64) == x
+    }
+    pages_unmap(at, page * 4)
+}
+
+pub fn write_out(bytes: [u8]) {
+    var at = 0usize
+    while at < bytes.len {
+        let n = sys.write(1, slice_ptr(bytes[at..]).address(), bytes.len - at)
+        if n <= 0 { return }
+        at = min(at + n as usize, bytes.len)
+    }
+}
+
+test "a local lies on the stack" {
+    let Bounds { low, high } = stack_bounds()
+    var registers = Registers {}
+    registers_save(mut registers)
+    let at = registers_at(registers)
+    expect low < at && at < high
+}
+
+@noinline
+fn mixed(seed: u64) -> u64 { seed *% 0x9e37_79b9_7f4a_7c15 +% 1 }
+
+test "every thread lies on its own stack" {
+    use std.thread.threads
+    if on_mac() { return }
+    threads() |mut started| {
+        for _ in 0..8 {
+            started.start(|| {
+                let (bounds, at) = (stack_bounds(), here())
+                if at <= bounds.low || at >= bounds.high || bounds.high - at >= 0x1_0000 {
+                    panic("a thread is told another stack")
+                }
+            })
+        }
+    }
+}
+
+test "the first stack ends where the system says" {
+    if !on_linux() { return }
+    let first = first_stack()
+    let bounds = thread_stack()
+    expect bounds.high <= first.high && first.high - bounds.high < 16 * PAGE_LEAST
+}
+
+test "registers are saved and kept"(seed: u64) {
+    let (a, b, c, d) = (mixed(seed), mixed(seed ^ 2), mixed(seed ^ 3), mixed(seed ^ 4))
+    var registers = Registers {}
+    registers_save(mut registers)
+    let sum = mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
+    registers_save(mut registers)
+    expect sum == mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
+    expect registers.words[..20].iter().any(|w| w != 0)
+}

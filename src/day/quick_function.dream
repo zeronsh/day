@@ -1,0 +1,182 @@
+use day.calls.{
+    CODE_ENTRY_CLASS, arguments_fill, call, link_call, op_call_instead, op_call_slow, op_unwind,
+    stack_low
+}
+use day.frame.{Pc, Regs}
+use day.function.bound_args
+use day.quick
+use day.quick_object.{FORWARDED, op_has_own}
+use day.layout.{
+    ARRAY, BOUND_FUNCTION, Bound, Cell, FUNCTION, Function, Gc, NATIVE_FUNCTION, NativeFunction,
+    OBJECT, Object, SLOW_ELEMENTS, Thrown
+}
+use day.step
+use day.step.{callee_of, go, jump, op, slow_past}
+use day.raw.Spot
+use day.rows.gathered
+use std.cpu.unlikely
+use day.value.{EMPTY, NOT_CELL, NULL, TAG_INT, UNDEFINED, Value}
+use day.vm.Vm
+
+const FORWARD_MOST: u32 = 1 << 12
+const FEW: u32 = 16
+
+@op
+pub fn op_fn_call() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let target = f.get(0)
+    if target.bits & m != 0 { jump! { op_call_instead } }
+    if unlikely(pc.third(i) == 0) { f.put(1, UNDEFINED) }
+    let argc = pc.third(i) as u64 -| 1
+    let to = f.above(1)
+    if Gc<Cell>.at(target.bits).kind != FUNCTION {
+        vm.argc = argc
+        jump! { op_forward_other }
+    }
+    let code = Gc<Function>.at(target.bits).code
+    if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, to.above(argc)) {
+        jump! { op_call_instead }
+    }
+    arguments_fill(to, argc, code.nparams as u64)
+    to.set_link(4, target)
+    vm.argc = argc
+    let (back, base, k) = (pc, r, code.k)
+    link_call(to.below(4), back, base, k)
+    let (pc, r) = (code.start, to)
+    go! {}
+}
+
+@op
+pub fn op_fn_apply() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let target = f.get(0)
+    if target.bits & m != 0 || pc.third(i) != 2 { jump! { op_call_instead } }
+    let to = f.above(1)
+    let list = f.get(2)
+    var n = 0u32
+    if list != UNDEFINED && list != NULL {
+        if list.bits & m != 0 { jump! { op_call_instead } }
+        let o: Gc<Object> = Gc.at(list.bits)
+        if o.kind() != ARRAY || o.has(SLOW_ELEMENTS) { jump! { op_call_instead } }
+        n = o.extent().len
+        if n > FORWARD_MOST || stack_low(vm, to.above(n as u64)) { jump! { op_call_instead } }
+        if n > FEW { jump! { op_apply_many } }
+        for j in 0..n {
+            let v = o.element_get(j)
+            if v == EMPTY {
+                f.set(2, list)
+                jump! { op_call_instead }
+            }
+            to.put(1 + j as u64, v)
+        }
+    }
+    vm.argc = n as u64
+    if Gc<Cell>.at(target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+fn op_apply_many() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let (target, list) = (f.get(0), f.get(2))
+    let o: Gc<Object> = Gc.at(list.bits)
+    let n = o.extent().len as usize
+    let count = gathered(
+        mut Spot { at: f.above(2).at }.items<u64>(n),
+        Spot { at: o.element(0).at }.items<u64>(n)
+    )
+    let acc = 0.0
+    if count != n {
+        f.set(2, list)
+        jump! { op_call_instead }
+    }
+    vm.argc = n as u64
+    if Gc<Cell>.at(target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+pub fn op_call_bound() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let b: Gc<Bound> = Gc.at(f.link(4).bits)
+    let (argc, held) = (pc.third(i) as u64, b.n_args)
+    let to = f.above(1)
+    if held > FORWARD_MOST as u64 || stack_low(vm, to.above(argc + held)) {
+        jump! { op_call_slow }
+    }
+    for j in (0..argc).rev() { to.put(1 + held + j, f.pick(1 + j)) }
+    let first = bound_args(b)
+    for j in 0..held { to.put(1 + j, first.pick(j)) }
+    f.set(0, Value { bits: b.target.bits })
+    to.set(0, b.this)
+    vm.argc = argc + held
+    if Gc<Cell>.at(b.target.bits).kind != FUNCTION { jump! { op_forward_other } }
+    jump! { op_forward }
+}
+
+@op
+@noinline
+fn op_forward() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let (target, to) = (f.get(0), f.above(1))
+    let code = Gc<Function>.at(target.bits).code
+    if code.entry & CODE_ENTRY_CLASS != 0 { jump! { op_forward_other } }
+    arguments_fill(to, vm.argc, code.nparams as u64)
+    to.set_link(4, target)
+    let (back, base, k) = (pc, r, code.k)
+    link_call(to.below(4), back, base, k)
+    let (pc, r) = (code.start, to)
+    go! {}
+}
+
+@op
+@noinline
+fn op_forward_other() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    if Gc<Cell>.at(f.get(0).bits).kind != NATIVE_FUNCTION { jump! { op_forward_rare } }
+    if Gc<NativeFunction>.at(f.get(0).bits).quick == quick.HAS_OWN_PROPERTY as u16 {
+        jump! { op_has_own<FORWARDED> }
+    }
+    jump! { op_forward_native }
+}
+
+@op
+@noinline
+pub fn op_forward_native() {
+    let f = r.above(pc.second(i) as u64 + 4)
+    let native: Gc<NativeFunction> = Gc.at(f.get(0).bits)
+    let argc = vm.argc
+    vm.pc = pc
+    vm.base = r.at
+    vm.top = f.above(2 + argc).at
+    vm.callee = native.link()
+    let run = native.call
+    let out = try run(mut vm, f.get(1), f.above(2).values(argc))
+    let (pc, r, d) = (vm.pc, Regs { at: vm.base }, vm.handlers)
+    let k = Regs { at: r.link(1).bits }
+    let (t, m, acc) = (TAG_INT, NOT_CELL, 0.0)
+    match out {
+        Ok(last) => {
+            r.set(pc.result(), last)
+            let pc = pc.on(1)
+            go! {}
+        }
+        Err(_) => jump! { op_unwind }
+    }
+}
+
+@op
+@cold
+fn op_forward_rare() {
+    slow_past! { 1, passed_on(mut vm, r.above(pc.second(i) as u64 + 4)) }
+}
+
+fn passed_on(mut vm: Vm, f: Regs) -> Value
+    fails Thrown
+{
+    let (to, argc) = (f.above(1), vm.argc)
+    vm.top = to.above(1 + argc).at
+    call(mut vm, f.get(0), to.get(0), to.above(1).values(argc))?
+}
