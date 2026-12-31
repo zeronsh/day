@@ -3,7 +3,7 @@
 use day.helper.{model_ended, model_reset, model_rest, model_serve}
 use day.frame.Table
 use day.platform.{pages_reserve, sleep_on, pages_unmap}
-use day.raw.{atom_load, held_at, room, store}
+use day.raw.{atom_load, atom_peek, held_at, room, store}
 use std.intrinsics.addr_of_mut
 use std.orders.every_order
 use std.thread.threads
@@ -73,6 +73,23 @@ test "limits set anew do not hide an interrupt" {
         })
         expect stop.wanted() && is_caught(words)
     })
+}
+
+test "who sees the limit of an interrupt knows the interrupt" {
+    for i in 0..2 {
+        every_order(|| {
+            var (stop, words) = (Stop {}, Words {})
+            opened(mut stop, mut words)
+            let (at, limit) = (at_of(mut stop), room(mut words.limits) + i * 8)
+            var (is_cut, is_known) = (false, false)
+            threads(|t| {
+                t.start(|| interrupt(at))
+                is_cut = atom_peek<u64>(limit) == [0, u64.MAX][i as usize]
+                is_known = stop.wanted()
+            })
+            expect !is_cut || is_known
+        })
+    }
 }
 
 test "a run that ends takes an interrupt with it or leaves it whole" {
