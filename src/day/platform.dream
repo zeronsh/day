@@ -262,7 +262,7 @@ fn first_stack() -> Bounds {
     Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
 }
 
-pub const REGISTER_WORDS: usize = 16
+pub const REGISTER_WORDS: usize = 18
 
 @align(16)
 pub struct Registers { pub words: [u64; REGISTER_WORDS] = [0; REGISTER_WORDS] }
@@ -280,6 +280,7 @@ asm arm64 fn registers_on_arm(into: ptr<u64> in x9)
     stp d10, d11, [into, 80]
     stp d12, d13, [into, 96]
     stp d14, d15, [into, 112]
+    .byte 0x3b, 0x71, 0x08, 0xa9
 }
 
 asm x64 fn registers_on_x64(into: ptr<u64> in rax)
@@ -291,6 +292,7 @@ asm x64 fn registers_on_x64(into: ptr<u64> in rax)
     mov [into + 16], r12
     mov [into + 24], r13
     mov [into + 32], r14
+    .byte 0x4c, 0x89, 0x78, 0x28
 }
 
 @noinline
