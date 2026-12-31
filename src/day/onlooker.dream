@@ -157,13 +157,22 @@ fn is_register(kind: Operand) -> bool {
 
 pub fn takes(op: Op, mark: usize) -> bool {
     match op {
-        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR | GetElem => {
+        Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR => {
             mark == FROM_LEFT || mark == FROM_RIGHT
         }
-        AddI | SubI | BitAndI | ShrI | ShlI => mark == FROM_LEFT
-        GetPropInline | GetPropOOL | GetPropProto | Mov => mark % 2 == FROM_LEFT
+        GetElem => mark != 0
+        BitAndI | ShrI | ShlI => mark == FROM_LEFT
+        GetPropInline | GetPropOOL | GetPropProto | Mov | AddI | SubI => mark % 2 == FROM_LEFT
         MulI | JNLtI | JNGtI => mark == FROM_LEFT
         SetPropInline | SetElem => mark >= FROM_RIGHT
+        _ => false
+    }
+}
+
+fn only_picks(op: Op, mark: usize) -> bool {
+    match plain(op) {
+        Call | CallThis | GetUp | GetUpVal | GetBox | GetGlobal => true
+        Mov | GetProp | AddI | SubI => mark == FROM_RIGHT
         _ => false
     }
 }
@@ -182,7 +191,7 @@ fn look(
 ) {
     if acc >> 48 >= 0xfffc { panic("the accumulator holds what no double is: {acc:x}") }
     let Some(op) = i.op() else { return }
-    if mark != 0 { given(i, op, pc, r, d, mark, last) }
+    if mark != 0 && !only_picks(op, mark) { given(i, op, pc, r, d, mark, last) }
     let turn = d.word(TURNS) + 1
     d.put_word(TURNS, turn)
     if turn % BETWEEN == 0 { d.put_word(KEPT, d.word(KEPT) + audit(vm) as u64) }
@@ -205,6 +214,7 @@ fn taken(i: Ins, op: Op, mark: usize) -> u16 {
         JNLtI | JNGtI => i.a()
         SetPropInline => i.b()
         SetElem => i.c()
+        GetElem => if mark == FROM_LEFT { i.b() } else { i.c() }
         _ => if mark % 2 == FROM_LEFT { i.b() } else { i.c() }
     }
 }
