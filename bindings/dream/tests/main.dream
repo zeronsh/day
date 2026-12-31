@@ -253,6 +253,18 @@ test "nested scopes free their values" {
     })
 }
 
+test "functions are compiled when they are called, long after their program" {
+    with_vm(|mut vm| {
+        let n = vm.enter(|js| {
+            js.eval("text.js", "var count = 0, text = 't = \{\};'")?
+            js.eval("text.js", "for (let i = 0; i < 400; i++) text += 't.f' + i + '=function()\{\};'")?
+            js.eval("all.js", "t = Function(text + 't.z = () => ++count; return t')(); t.f7()")?
+            js.eval("call.js", "t.z() + t.z()")?.number()?
+        })?
+        expect n == 3.0
+    })
+}
+
 test "held values outlive their scope" {
     let app = with_vm(|mut vm| {
         vm.enter(|js| {

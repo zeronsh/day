@@ -3,18 +3,35 @@
 use std.alloc.Fixed
 use std.memory.{aligned_to, carried, inside, owned, power_of_two, within}
 
-pub struct Whole { pub room: Fixed }
+pub struct Whole {
+    pub room: Fixed
+    pub kept: usize = 0
+}
+
+impl Whole {
+    @cold
+    @noinline
+    fn keep(mut self) {
+        self.room.alloc(self.kept, 1)
+        self.kept = 0
+    }
+}
 
 impl Alloc for Whole {
     @inline
-    fn alloc(mut self, size: usize, align: usize) -> ptr<u8> { self.room.alloc(size, align) }
+    fn alloc(mut self, size: usize, align: usize) -> ptr<u8> {
+        if self.kept != 0 { self.keep() }
+        self.room.alloc(size, align)
+    }
     @inline
     fn grow(mut self, p: ptr<u8>, old: usize, new: usize, align: usize) -> ptr<u8> {
+        if self.kept != 0 { self.keep() }
         self.room.grow(p, old, new, align)
     }
     fn free(mut self, p: ptr<u8>, size: usize, align: usize) {}
     @inline
     fn alloc_zeroed(mut self, size: usize, align: usize) -> ptr<u8> {
+        if self.kept != 0 { self.keep() }
         self.room.alloc_zeroed(size, align)
     }
 }
