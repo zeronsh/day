@@ -10,7 +10,7 @@ imported library and the list `exports`. Whatever is not understood ends the scr
 PLAIN, BRANCH, JUMP, CALL, RET, TRAP, AWAY = range(7)
 ENDS = frozenset((JUMP, RET, TRAP, AWAY))
 ABS64, ABS32, REL32 = 1, 2, 4
-FIRST_IMPORTS = "VirtualAlloc", "VirtualQuery", "AddVectoredExceptionHandler", "RemoveVectoredExceptionHandler", "GetStdHandle", "WriteFile", "TerminateProcess", "FlsFree"
+FIRST_IMPORTS = "VirtualAlloc", "VirtualQuery", "AddVectoredExceptionHandler", "RemoveVectoredExceptionHandler", "GetStdHandle", "WriteFile", "TerminateProcess", "FlsFree", "VirtualFree"
 PARAMETERS, OWN, SCRATCH, PLACE_OF_BLOCK, BLOCK = 32, "day_own.dll", 64 << 30, 8, 2048
 REGISTERS = "rax", "rcx", "rdx", "rbx", None, "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
 PAUSES = {4: "0f1f4000", 5: "0f1f440000", 6: "660f1f440000", 7: "0f1f8000000000", 8: "0f1f840000000000", 14: "660f1f840000000000" "0f1f440000", 15: "660f1f840000000000" "660f1f440000"}
