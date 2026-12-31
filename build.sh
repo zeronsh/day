@@ -30,7 +30,7 @@ case $mode-$target in
     mkdir -p "$out"
     rm -f "$out/libday.a"
     if [ $target = aarch64-macos ]; then
-      ld -r -exported_symbol '_day_*' "$work/lib.o" "$work/own.o" "$work/older.o" -o "$work/day.o"
+      ld -r -exported_symbol '_day_*' "$work/lib.o" "$work/unload.o" "$work/older.o" -o "$work/day.o"
       clang -dynamiclib "$work/day.o" -o "$out/libday.dylib" -install_name @rpath/libday.dylib -Wl,-dead_strip -Wl,-exported_symbol,'_day_*' -Wl,-no_compact_unwind
     else
       mv "$work/lib.o" "$work/day.o"

@@ -1,8 +1,6 @@
 @trusted
 
-use std.intrinsics.{
-    addr_of, addr_of_mut, fn_addr, foreign, int_to_ptr, on_macos, slice_ptr, switch_stack
-}
+use std.intrinsics.{addr_of, addr_of_mut, foreign, int_to_ptr, on_macos, slice_ptr}
 use day.raw.{clear_bytes, here, load, load_nth, move_bytes, store, store_nth}
 use std.intrinsics
 use std.sys
@@ -17,9 +15,6 @@ const SLOTS: usize = 832
 const IMAGES: usize = 0x5555_0000_0000
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
-const OUT_OF_REACH: usize = 16 << 10
-const FRAME_ON_ARM: usize = 24
-const FRAME_ON_X64: usize = 12
 
 @inline
 pub fn on_mac() -> bool { on_macos() }
@@ -239,24 +234,35 @@ fn first_stack() -> Bounds {
     Bounds { low: high - min(limit[0], STACK_MOST) as usize, high }
 }
 
-pub const REGISTER_WORDS: usize = 160
+pub const REGISTER_WORDS: usize = 16
 
 @align(16)
 pub struct Registers { pub words: [u64; REGISTER_WORDS] = [0; REGISTER_WORDS] }
 
-@ordered
-struct Side {
-    away: usize
-    into: usize
+asm arm64 fn registers_on_arm(into: ptr<u64> in x9)
+    changes x0, x1, x2, x3, x4, x5, x6, x7, x8, x10, x11, x12, x13, x14, x15, x16, x17, x19, x20,
+        x21, x22, x23, x24, x25, x26, d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13,
+        d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31
+{
+    stp x19, x20, [into]
+    stp x21, x22, [into, 16]
+    stp x23, x24, [into, 32]
+    stp x25, x26, [into, 48]
+    stp d8, d9, [into, 64]
+    stp d10, d11, [into, 80]
+    stp d12, d13, [into, 96]
+    stp d14, d15, [into, 112]
 }
 
-fn landing(at: usize) {
-    let side = load<Side>(at as u64)
-    for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
-        store_nth<u64>(side.into as u64, i as u64, load_nth<u64>(side.away as u64, i as u64))
-    }
-    var left = 0usize
-    switch_stack(addr_of_mut(mut left), side.away, 0)
+asm x64 fn registers_on_x64(into: ptr<u64> in rax)
+    changes rbx, rbp, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, xmm0, xmm1, xmm2, xmm3,
+        xmm4, xmm5, xmm6, xmm7, xmm8, xmm9, xmm10, xmm11, xmm12, xmm13, xmm14, xmm15
+{
+    mov [into], rbx
+    mov [into + 8], rbp
+    mov [into + 16], r12
+    mov [into + 24], r13
+    mov [into + 32], r14
 }
 
 @noinline
@@ -265,16 +271,8 @@ pub fn registers_at(registers: Registers) -> usize { addr_of(registers.words[0])
 @cold
 @noinline
 pub fn registers_save(mut registers: Registers) {
-    let into = addr_of_mut(mut registers).address()
-    if on_windows() {
-        foreign<(usize,), ()>("RtlCaptureContext@kernel32", (into,))
-        return
-    }
-    var side = Side { away: 0, into }
-    let at = addr_of_mut(mut side)
-    let top = (at.address() -% OUT_OF_REACH) & ~15usize
-    let first = sys.prepare_stack(top, top, top, fn_addr(landing))
-    switch_stack(addr_of_mut(mut side.away), first, at.address())
+    let into = addr_of_mut(mut registers.words[0])
+    if on_arm() { registers_on_arm(into) } else { registers_on_x64(into) }
 }
 
 @inline
@@ -286,6 +284,16 @@ pub fn stack_wipe<const WORDS: usize>() {
 
 @noinline
 fn wiped(mut area: [u64]) { for i in 0..area.len { area[i] = 0 } }
+
+asm x64 fn fails_fast(why: u32 in rcx) {
+    int 0x29
+}
+
+@cold
+pub fn process_ends() {
+    const FATAL_APP_EXIT: u32 = 7
+    if on_windows() { fails_fast(FATAL_APP_EXIT) } else { foreign<(), ()>("abort", ()) }
+}
 
 pub const ALL_WAITING: usize = 0x7fff_ffff
 
@@ -372,5 +380,5 @@ test "registers are saved and kept"(seed: u64) {
     let sum = mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
     registers_save(mut registers)
     expect sum == mixed(a) ^ mixed(b) ^ mixed(c) ^ mixed(d)
-    expect registers.words[..20].iter().any(|w| w != 0)
+    expect registers.words.iter().any(|w| w != 0)
 }

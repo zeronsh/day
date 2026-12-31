@@ -9,6 +9,7 @@ use day.compile.{compile_in, compile_image}
 use day.embed.{
     FAILED, embed_free, embed_new, enter, failed, finished, given, kept, known, leave, passed,
     reference_drop, reference_get, reference_new, firm_close, firm_open, granted, host_forgotten,
+    refusal,
     scope_close, scope_open, stack_set, thread_told, told_quietly, visit, visit_end, vm_at
 }
 use day.embed_host.{
@@ -42,6 +43,10 @@ use day.shape.{CONFIGURABLE, ENUMERABLE, PLAIN}
 use std.alloc.Fixed
 use std.intrinsics.{foreign_entry, int_to_ptr}
 use day.space.place_of
+use day.processor.is_fit
+use day.helper.forks_forgotten
+use day.spare_rooms.spare_rooms_end
+use day.stop.interrupt
 use day.string.text_of_bytes
 use day.throw.{range_error, type_error}
 use day.trace_lines.source_new
@@ -50,6 +55,7 @@ use day.value.{EMPTY, NULL, UNDEFINED, Value}
 use day.vm.Vm
 
 const NO_TEXT: [u8] = b"RangeError: Out of memory\0"
+const UNFIT: [u8] = b"Day needs a processor with SSE4.2 and POPCNT (x86-64-v2)\0"
 const NO_COUNT: usize = 0xffff_ffff_ffff_ffff
 const NONE_SAVED: str = "Only a compiled script or module can be saved"
 
@@ -146,7 +152,21 @@ fn module_of_text(mut vm: Vm, name: usize, text: usize, bytes: usize) -> Gc<Modu
     module_compile(mut vm, source)?
 }
 
-pub foreign fn day_new() -> usize { embed_new() }
+pub foreign fn day_new() -> usize { if is_fit() { embed_new() } else { 0 } }
+
+pub foreign fn day_new_error() -> usize {
+    raw.place(if is_fit() { refusal() } else { UNFIT }) as usize
+}
+
+pub foreign fn day_interrupt(home: usize) {
+    let vm = mut vm_at(home)
+    interrupt(vm.stop.at())
+}
+
+pub foreign fn own_library_ends() {
+    spare_rooms_end()
+    forks_forgotten()
+}
 
 pub foreign fn day_free(home: usize) { if home != 0 { embed_free(mut vm_at(home)) } }
 

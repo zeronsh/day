@@ -1,32 +1,19 @@
 @trusted
 
-use bridge.bridge_ready
-use frame.Table
-use platform.{pages_reserve, sleep_on, pages_unmap}
-use raw.{atom_load, held_at, room, store}
+use day.helper.{model_ended, model_reset, model_rest, model_serve}
+use day.frame.Table
+use day.platform.{pages_reserve, sleep_on, pages_unmap}
+use day.raw.{atom_load, held_at, room, store}
 use std.intrinsics.addr_of_mut
 use std.orders.every_order
 use std.thread.threads
-use shared.{shared_data, shared_new}
-use stop.{Limits, Stop}
-use waiting.{Waiter, turn_on, wait_here}
+use day.shared.{shared_data, shared_new}
+use day.stop.{Limits, Stop, interrupt}
+use day.waiting.{Waiter, turn_on, wait_here}
 
 const CAUGHT: u64 = 99
 const TOP: u64 = 0x7000
 const FLOOR: usize = 0x100
-
-foreign "day_own" {
-    fn model_reset()
-        needs ()
-    fn model_serve(i: u32)
-        needs ()
-    fn model_rest(i: u32)
-        needs ()
-    fn model_ended(i: u32) -> bool
-        needs ()
-    fn day_interrupt(vm: u64)
-        needs ()
-}
 
 struct Words {
     limits: [u64; 2] = [0; 2]
@@ -34,7 +21,6 @@ struct Words {
 }
 
 fn opened(mut stop: Stop, mut words: Words) {
-    bridge_ready()
     model_reset()
     stop.floor = FLOOR
     let limits = room(mut words.limits)
@@ -68,7 +54,7 @@ test "an interrupt during a return to the usual handlers is not lost" {
         opened(mut stop, mut words)
         let at = at_of(mut stop)
         threads(|t| {
-            t.start(|| day_interrupt(at))
+            t.start(|| interrupt(at))
             stop.settle()
         })
         expect stop.wanted() && stop.halt().wanted() && is_caught(words)
@@ -81,7 +67,7 @@ test "limits set anew do not hide an interrupt" {
         opened(mut stop, mut words)
         let at = at_of(mut stop)
         threads(|t| {
-            t.start(|| day_interrupt(at))
+            t.start(|| interrupt(at))
             stop.loosen()
             stop.restore()
         })
@@ -95,7 +81,7 @@ test "a run that ends takes an interrupt with it or leaves it whole" {
         opened(mut stop, mut words)
         let at = at_of(mut stop)
         threads(|t| {
-            t.start(|| day_interrupt(at))
+            t.start(|| interrupt(at))
             if stop.wanted() { stop.stopping = true }
             stop.leave()
         })
@@ -109,7 +95,7 @@ test "who waits hears an interrupt" {
         opened(mut stop, mut words)
         let at = at_of(mut stop)
         threads(|t| {
-            t.start(|| day_interrupt(at))
+            t.start(|| interrupt(at))
             sleeps(stop)
         })
         expect is_caught(words)
@@ -177,7 +163,7 @@ test "a VM may go as soon as it has seen the interrupt" {
         var words = Words {}
         opened(mut held_at<Stop>(at), mut words)
         threads(|t| {
-            t.start(|| day_interrupt(at))
+            t.start(|| interrupt(at))
             if closed_when_wanted(mut held_at<Stop>(at)) { pages_unmap(page, 0x1000) }
         })
     })
@@ -195,7 +181,7 @@ test "a VM may go after an interrupt while the watcher of others still arms it" 
         expect stop.time_limit(1000, true)
         threads(|t| {
             t.start(|| model_serve(0))
-            threads(|both| both.start(|| day_interrupt(at)))
+            threads(|both| both.start(|| interrupt(at)))
             stop.close()
             pages_unmap(page, 0x1000)
             other.close()
@@ -253,7 +239,7 @@ test "who waits for a change hears an interrupt" {
         opened(mut stop, mut words)
         let (vm, block) = (at_of(mut stop), shared_new(64, 64))
         threads(|t| {
-            t.start(|| day_interrupt(vm))
+            t.start(|| interrupt(vm))
             var own = [0u64; 7]
             var turn = turn_on(block)
             let x = Waiter { at: shared_data(block), bell: stop.bell(), block }

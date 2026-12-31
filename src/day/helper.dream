@@ -1,0 +1,90 @@
+@trusted
+
+use day.platform.{on_linux, on_mac, on_windows}
+use std.c.{Foreign, Outside}
+use std.intrinsics.{addr_of, addr_of_mut, foreign}
+
+const STACK: usize = 256 << 10
+const ALL_SIGNALS: u64 = 0xffff_ffff_ffff_ffff
+const BLOCKED: i32 = 1
+const BLOCKED_ON_LINUX: i32 = 0
+const EXACTLY: i32 = 3
+const EXACTLY_ON_LINUX: i32 = 2
+const ONLY_RESERVED: u32 = 0x1_0000
+const FOR_EVER: u32 = 0xffff_ffff
+
+foreign let forks: u64 = 0
+
+foreign "c"
+    needs ()
+{
+    @optional
+    fn __register_atfork(
+        before: foreign fn(),
+        after: foreign fn(),
+        child: foreign fn(),
+        image: usize
+    ) -> i32
+
+    @optional
+    fn pthread_atfork(before: foreign fn(), after: foreign fn(), child: foreign fn()) -> i32
+
+    @optional
+    fn __cxa_finalize(image: usize)
+}
+
+@noinline
+fn signals_blocked(how: i32, signals: [u64; 16]) -> [u64; 16] {
+    var before = [0u64; 16]
+    let given = signals
+    foreign<(i32, usize, usize), i32>("pthread_sigmask", (
+        how,
+        addr_of(given).address(),
+        addr_of_mut(mut before).address()
+    ))
+    before
+}
+
+pub fn helper_begun(work: foreign fn(usize) -> usize, given: usize) -> usize {
+    if on_windows() {
+        return foreign("CreateThread@kernel32", (0usize, STACK, work, given, ONLY_RESERVED, 0usize))
+    }
+    var about = [0u64; 8]
+    let attributes = addr_of_mut(mut about).address()
+    if foreign<(usize,), i32>("pthread_attr_init", (attributes,)) != 0 { return 0 }
+    foreign<(usize, usize), i32>("pthread_attr_setstacksize", (attributes, STACK))
+    let before =
+        signals_blocked(if on_mac() { BLOCKED } else { BLOCKED_ON_LINUX }, [ALL_SIGNALS; 16])
+    var id = 0usize
+    let refused: i32 =
+        foreign("pthread_create", (addr_of_mut(mut id).address(), attributes, work, given))
+    signals_blocked(if on_mac() { EXACTLY } else { EXACTLY_ON_LINUX }, before)
+    foreign<(usize,), i32>("pthread_attr_destroy", (attributes,))
+    if refused != 0 { 0 } else { id }
+}
+
+pub fn helper_ended(id: usize) {
+    if on_windows() {
+        foreign<(usize, u32), u32>("WaitForSingleObject@kernel32", (id, FOR_EVER))
+        foreign<(usize,), i32>("CloseHandle@kernel32", (id,))
+        return
+    }
+    foreign<(usize, usize), i32>("pthread_join", (id, 0))
+}
+
+pub fn forks_heard(before: foreign fn(), after: foreign fn(), child: foreign fn()) -> bool {
+    provide Foreign = Outside {}
+    if on_windows() { return true }
+    if on_linux() && __register_atfork() is Some(register) {
+        return register(before, after, child, forks().address()) == 0
+    }
+    if pthread_atfork() is Some(register) { return register(before, after, child) == 0 }
+    false
+}
+
+pub fn forks_forgotten() {
+    provide Foreign = Outside {}
+    if on_linux() && __register_atfork() is Some(_) && __cxa_finalize() is Some(finalize) {
+        finalize(forks().address())
+    }
+}

@@ -24,11 +24,11 @@ libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${
 
 program() { compiled main --strip -o "$out/day.exe"; }
 
-outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c "$root/engine/outside.c"; }
+outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c "$root/engine/windows.c"; }
 library() {
   compiled library -o "$work/library/whole.dll"
   python3 "$root/tools/pe-object.py" "$work/library/whole.dll" "$work/library/day.obj" "$work/library"
-  llvm-objcopy --redefine-sym=day_new=own_new "$work/library/day.obj"
+  llvm-objcopy --redefine-sym=day_new=own_new --redefine-sym=day_new_error=own_new_error "$work/library/day.obj"
   rm "$work/library/whole.lib"
   outside -DALONE -o "$work/library/alone.obj"
   outside -o "$work/library/own.obj"
@@ -36,7 +36,7 @@ library() {
   cat "$work"/library/*.def > "$work/told"
   grep -vxFf "$work/told" "$work/used" >> "$work/library/kernel32.def" || true
   libraries "$work/library"
-  { printf 'LIBRARY day.dll\nEXPORTS\nday_interrupt\nday_new_error\n'; cat "$work/library/exports"; } > "$work/day.def"
+  { printf 'LIBRARY day.dll\nEXPORTS\n'; grep ^day_ "$work/library/exports"; } > "$work/day.def"
   lld-link $flags /dll /entry:DllMain "/def:$work/day.def" "/implib:$out/day.lib" "/out:$out/day.dll" "$work/library/day.obj" "$work/library/alone.obj" "$work"/library/*.lib
   cd "$work/library"
   llvm-nm day.obj own.obj | sed -n 's/^.* [A-Z] \(\(own\|dream\)_[a-z0-9_]*\)$/\1 day_\1/p' | sort -u > names

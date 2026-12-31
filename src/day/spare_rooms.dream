@@ -1,20 +1,27 @@
 @trusted
 
 use day.property.BLANK_BYTES
+use day.regexp_room.shared_drop
+use day.scratch.rooms_drop
 use day.sharing.{Sharing, WORDS}
 
-const SHARED_FROM: u64 = 3080 * 8
+const BLANK_WORDS: usize = 3080
 const SHARED_WORDS: usize = 16
+const WORDS_IN_ALL: usize = BLANK_WORDS + SHARED_WORDS
+const SHARED_FROM: u64 = BLANK_WORDS as u64 * 8
 
 law shared_words_lie_behind_the_blank_cache {
     WORDS <= SHARED_WORDS && BLANK_BYTES as u64 <= SHARED_FROM
 }
 
-foreign "day_own" {
-    fn own_blank() -> u64
-        needs ()
+@align(64)
+foreign let words: [u64; WORDS_IN_ALL] = [0; WORDS_IN_ALL]
+
+pub fn blank() -> u64 { words().address() as u64 }
+
+pub fn spare_rooms() -> Sharing { Sharing.over(blank() +% SHARED_FROM) }
+
+pub fn spare_rooms_end() {
+    shared_drop(spare_rooms())
+    rooms_drop(spare_rooms())
 }
-
-pub fn blank() -> u64 { own_blank() }
-
-pub fn spare_rooms() -> Sharing { Sharing.over(own_blank() +% SHARED_FROM) }

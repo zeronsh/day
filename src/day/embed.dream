@@ -12,7 +12,9 @@ use day.scratch.{rooms_drop, rooms_keep_one}
 use day.sharing.{HOME, Lent}
 use day.spare_rooms.{blank, spare_rooms}
 use day.layout.Thrown
-use day.platform.{Bounds, Registers, on_windows, stack_bounds, stack_wipe}
+use day.platform.{Bounds, on_windows, process_ends, stack_bounds, stack_wipe}
+use day.rounding.{mode_back, mode_calmed}
+use day.this_thread.thread_words
 use day.raw
 use day.roots.ran_out
 use day.mark.mark_range
@@ -64,26 +66,11 @@ pub struct Embed {
     pub loader_data: usize = 0
 }
 
-foreign "day_own" {
-    fn own_words() -> u64
-        needs ()
-    fn own_calm() -> u64
-        needs ()
-    fn own_arrived(mode: u64) -> u64
-        needs ()
-    fn own_uncalm(mode: u64)
-        needs ()
-    fn own_end()
-        needs ()
-    fn own_registers(into: ptr<Registers>)
-        needs ()
-}
-
 @cold
 @noinline
 pub fn misuse(what: str) {
     for part in ["day: ", what, "\n"] { put_out(ERRORS, part.bytes()) }
-    own_end()
+    process_ends()
 }
 
 pub fn embed_mark(mut h: Heap, e: Embed) {
@@ -98,11 +85,8 @@ pub fn vm_at(home: usize) -> mut Vm { raw.held_at<Vm>(home as u64) }
 
 pub fn vm_taken(home: usize) -> Vm { raw.taken_out<Vm>(home as u64) }
 
-@noinline
-fn registers_told(mut registers: Registers) { own_registers(addr_of_mut(mut registers)) }
-
 pub fn embed_new() -> usize {
-    let mine = own_words()
+    let mine = thread_words()
     let bounds = bounds_here(mine)
     let refused = if !bounds.holds(here()) {
         UNKNOWN_STACK
@@ -115,8 +99,16 @@ pub fn embed_new() -> usize {
     if refused != 0 { return 0 }
     let (more, sharing) = ((FIRST_HELD + FIRST_REFS + 1) * HELD_BYTES, spare_rooms())
     stack_wipe<2048>()
-    let home = vm_home(more, bounds, sharing, registers_told)
+    let home = vm_home(more, bounds, sharing)
     if home != 0 && set_up(mut vm_at(home)) { home } else { 0 }
+}
+
+pub fn refusal() -> [u8] {
+    match raw.load_nth<u64>(thread_words(), REFUSED) {
+        UNKNOWN_STACK => b"this thread runs on a stack Day does not know, describe it with day_set_stack(NULL, low, high)\0"
+        SMALL_STACK => b"this thread has too little stack left for a VM\0"
+        _ => b"a VM could not be created\0"
+    }
 }
 
 @noinline
@@ -205,14 +197,14 @@ pub fn leave(mut vm: Vm, outer: usize) {
 }
 
 @inline
-pub fn calm(mut vm: Vm) { vm.embed.mode = own_calm() }
+pub fn calm(mut vm: Vm) { vm.embed.mode = mode_calmed() }
 
 @inline
-pub fn uncalm(vm: Vm) { if unlikely(vm.embed.mode != 0) { own_uncalm(vm.embed.mode) } }
+pub fn uncalm(vm: Vm) { mode_back(vm.embed.mode) }
 
 pub fn visit_end(mut vm: Vm, outer: usize) {
     if vm.embed.depth == 0 { return misuse("a VM was left more often than it was entered") }
-    if raw.load_nth<u64>(own_words(), RUNNING) != place_of(vm) {
+    if raw.load_nth<u64>(thread_words(), RUNNING) != place_of(vm) {
         return misuse("visits to VMs have to end in the reverse order")
     }
     depart(mut vm, outer)
@@ -241,7 +233,7 @@ fn running_set(mut vm: Vm, mine: u64, to: usize, leaves: bool) {
 }
 
 pub fn thread_told(low: usize, high: usize) {
-    let mine = own_words()
+    let mine = thread_words()
     raw.store_nth<u64>(mine, THREAD_LOW, low as u64)
     raw.store_nth<u64>(mine, THREAD_HIGH, high as u64)
 }
@@ -284,7 +276,8 @@ fn is_steady(vm: Vm, mine: u64) -> bool {
 
 @inline
 fn turn_to<const CALMS: bool>(mut vm: Vm) -> usize {
-    let mine = own_arrived(if CALMS { addr_of(vm.embed.mode).address() as u64 } else { 0 })
+    if CALMS { calm(mut vm) }
+    let mine = thread_words()
     vm.embed.mine = mine
     if likely(is_steady(vm, mine)) {
         raw.store_nth<u64>(mine, RUNNING, place_of(vm))

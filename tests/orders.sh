@@ -5,6 +5,17 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 seconds=${SECONDS_EACH:-8}; export seconds; root=$PWD; . tools/dream.sh; export dream from="$PWD"
 
+cat > "$work/model.sh" <<'R'
+cp -R "$from/src" "$from/dream.toml" "$1"; cd "$1"
+if [ -n "$2" ]; then
+  cp "$2" was; perl -0777 -pi -e "$3" "$2"
+  ! cmp -s "$2" was || { echo "the fault no longer fits $2"; exit 1; }
+fi
+cp "$from/tests/orders/stop_orders.dream" "$from/tests/orders/hard.dream" src
+cp "$from/tests/orders/usual.dream" "$from/tests/orders/helper.dream" src/day
+perl -0777 -pi -e '$n += s/^use day\.step\.HANDLERS$/use day.usual.HANDLERS/m; $n += s/^use day\.table\.spread_to$/use day.usual.spread_to/m; $_ .= "\npub fn watch_reset() { store(watch().address() as u64, Watch {}) }\n"; END { $n == 2 or die "the usual handlers come from elsewhere\n" }' src/day/stop.dream
+R
+
 libc() {
   real=$(clang -print-file-name=libc.so.6); export real; mkdir "$work/names"
   { nm -D --defined-only "$real" | awk '$2 != "A" { sub(/@.*/, "", $3); print $3 }'; printf '%s\n' _NSGetExecutablePath posix_spawn_file_actions_addinherit_np; } |
@@ -15,19 +26,9 @@ libc() {
 cat > "$work/one.sh" <<'R'
 file=${1#-} name=$2 test=${3#-} change=$4
 at=$(mktemp -d "$work/XXXXXX")
-mkdir "$at/tests"; cp -R "$from/engine" "$from/tests/orders" "$at"; mv "$at/orders" "$at/tests"; cd "$at"
-rm -rf engine/.dream
-if [ -n "$file" ]; then
-  cp "$file" was; perl -0777 -pi -e "$change" "$file"
-  ! cmp -s "$file" was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }
-fi
-cp tests/orders/*.dream engine
-perl -pi -e 's/^use table\.spread_to$/use usual.spread_to/' engine/stop.dream
-clang -g -O1 -fPIC -fsanitize=thread -c tests/orders/model.c -o model.o
-clang -g -O1 -fPIC -c tests/orders/bridge.c -o bridge.o
-clang -shared model.o bridge.o -o libday_own.so
-cd engine; status=0
-LD_LIBRARY_PATH=$(dirname "$real"):$at "$dream" test --accept-assume "--library-path=$work/names" "--library-path=$at" "--rpath=$at" "--orders=$seconds" stop_orders.dream ${test:+"$test"} > "$at/log" 2>&1 || status=$?
+sh "$work/model.sh" "$at" "$file" "$change" || { echo "FAILED $name"; exit 1; }
+cd "$at"; status=0
+LD_LIBRARY_PATH=$(dirname "$real") "$dream" test --accept-assume "--library-path=$work/names" "--orders=$seconds" src/stop_orders.dream ${test:+"$test"} > "$at/log" 2>&1 || status=$?
 if [ -z "$file" ]; then
   grep "orders.*right\|^FAILED\|passed, " "$at/log" | sed 's/ that read an outdated value.*right/ are right/'
   [ $status -eq 0 ] || { tail -40 "$at/log"; exit 1; }
@@ -40,12 +41,12 @@ R
 cat > "$work/told.sh" <<'R'
 file=${1#-} name=$2 hosts=$3 change=$4
 at=$(mktemp -d "$work/XXXXXX")
-cp -R "$from/build.sh" "$from/engine" "$from/tools" "$at"; cd "$at/engine"
-[ -z "$file" ] || { cp "$file" ../was; perl -0777 -pi -e "$change" "$file"; ! cmp -s "$file" ../was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }; }
+cp -R "$from/build.sh" "$from/dream.toml" "$from/engine" "$from/src" "$from/tools" "$at"; cd "$at"
+[ -z "$file" ] || { cp "$file" was; perl -0777 -pi -e "$change" "$file"; ! cmp -s "$file" was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }; }
 perl "$from/tests/orders/told.pl"
-printf '#!/bin/sh\nexec "%s" "$@" --accept-assume\n' "$(command -v "$dream")" > ../dream; chmod +x ../dream
+printf '#!/bin/sh\nexec "%s" "$@" --accept-assume\n' "$(command -v "$dream")" > dream; chmod +x dream
 told="-include $from/tests/orders/told.h"
-DREAM=$at/dream CC="clang $told" sh ../build.sh lib "$at/lib" > ../log 2>&1 || { cat ../log; exit 1; }
+DREAM=$at/dream CC="clang $told" sh ./build.sh lib "$at/lib" > log 2>&1 || { cat log; exit 1; }
 status=1; first=; tries=$hosts
 [ -z "$file" ] || { first=--exit-on-first-error=yes; tries="$hosts $hosts $hosts $hosts $hosts $hosts $hosts $hosts"; }
 for host in $tries; do
@@ -62,13 +63,9 @@ R
 
 cat > "$work/hard.sh" <<'R'
 file=${1#-} name=$2 change=$4
-at=$(mktemp -d "$work/XXXXXX"); mkdir "$at/tests"; cp -R "$from/engine" "$at"; cp "$from/tests/orders/hard.dream" "$from/tests/orders/usual.dream" "$at/engine"; cd "$at"
-perl -pi -e 's/^use table\.spread_to$/use usual.spread_to/' engine/stop.dream
-[ -z "$file" ] || perl -0777 -pi -e "$change" "$file"
-cd engine
-case $(uname) in Darwin) own="-dynamiclib -o $at/libday_own.dylib" ;; *) own="-shared -o $at/libday_own.so" ;; esac
-clang -O2 -fPIC -DHANDLERS=2 outside.c older.c $own
-"$dream" build -O --accept-assume "--library-path=$at" "--rpath=$at" hard.dream -o "$at/hard" > "$at/log" 2>&1 || { tail -40 "$at/log"; exit 1; }
+at=$(mktemp -d "$work/XXXXXX"); sh "$work/model.sh" "$at" "$file" "$change" || { echo "FAILED $name"; exit 1; }
+cd "$at"
+"$dream" build -O --accept-assume src/hard.dream -o "$at/hard" > "$at/log" 2>&1 || { tail -40 "$at/log"; exit 1; }
 status=0; "$at/hard" "$hard" > "$at/log" || status=$?
 echo "== ${name}"; cat "$at/log"; rm -rf "$at"
 [ -n "$file" ] || exit $status
@@ -82,8 +79,8 @@ run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
 case ${1:-all} in all|state)
   ./build.sh lib "$work/lib"
-  { sed -n 's/^\(pub \)*foreign let \([a-z_]*\):.*/\2/p' engine/*.dream
-  objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }'; } | sort > "$work/state"
+  { sed -n 's/^\(pub \)*foreign let \([a-z_]*\):.*/\2/p' src/day/*.dream
+  objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }'; } | sort -u > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac
 case ${1:-all} in all|present|faults) libc ;; esac

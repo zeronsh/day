@@ -25,13 +25,12 @@ mkdir -p "$out/said"
 copy_source "$out"; let_stress "$out"
 python3 "$root/tests/heap/shadow.py" "$out/src/day" || exit 1
 clang -O2 -fPIC -c "$root/tests/heap/shadow.c" -o "$out/shadow.o" || exit 1
-clang -O2 -fPIC -c "$out/engine/outside.c" -o "$out/own.o" || exit 1
-clang -shared "$out/shadow.o" "$out/own.o" -o "$out/libday_own.so" || exit 1
+clang -shared "$out/shadow.o" -o "$out/libday_own.so" || exit 1
 speed=-O
 [ "$DEBUG" ] && speed=
 (cd "$out" && "$dream" build $speed --accept-assume --library-path="$out" src/program.dream -o "$out/libday.a") >"$out/log" 2>&1 || { cat "$out/log"; exit 1; }
-printf '#include <stddef.h>\nvoid day_program(int, size_t);\nvoid *own_new(void) { return NULL; }\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' >"$out/main.c"
-clang "$out/main.c" "$out/libday.a" "$out/shadow.o" "$out/own.o" -lm -ldl -lpthread -rdynamic -o "$out/day" || exit 1
+printf '#include <stddef.h>\nvoid day_program(int, size_t);\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' >"$out/main.c"
+clang "$out/main.c" "$out/libday.a" "$out/shadow.o" -lm -ldl -lpthread -rdynamic -o "$out/day" || exit 1
 ulimit -c 0
 printf 'let a = []; for (let i = 0; i < 9000; i++) a.push({ i }); a.map(x => x.i)' >"$out/planted.js"
 for broken in SHADOW_BREAK SHADOW_CUT; do

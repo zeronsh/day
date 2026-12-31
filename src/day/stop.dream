@@ -2,15 +2,23 @@
 
 use day.frame.Table
 use day.halt.Halt
-use day.platform.sleep_on_for
-use day.raw.{atom_load, atom_store}
-use std.intrinsics.{addr_of, addr_of_mut, atomic_load, atomic_store}
+use day.helper.{forks_heard, helper_begun, helper_ended}
+use day.platform.{ALL_WAITING, clock_nanos, sleep_on, sleep_on_for, wake_up}
+use day.raw.{atom_load, atom_put_nth, atom_store, load, store}
+use std.intrinsics.{
+    addr_of, addr_of_mut, atomic_add, atomic_cas, atomic_load, atomic_store, atomic_sub, int_to_ptr
+}
 use std.sync.fence
+use std.thread.give_way
+use day.step.HANDLERS
 use day.step.Handler
 use day.table.spread_to
 use day.value.{EMPTY, Value}
+use day.waiting.{turn_end, turn_take}
 
+const NO_DEADLINE: i64 = 0
 const PASSED: i64 = 1
+const NEVER: i64 = i64.MAX
 const MOMENT: u64 = 20_000
 
 @ordered
@@ -41,20 +49,173 @@ pub struct Limits {
     pub top: u64
 }
 
-foreign "day_own" {
-    fn own_arm(stop: ptr<Stop>)
-        needs ()
-    fn own_watch(stop: ptr<Stop>) -> bool
-        needs ()
-    fn own_unwatch(stop: ptr<Stop>)
-        needs ()
-    fn own_deadline(stop: ptr<Stop>, nanos: i64)
-        needs ()
-    fn own_stop_offset(offset: usize)
-        needs ()
+@ordered
+struct Watch {
+    turn: u32 = 0
+    changed: u32 = 0
+    until: i64 = 0
+    first: usize = 0
+    helper: usize = 0
+    run: usize = 0
+    running: u32 = 0
+    survives_forks: bool = false
 }
 
-pub fn offset_told(offset: usize) { own_stop_offset(offset) }
+foreign let watch: Watch = Watch {}
+
+fn stop_at(at: usize) -> ptr<Stop> { int_to_ptr<Stop>(at) }
+
+fn turn() -> u64 { addr_of(watch().place().turn).address() as u64 }
+
+pub fn is_running() -> bool { atomic_load(addr_of(watch().place().running)) != 0 }
+
+fn running_set(on: bool) { atomic_store(addr_of(watch().place().running), on as u32) }
+
+fn tell() {
+    let changed = addr_of(watch().place().changed)
+    let _ = atomic_add(changed, 1)
+    wake_up(changed.address() as u64, ALL_WAITING)
+}
+
+@noinline
+fn arm(stop: ptr<Stop>) {
+    atomic_store(addr_of(stop.place().armed), 1)
+    atom_store<u64>(stop.place().stack_limit, 0)
+    atom_store<u64>(stop.place().native_limit, u64.MAX)
+    atomic_store(addr_of(stop.place().cut[0]), 1)
+    fence()
+    let (handlers, caught) = (stop.place().handlers.at, stop.place().caught)
+    for i in 0..HANDLERS as u64 { atom_put_nth<u64>(handlers, i, caught) }
+    let bell = addr_of(stop.place().wake)
+    let _ = atomic_add(bell, 1)
+    wake_up(bell.address() as u64, ALL_WAITING)
+}
+
+pub fn interrupt(at: u64) {
+    let stop = stop_at(at as usize)
+    let _ = atomic_add(addr_of(stop.place().arming), 1)
+    atomic_store(addr_of(stop.place().requested), 1)
+    arm(stop)
+    let _ = atomic_sub(addr_of(stop.place().arming), 1)
+}
+
+fn scan(now: i64) -> i64 {
+    var next = NEVER
+    var at = got(addr_of(watch().place().first))
+    while at != 0 {
+        let stop = stop_at(at)
+        let deadline = addr_of(stop.place().deadline)
+        let due = atomic_load(deadline)
+        if due > now {
+            next = min(next, due)
+        } else if due > PASSED {
+            let _ = atomic_add(addr_of(stop.place().arming), 1)
+            if atomic_cas(deadline, due, PASSED).1 { arm(stop) }
+            let _ = atomic_sub(addr_of(stop.place().arming), 1)
+        }
+        at = got(addr_of(stop.place().next))
+    }
+    next
+}
+
+foreign fn watched(run: usize) -> usize {
+    look_after(run)
+    0
+}
+
+pub fn look_after(run: usize) {
+    let changed = addr_of(watch().place().changed)
+    turn_take(turn())
+    while got(addr_of(watch().place().run)) == run {
+        let now = clock_nanos() as i64
+        let next = scan(now)
+        atomic_store(addr_of(watch().place().until), next)
+        if scan(now) < next { continue }
+        let seen = atomic_load(changed)
+        turn_end(turn())
+        if next == NEVER {
+            sleep_on(changed.address() as u64, seen)
+        } else {
+            sleep_on_for(changed.address() as u64, seen, (next - now) as u64)
+        }
+        turn_take(turn())
+    }
+    turn_end(turn())
+}
+
+foreign fn fork_begins() { turn_take(turn()) }
+
+foreign fn fork_ends() { turn_end(turn()) }
+
+foreign fn fork_made_this() {
+    var at = got(addr_of(watch().place().first))
+    while at != 0 {
+        let stop = stop_at(at)
+        atomic_store(addr_of(stop.place().arming), 0)
+        at = got(addr_of(stop.place().next))
+    }
+    atomic_store(addr_of(watch().place().until), NEVER)
+    running_set(false)
+    atom_store<u32>(turn(), 0)
+}
+
+@inline
+fn got(field: ptr<usize>) -> usize { load<usize>(field.address() as u64) }
+
+@inline
+fn put(field: ptr<usize>, x: usize) { store<usize>(field.address() as u64, x) }
+
+@noinline
+fn begun() -> bool {
+    let w = watch()
+    if !w.place().survives_forks {
+        if !forks_heard(fork_begins, fork_ends, fork_made_this) { return false }
+        w.place().survives_forks = true
+    }
+    let run = got(addr_of(w.place().run)) + 1
+    put(addr_of(w.place().run), run)
+    let helper = helper_begun(watched, run)
+    put(addr_of(w.place().helper), helper)
+    running_set(helper != 0)
+    helper != 0
+}
+
+@noinline
+fn listed(own: usize, is_new: bool) -> bool {
+    turn_take(turn())
+    let ready = is_running() || begun()
+    if ready && is_new {
+        let (stop, first) = (stop_at(own), got(addr_of(watch().place().first)))
+        put(addr_of(stop.place().next), first)
+        put(addr_of(stop.place().previous), 0)
+        if first != 0 { put(addr_of(stop_at(first).place().previous), own) }
+        put(addr_of(watch().place().first), own)
+    }
+    turn_end(turn())
+    ready
+}
+
+@noinline
+fn unlisted(own: usize) {
+    let (stop, w) = (stop_at(own), watch())
+    turn_take(turn())
+    let (previous, next) = (got(addr_of(stop.place().previous)), got(addr_of(stop.place().next)))
+    if previous != 0 {
+        put(addr_of(stop_at(previous).place().next), next)
+    } else {
+        put(addr_of(w.place().first), next)
+    }
+    if next != 0 { put(addr_of(stop_at(next).place().previous), previous) }
+    let helper = got(addr_of(w.place().helper))
+    let last = got(addr_of(w.place().first)) == 0 && is_running()
+    if last {
+        put(addr_of(w.place().run), got(addr_of(w.place().run)) + 1)
+        running_set(false)
+        tell()
+    }
+    turn_end(turn())
+    if last { helper_ended(helper) }
+}
 
 @inline
 fn seen(flag: ptr<u32>) -> u32 { atom_load<u32>(flag.address() as u64) }
@@ -70,32 +231,72 @@ impl Stop {
         self.handlers = handlers
         self.caught = caught
     }
+
+    @inline
+    pub fn at(mut self) -> u64 { addr_of_mut(mut self).address() as u64 }
+
     pub fn shared(self) -> (u64, u64) {
         (addr_of(self.next).address() as u64, addr_of(self.stopped).address() as u64)
     }
-    pub fn close(mut self) { own_unwatch(addr_of_mut(mut self)) }
+
+    pub fn close(mut self) {
+        if self.watched { unlisted(self.at() as usize) }
+        while atomic_load(addr_of(self.arming)) != 0 { give_way() }
+    }
+
+    fn watch(mut self) -> bool {
+        if self.watched && is_running() { return true }
+        let is_new = !self.watched
+        if !listed(self.at() as usize, is_new) { return false }
+        self.watched = true
+        true
+    }
+
+    @noinline
+    fn due_in(mut self, nanos: i64) {
+        let now = clock_nanos() as i64
+        let at = if nanos > NEVER - now { NEVER } else { now + nanos }
+        atomic_store(addr_of_mut(mut self.deadline), at)
+        if atomic_load(addr_of(watch().place().until)) <= at { return }
+        turn_take(turn())
+        let ready = is_running() || begun()
+        tell()
+        turn_end(turn())
+        if ready { return }
+        atomic_store(addr_of_mut(mut self.deadline), PASSED)
+        arm(addr_of_mut(mut self))
+    }
+
     @noinline
     pub fn wanted(self) -> bool {
         fence()
         atomic_load(addr_of(self.requested)) != 0 || atomic_load(addr_of(self.deadline)) == PASSED
     }
+
     @inline
     pub fn was_timed(self) -> bool { atomic_load(addr_of(self.requested)) == 0 }
+
     @inline
     pub fn halt(self) -> Halt from self { Halt.on(self.cut) }
+
     pub fn bell(self) -> u64 { addr_of(self.wake).address() as u64 }
+
     pub fn loosen(self) {
         limit_set(self.stack_limit, self.top)
         limit_set(self.native_limit, self.floor as u64)
     }
+
     pub fn restore(mut self) {
         self.loosen()
-        if self.is_armed() { own_arm(addr_of_mut(mut self)) }
+        if self.is_armed() { arm(addr_of_mut(mut self)) }
     }
+
     @inline
     pub fn is_calm(self) -> bool { self.limit == 0 && !self.is_armed() }
+
     @inline
     fn is_armed(self) -> bool { seen(addr_of(self.armed)) != 0 }
+
     @cold
     @noinline
     pub fn settle(mut self) {
@@ -109,18 +310,21 @@ impl Stop {
         self.loosen()
         spread_to(self.handlers)
         fence()
-        if self.wanted() { own_arm(addr_of_mut(mut self)) }
+        if self.wanted() { arm(addr_of_mut(mut self)) }
     }
+
     pub fn begin(mut self) {
-        if self.limit != 0 { own_deadline(addr_of_mut(mut self), self.limit) }
+        if self.limit != 0 { self.due_in(self.limit) }
     }
+
     @inline
     pub fn leave(mut self) {
         if self.limit != 0 { self.rest() }
         if seen(addr_of(self.arming)) != 0 || self.is_armed() { self.end() }
     }
-    @noinline
-    fn rest(mut self) { own_deadline(addr_of_mut(mut self), 0) }
+
+    fn rest(mut self) { atomic_store(addr_of_mut(mut self.deadline), NO_DEADLINE) }
+
     @cold
     @noinline
     fn end(mut self) {
@@ -128,39 +332,16 @@ impl Stop {
         self.stopping = false
         self.settle()
     }
+
     pub fn time_limit(mut self, nanos: i64, is_running: bool) -> bool {
-        if nanos > 0 && !own_watch(addr_of_mut(mut self)) { return false }
-        if nanos == 0 { own_deadline(addr_of_mut(mut self), 0) }
+        if nanos > 0 && !self.watch() { return false }
+        if nanos == 0 { self.rest() }
         self.limit = nanos
-        if nanos > 0 && is_running { own_deadline(addr_of_mut(mut self), nanos) }
+        if nanos > 0 && is_running { self.due_in(nanos) }
         if !self.wanted() {
             self.stopping = false
             if self.is_armed() { self.settle() }
         }
         true
     }
-}
-
-test "the stop lies as the other side sees it" {
-    let stop = Stop {}
-    let at = addr_of(stop).address()
-    let places = [
-        addr_of(stop.previous).address(),
-        addr_of(stop.stack_limit).address(),
-        addr_of(stop.native_limit).address(),
-        addr_of(stop.handlers).address(),
-        addr_of(stop.caught).address(),
-        addr_of(stop.deadline).address()
-    ]
-    for i in 0..places.len { expect places[i] == at + 8 * (i + 1) }
-    let marks = [
-        addr_of(stop.wake).address(),
-        addr_of(stop.requested).address(),
-        addr_of(stop.arming).address(),
-        addr_of(stop.armed).address(),
-        addr_of(stop.cut).address(),
-        addr_of(stop.watched).address()
-    ]
-    for i in 0..marks.len { expect marks[i] == at + 56 + 4 * i }
-    expect stop.shared() == (at as u64, at as u64 + 80)
 }

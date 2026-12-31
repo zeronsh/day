@@ -1,0 +1,16 @@
+@trusted
+
+use std.intrinsics.on_arm
+
+const WANTED: u32 = 1 | 1 << 9 | 1 << 13 | 1 << 19 | 1 << 20 | 1 << 23
+
+asm x64 fn features() -> u32 in rcx
+    pure
+    changes rax, rbx, rdx
+{
+    mov eax, 1
+    xor ecx, ecx
+    cpuid
+}
+
+pub fn is_fit() -> bool { on_arm() || features() & WANTED == WANTED }

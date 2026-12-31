@@ -1,15 +1,15 @@
 @trusted
 
-use frame.Table
-use platform.{clock_nanos, pages_reserve}
-use raw.{atom_add, atom_load, load, room, store}
-use shared.{shared_data, shared_new}
-use sharing.{Lent, Sharing, WORDS}
+use day.frame.Table
+use day.platform.{clock_nanos, pages_reserve}
+use day.raw.{atom_add, atom_load, load, room, store}
+use day.shared.{shared_data, shared_new}
+use day.sharing.{Lent, Sharing, WORDS}
 use std.cpu.pause
 use std.intrinsics.addr_of_mut
 use std.thread.threads
-use stop.{Limits, Stop}
-use waiting.turn_on
+use day.stop.{Limits, Stop, interrupt}
+use day.waiting.turn_on
 
 const CAUGHT: u64 = 99
 const TOP: u64 = 0x7000
@@ -17,11 +17,6 @@ const FLOOR: usize = 0x100
 const PAGE: usize = 0x1000
 const LINES: u64 = 8
 const SECOND: u64 = 1_000_000_000
-
-foreign "day_own" {
-    fn day_interrupt(vm: u64)
-        needs ()
-}
 
 struct Words {
     limits: [u64; 2] = [0; 2]
@@ -71,7 +66,7 @@ fn stops(until: u64) -> Told {
                 meet(place, turn)
                 if atom_load<u64>(ended) != 0 { break }
                 linger(mut random)
-                day_interrupt(vm)
+                interrupt(vm)
                 meet(place, turn +% 1)
                 turn +%= 2
             }

@@ -54,8 +54,8 @@ build() {
       ld=$llvm/ld64.lld; [ -x "$ld" ] || ld=ld64.lld
       link="$ld -arch arm64 -platform_version macos 11.0 11.0 -syslibroot $work/sdk -lSystem -dead_strip -x -S -adhoc_codesign"
       $link $main -o "$out/bin/day" -e _main
-      $link -dylib "$work/lib.o" "$work/own.o" "$work/older.o" -o "$out/lib/$shared" -install_name "@rpath/$shared" -exported_symbol "_day_*"
-      llvm-ar rcs --format=darwin "$out/lib/libday.a" "$work/lib.o" "$work/own.o" "$work/older.o" ;;
+      $link -dylib "$work/lib.o" "$work/unload.o" "$work/older.o" -o "$out/lib/$shared" -install_name "@rpath/$shared" -exported_symbol "_day_*"
+      llvm-ar rcs --format=darwin "$out/lib/libday.a" "$work/lib.o" "$work/unload.o" "$work/older.o" ;;
   esac
   case $1 in linux-*)
     llvm-objcopy --remove-section .eh_frame "$work/lib.o"

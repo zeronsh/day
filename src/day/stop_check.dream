@@ -1,0 +1,64 @@
+@trusted
+
+use day.frame.Table
+use day.platform.sleep_on
+use day.raw.{atom_load, room}
+use day.step.HANDLERS
+use day.stop.{Limits, Stop, interrupt, is_running}
+
+struct Words {
+    limits: [u64; 2] = [0; 2]
+    handlers: [u64; HANDLERS] = [1; HANDLERS]
+}
+
+const CAUGHT: u64 = 99
+const TOP: u64 = 0x7000
+
+fn opened(mut stop: Stop, mut words: Words) {
+    let limits = room(mut words.limits)
+    stop.open(
+        Limits { stack: limits, native: limits + 8, top: TOP },
+        Table { at: room(mut words.handlers) },
+        CAUGHT
+    )
+    stop.restore()
+}
+
+fn waits(stop: Stop) {
+    loop {
+        let seen = atom_load<u32>(stop.bell())
+        if stop.halt().wanted() { return }
+        sleep_on(stop.bell(), seen)
+    }
+}
+
+test "an interrupt is seen in every place where a run looks" {
+    var (stop, words) = (Stop {}, Words {})
+    opened(mut stop, mut words)
+    expect stop.is_calm() && !stop.wanted() && words.limits == [TOP, 0]
+    interrupt(stop.at())
+    expect stop.wanted() && !stop.was_timed() && stop.halt().wanted() && !stop.is_calm()
+    expect words.limits == [0, u64.MAX] && words.handlers.iter().all(|x| x == CAUGHT)
+    stop.stopping = true
+    stop.leave()
+    expect stop.is_calm() && !stop.wanted() && words.limits == [TOP, 0]
+    expect words.handlers.iter().all(|x| x != CAUGHT)
+    stop.close()
+}
+
+test "a time limit is heard by who waits, and the watcher ends with the last that asks for it" {
+    for nanos in [1i64, 3_000_000, 1000] {
+        var (stop, other, words) = (Stop {}, Stop {}, Words {})
+        opened(mut stop, mut words)
+        expect other.time_limit(1 << 50, false) && stop.time_limit(nanos, true) && is_running()
+        waits(stop)
+        expect stop.wanted() && stop.was_timed()
+        stop.stopping = true
+        stop.leave()
+        expect !stop.wanted() && stop.is_calm() == false
+        stop.close()
+        expect is_running()
+        other.close()
+        expect !is_running()
+    }
+}

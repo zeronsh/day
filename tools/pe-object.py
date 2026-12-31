@@ -121,6 +121,7 @@ def read(code, start):
         if b == 0xE8: return at + 4, CALL, at
         if b == 0xC3: return at, RET, None
         if b == 0xCC: return at, TRAP, None
+        if b == 0xCD and code[at] == 0x29: return at + 1, PLAIN, None
     raise Odd("unknown instruction")
 
 

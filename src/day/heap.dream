@@ -3,9 +3,8 @@ use day.passing.Passing
 use day.gc.{Cycle, Pace, Stats, Swept}
 use day.layout.{Cell, Gc, Object}
 use day.platform.{
-    Registers, memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit,
-    pages_ajar, pages_open, pages_placed, pages_reserve, pages_shut, pages_touched, pages_unmap,
-    registers_save
+    memory_clear, on_windows, page_size, pages_claim, pages_clear, pages_commit,
+    pages_ajar, pages_open, pages_placed, pages_reserve, pages_shut, pages_touched, pages_unmap
 }
 use day.sizes.{
     BLOCK, BLOCK_GRANULES, Blocks, CLASSES, CLASS_LEAF, CLASS_SHAPE, DIRECT_MOST, DIRECT_UNITS,
@@ -171,7 +170,6 @@ pub struct Heap {
     pub young_bytes: i64 = 0
     edges: u64 = 0
     pub watcher: static fn(mut Vm)? = None
-    pub saver: static fn(mut Registers)
     pub watch_gap: u32 = 1
     pub watched: Row<u64>? = None
     pub logger: static fn(u64, u64, u64)? = None
@@ -299,15 +297,13 @@ pub fn heap_over(
     space: Space,
     near: usize,
     marks: usize,
-    late: usize,
-    saver: static fn(mut Registers) = registers_save
+    late: usize
 ) -> Heap {
     let (reserve, placed) = (space.reserve, space.placed)
     let most = (reserve / BLOCK as usize) as u32
     let limit = min(LIMIT_USUAL, (reserve / 4 * 3) as i64)
     let lists = near + BLOCKS_BYTES
     Heap {
-        saver,
         limit,
         limit_at: limit,
         bump: [Run { cur: 0, end: 0 }; CLASSES],

@@ -1,0 +1,74 @@
+@trusted
+
+use std.cpu.{likely, unlikely}
+use std.intrinsics.{addr_of_mut, on_arm}
+
+const CALM_ON_ARM: u64 = 0
+const MODES_ON_ARM: u64 = 0x07f7_ff07
+const CALM_ON_X64: u64 = 0x1f80
+const MODES_ON_X64: u64 = 0xffc0
+const SAVED: u64 = 1 << 63
+
+asm arm64 fn mode_on_arm() -> u64 {
+    mrs result, fpcr
+}
+
+asm arm64 fn mode_set_on_arm(mode: u64) {
+    msr fpcr, mode
+}
+
+asm x64 fn mode_on_x64(to: ptr<u32>) {
+    stmxcsr [to]
+}
+
+asm x64 fn mode_set_on_x64(from: ptr<u32>) {
+    ldmxcsr [from]
+}
+
+@inline
+fn mode() -> u64 {
+    if on_arm() { return mode_on_arm() }
+    var now = 0u32
+    mode_on_x64(addr_of_mut(mut now))
+    now as u64
+}
+
+@inline
+fn mode_set(mode: u64) {
+    if on_arm() { return mode_set_on_arm(mode) }
+    var next = mode as u32
+    mode_set_on_x64(addr_of_mut(mut next))
+}
+
+@inline
+fn is_calm(mode: u64) -> bool {
+    if on_arm() { mode & MODES_ON_ARM == CALM_ON_ARM } else { mode & MODES_ON_X64 == CALM_ON_X64 }
+}
+
+@inline
+pub fn mode_calmed() -> u64 {
+    let was = mode()
+    if likely(is_calm(was)) { return 0 }
+    mode_set(if on_arm() { CALM_ON_ARM } else { CALM_ON_X64 })
+    was | SAVED
+}
+
+@inline
+pub fn mode_back(was: u64) { if unlikely(was != 0) { mode_set(was & ~SAVED) } }
+
+@noinline
+fn third(x: f64) -> f64 { x / 3.0 }
+
+test "a host that rounds in another way gets its way back" {
+    const DOWN_ON_ARM: u64 = 0x80_0000
+    const DOWN_ON_X64: u64 = 0x3f80
+    let before = mode()
+    let usual = third(1.0)
+    mode_set(if on_arm() { DOWN_ON_ARM } else { DOWN_ON_X64 })
+    let was = mode_calmed()
+    let calm = third(1.0)
+    mode_back(was)
+    let after = mode()
+    mode_set(before)
+    expect was != 0 && calm == usual && !is_calm(after) && mode_calmed() == 0
+}

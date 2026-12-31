@@ -1,0 +1,66 @@
+@trusted
+
+use day.platform.{ALL_WAITING, sleep_on, wake_up}
+use day.stop.{look_after, watch_reset}
+use std.intrinsics.{
+    addr_of, atomic_change, atomic_observe, atomic_peek, atomic_publish, atomic_put, atomic_replace
+}
+
+const SERVERS: usize = 2
+const ADD: usize = 0
+const LOOSE: usize = 0
+const ASKED: u32 = 1
+const REST: u32 = 2
+
+foreign let asked: [u32; SERVERS] = [0; SERVERS]
+foreign let ended: [u32; SERVERS] = [0; SERVERS]
+foreign let given: [usize; SERVERS] = [0; SERVERS]
+foreign let taken: usize = 0
+
+fn rung(bell: ptr<u32>) { wake_up(bell.address() as u64, ALL_WAITING) }
+
+pub fn helper_begun(work: foreign fn(usize) -> usize, run: usize) -> usize {
+    let i = atomic_change<usize, ADD, LOOSE>(taken(), 1)
+    if i >= SERVERS { panic("more helpers than the test has threads") }
+    atomic_put(addr_of(given().place()[i]), run)
+    let bell = addr_of(asked().place()[i])
+    atomic_publish(bell, ASKED)
+    rung(bell)
+    i + 1
+}
+
+pub fn helper_ended(id: usize) {
+    let bell = addr_of(ended().place()[id - 1])
+    while atomic_observe(bell) == 0 { sleep_on(bell.address() as u64, 0) }
+}
+
+pub fn forks_heard(before: foreign fn(), after: foreign fn(), child: foreign fn()) -> bool {
+    true
+}
+
+pub fn forks_forgotten() {}
+
+pub fn model_serve(i: usize) {
+    let (bell, end) = (addr_of(asked().place()[i]), addr_of(ended().place()[i]))
+    while atomic_observe(bell) == 0 { sleep_on(bell.address() as u64, 0) }
+    if atomic_peek(bell) == REST { return }
+    look_after(atomic_peek(addr_of(given().place()[i])))
+    atomic_publish(end, 1)
+    rung(end)
+}
+
+pub fn model_rest(i: usize) {
+    let bell = addr_of(asked().place()[i])
+    if atomic_replace<u32, LOOSE>(bell, 0, REST).1 { rung(bell) }
+}
+
+pub fn model_ended(i: usize) -> bool { atomic_peek(addr_of(ended().place()[i])) == 1 }
+
+pub fn model_reset() {
+    watch_reset()
+    atomic_put(taken(), 0)
+    for i in 0..SERVERS {
+        atomic_put(addr_of(asked().place()[i]), 0)
+        atomic_put(addr_of(ended().place()[i]), 0)
+    }
+}

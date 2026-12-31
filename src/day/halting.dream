@@ -1,6 +1,6 @@
 @trusted
 
-use day.stop.{Limits, offset_told}
+use day.stop.Limits
 use day.calls.{FAIL, NEXT_JOB, GONE, NATIVE_RESERVE, STACK_SLACK, STACK_SLOTS, op_unwind}
 use day.bytecode.Op
 use day.error_trace.error_new
@@ -9,7 +9,6 @@ use day.halt.Halt
 use day.layout.Thrown
 use day.platform.Bounds
 use day.stale.wiped
-use day.raw.place_of
 use std.intrinsics.addr_of
 use day.step.{Handler, go, jump, op, sync}
 use day.string.text_of_bytes
@@ -33,7 +32,6 @@ pub fn stop_open(mut vm: Vm) {
         top: vm.stack + (STACK_SLOTS - STACK_SLACK) * 8
     }
     vm.stop.open(limits, vm.handlers, table_of([Handler { run: op_interrupt }]).word(0))
-    offset_told(addr_of(vm.stop).address() - place_of(vm) as usize)
 }
 
 pub fn limits_open(mut vm: Vm, bounds: Bounds) {
