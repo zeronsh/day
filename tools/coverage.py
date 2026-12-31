@@ -13,8 +13,7 @@ def shell(*args, **options): return subprocess.run(args, check=True, **options)
 def build():
     shutil.rmtree(DIR, ignore_errors=True)
     os.makedirs(DIR)
-    engine = os.path.join(ROOT, "engine")
-    shell(os.environ.get("DREAM", "dream"), "build", "-O", "--small", "-g", "main.dream", "-o", TRACED, cwd=engine, stderr=subprocess.DEVNULL)
+    shell(os.environ.get("DREAM", "dream"), "build", "-O", "--small", "-g", "src/main.dream", "-o", TRACED, cwd=ROOT, stderr=subprocess.DEVNULL)
     source = os.path.join(ROOT, "tools/coverage.c")
     shell("cc", "-O2", "-shared", "-fPIC", source, "-o", DIR + "/traps.so")
     shell("cc", "-O2", "-DLAUNCHER", source, "-o", DIR + "/day")
@@ -93,7 +92,7 @@ def report(options):
     sources = {}
     def text(file, line):
         if file not in sources:
-            path = os.path.join(ROOT, "engine", file)
+            path = next((p for p in (os.path.join(ROOT, d, file) for d in ("", "src", "src/day")) if os.path.exists(p)), file)
             sources[file] = open(path).read().splitlines() if os.path.exists(path) else []
         return sources[file][line - 1].strip() if 0 < line <= len(sources[file]) else ""
     dark = [name for name, f in table.items() if not f[1]]

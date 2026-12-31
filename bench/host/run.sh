@@ -4,8 +4,8 @@ cd "$(dirname "$0")/../.."
 ng=${QUICKJS_NG:-${DAY_ENGINES:-$HOME/.cache/day-engines}/quickjs-ng}
 out=$PWD/build/host; mkdir -p "$out/ng"
 if [ -z "$SKIP_BUILD" ]; then
-  rm -rf "$out/tree"; mkdir -p "$out/tree"; cp -R build.sh engine tools "$out/tree"
-  cat >> "$out/tree/engine/library.dream" <<'D'
+  rm -rf "$out/tree"; mkdir -p "$out/tree"; cp -R build.sh src engine tools dream.toml "$out/tree"
+  cat >> "$out/tree/src/library.dream" <<'D'
 
 pub foreign fn day_collections(home: usize, told: usize) {
     let stats = vm_at(home).heap.stats

@@ -9,28 +9,29 @@ COUNTS = "0x90_0000_0000"
 BYTES = "0x800_0008"
 
 def op_names():
-    source = open(os.path.join(ROOT, "engine/bytecode.dream")).read()
+    source = open(os.path.join(ROOT, "src/day/bytecode.dream")).read()
     return re.findall(r"\w+", re.search(r"^pub enum Op \{(.*?)^\}", source, re.S | re.M).group(1))
 
 def build():
-    tree = os.path.join(WORK, "engine")
+    tree = os.path.join(WORK, "tree")
     shutil.rmtree(tree, ignore_errors=True)
-    shutil.copytree(os.path.join(ROOT, "engine"), tree, ignore=shutil.ignore_patterns(".dream"))
+    shutil.copytree(os.path.join(ROOT, "src"), os.path.join(tree, "src"))
+    shutil.copy(os.path.join(ROOT, "dream.toml"), tree)
     def change(name, pattern, by, times):
-        path = os.path.join(tree, name)
+        path = os.path.join(tree, "src", name)
         text, n = re.subn(pattern, by, open(path).read())
         if n != times: sys.exit(f"op-stats: {name} is written in another way: {pattern} found {n} times")
         open(path, "w").write(text)
     count = "    let seen = (raw.load<u64>(OP_COUNTS) % 0x1_0000) *% 256 +% n.op_byte() as u64\n    raw.store(OP_COUNTS, seen)\n    raw.store(OP_COUNTS + 8 + seen * 8, raw.load<u64>(OP_COUNTS + 8 + seen * 8) +% 1)\n"
-    change("step.dream", r"(let n = pc\.ins\(\)\n)", r"\1" + count, 3)
-    change("step.dream", r"\Ause ", f"use raw\nuse ", 1)
-    change("step.dream", r"\npub type Run ", f"\npub const OP_COUNTS: u64 = {COUNTS}\n\npub type Run ", 1)
-    change("calls.dream", r"(?=    become d\.entry\(plain_row\(n\)\)\.run\(n, to\.)", count, 1)
-    change("calls.dream", r"\Ause ", "use raw\nuse step.OP_COUNTS\nuse ", 1)
-    change("system.dream", r"pub fn leave\(code: usize\) \{", f"pub fn leave(code: usize) {{\n    var told = 0usize\n    while told < {BYTES} {{\n        let n = sys.write(3, {COUNTS} + told, {BYTES} - told)\n        if n <= 0 {{ break }}\n        told += n as usize\n    }}\n   ", 1)
+    change("day/step.dream", r"(let n = pc\.ins\(\)\n)", r"\1" + count, 3)
+    change("day/step.dream", r"\Ause ", f"use day.raw\nuse ", 1)
+    change("day/step.dream", r"\npub type Run ", f"\npub const OP_COUNTS: u64 = {COUNTS}\n\npub type Run ", 1)
+    change("day/calls.dream", r"(?=    become d\.entry\(plain_row\(n\)\)\.run\(n, to\.)", count, 1)
+    change("day/calls.dream", r"\Ause ", "use day.raw\nuse day.step.OP_COUNTS\nuse ", 1)
+    change("day/system.dream", r"pub fn leave\(code: usize\) \{", f"pub fn leave(code: usize) {{\n    var told = 0usize\n    while told < {BYTES} {{\n        let n = sys.write(3, {COUNTS} + told, {BYTES} - told)\n        if n <= 0 {{ break }}\n        told += n as usize\n    }}\n   ", 1)
     change("main.dream", r"    program\(args\)\n", f"    let _ = pages_open({COUNTS}, {BYTES})\n    program(args)\n    leave(0)\n", 1)
-    change("main.dream", r"\A", "use platform.pages_open\nuse system.leave\n", 1)
-    made = subprocess.run([os.environ.get("DREAM", "dream"), "build", "-O", "main.dream", "-o", BINARY], cwd=tree, capture_output=True, text=True)
+    change("main.dream", r"\A", "use day.platform.pages_open\nuse day.system.leave\n", 1)
+    made = subprocess.run([os.environ.get("DREAM", "dream"), "build", "-O", "src/main.dream", "-o", BINARY], cwd=tree, capture_output=True, text=True)
     if made.returncode: sys.exit(made.stderr[-3000:] + made.stdout[-3000:])
 
 def run(path):

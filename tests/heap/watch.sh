@@ -19,7 +19,9 @@ if [ "$1" = --one ]; then
 fi
 [ $# = 0 ] && set -- tests/heap/*.js
 root=$PWD; . tools/dream.sh
-(cd engine && "$dream" build -O gc_script.dream -o ../build/day-watch) >/dev/null 2>&1 || exit 1
+rm -rf build/watch; copy_source build/watch; let_stress build/watch
+(cd build/watch && "$dream" build -O src/gc_script.dream -o ../day-watch) >/dev/null 2>&1 || exit 1
+rm -rf build/watch
 said=$(printf '%s\n' "$@" | xargs -P 3 -n 1 "$0" --one)
 wrong=$?
 [ -n "$said" ] && printf '%s\n' "$said"

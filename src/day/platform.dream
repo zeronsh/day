@@ -1,9 +1,10 @@
 @trusted
 
 use std.intrinsics.{
-    addr_of, addr_of_mut, fn_addr, foreign, int_to_ptr, ptr_set, slice_ptr, switch_stack
+    addr_of, addr_of_mut, fn_addr, foreign, int_to_ptr, on_macos, slice_ptr, switch_stack
 }
 use day.raw.{clear_bytes, here, load, load_nth, move_bytes, store, store_nth}
+use std.intrinsics
 use std.sys
 use std.windows.commit
 
@@ -21,16 +22,16 @@ const FRAME_ON_ARM: usize = 24
 const FRAME_ON_X64: usize = 12
 
 @inline
-pub fn on_mac() -> bool { sys.again() == -35 }
+pub fn on_mac() -> bool { on_macos() }
 
 @inline
-pub fn on_linux() -> bool { sys.moves_between_sockets() }
+pub fn on_linux() -> bool { !on_macos() && !intrinsics.on_windows() }
 
 @inline
-pub fn on_windows() -> bool { !on_mac() && !on_linux() }
+pub fn on_windows() -> bool { intrinsics.on_windows() }
 
 @inline
-pub fn on_arm() -> bool { !on_windows() && sys.guard_bytes() == 0x1_0000 }
+pub fn on_arm() -> bool { intrinsics.on_arm() }
 
 @inline
 pub fn page_size() -> usize { if on_windows() { 4096 } else { sys.page_bytes() } }

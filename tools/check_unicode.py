@@ -2,7 +2,7 @@
 import json, os, random, subprocess, sys, tempfile
 
 if len(sys.argv) < 3:
-    sys.exit("usage: [DAY_REFERENCE=PATH] tools/check_unicode.py UCD CHECKER [SEED]\nCompares CHECKER, engine/unicode_check.dream built with dream, with the files in UCD and with DAY_REFERENCE or node.")
+    sys.exit("usage: [DAY_REFERENCE=PATH] tools/check_unicode.py UCD CHECKER [SEED]\nCompares CHECKER, src/unicode_check.dream built with dream, with the files in UCD and with DAY_REFERENCE or node.")
 ucd, checker = sys.argv[1:3]
 other = os.environ.get("DAY_REFERENCE", "node")
 random.seed(int(sys.argv[3]) if len(sys.argv) > 3 else 1)

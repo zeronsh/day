@@ -53,7 +53,7 @@ CHANGES = {
         instead('    simd_load(reach(slice_ptr(items), i, N))', '    lanes_from<T, N>((slice_ptr(items).address() + i * size_of<T>()) as u64)'),
     ],
     'heap.dream': [
-        before('use ', 'use raw.{shadow_known, shadow_state, shadow_stress}\n'),
+        before('use ', 'use day.raw.{shadow_known, shadow_state, shadow_stress}\n'),
         after('        limit_at: limit,\n', '        stress: shadow_stress(),\n'),
         after('    let most = (reserve / BLOCK as usize) as u32\n', '    shadow_known((space.at + space.front) as u64, reserve as u64)\n'),
         after('        self.bump[class].cur = next\n', f'        shadow_state(at, units as u64 * GRANULE, {HEAD})\n'),
@@ -81,40 +81,40 @@ CHANGES = {
         instead('        self.block(b).fresh = FRESH_ALL\n        for i in', '        if self.is_stressed() { self.block(b).fresh = FRESH_ALL }\n        for i in'),
     ],
     'gc.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('                if h.is_stressed() && LATE == 0 { h.poison(b) }', '                h.poison(b)'),
         after('                h.block(b).state = FREE_BLOCK\n', f'                raw.shadow_state(h.block_at(b), BLOCK, {FREE})\n'),
         instead('            h.sweep_mixed(b)\n', f'            h.sweep_mixed(b)\n            if h.block(b).state == FREE_BLOCK {{ raw.shadow_state(h.block_at(b), BLOCK, {FREE}) }}\n'),
         before('                for part in b..b + n {', f'                raw.shadow_state(h.block_at(b), n as u64 * BLOCK, {FREE})\n'),
     ],
     'mark.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('(word_at(at) / 0x1_0000_0000) as u8 != FREE', '(raw.shadow_word(at) / 0x1_0000_0000) as u8 != FREE'),
         instead('(word_at(at) / 0x1_0000_0000) as u8 != FREE', '(raw.shadow_word(at) / 0x1_0000_0000) as u8 != FREE'),
         instead('(word_at(self.base +% (id - id % BLOCK_GRANULES + start) *% GRANULE)', '(raw.shadow_word(self.base +% (id - id % BLOCK_GRANULES + start) *% GRANULE)'),
     ],
     'passing.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('let head = word_at(cell)\n        if !may_pass(head)', 'let head = raw.shadow_word(cell)\n        if !may_pass(head)'),
     ],
     'first_load.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('            let head = word_at(at)\n', '            let head = raw.shadow_word(at)\n'),
     ],
     'buffer.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('let kind = view.object.cell.kind', 'let kind = (raw.shadow_word(view.bits) >> 32) as u8'),
         instead('if (kind == TYPED_ARRAY ||', 'if !raw.shadow_alive(view.bits) { return }\n    if (kind == TYPED_ARRAY ||'),
     ],
     'json_text.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('u64.from_le_bytes(load_at<[u8; 8]>(place(text) +% start as u64))', 'raw.shadow_word(place(text) +% start as u64)'),
     ],
     'builtin_function.dream': [
         instead('    let values = words_of(o.values())\n', '    let values = words_of(if is_bare { o.values() } else { Regs { at: outer }.values(0) })\n'),
     ],
     'bigint_ops.dream': [
-        before('use ', 'use raw\n'),
+        before('use ', 'use day.raw\n'),
         instead('small(a).cell.kind == STRING', '(raw.shadow_word(a.bits) >> 32) as u8 == STRING'),
     ],
     'create.dream': [

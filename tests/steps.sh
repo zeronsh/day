@@ -5,18 +5,18 @@ case ${1:-} in -*)
   echo "Runs programs with an onlooker between every two instructions: it checks the registers, the constants and the caches, and takes away what the instruction before saved."
   exit 2 ;;
 esac
-root=$PWD; . tools/dream.sh; export dream cpu
+root=$PWD; . tools/dream.sh; export dream cpu root
 work=$root/build/steps; export work; rm -rf "$work"; mkdir -p "$work"
 [ $# -gt 0 ] || set -- tests/smoke/*.js tests/builtins/*.js tests/semantics/*.js tests/modules/*.mjs
 ulimit -c 0
 
 cat > "$work/build.sh" <<'R'
-name=$1 file=$2 line=$3; at=$work/$name.d; mkdir "$at"; cp engine/[a-z]*.* "$at"
+name=$1 file=$2 line=$3; at=$work/$name.d; . "$root/tools/dream.sh"; copy_source "$at"; let_stress "$at"
 if [ "$file" != - ]; then
-  perl -0777 -pi -e "s/(\\nfn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s or s/(\\npub fn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s" "$at/$file"
-  ! cmp -s "engine/$file" "$at/$file" || { echo "FAILED $name: $line no longer saves"; exit 1; }
+  perl -0777 -pi -e "s/(\\nfn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s or s/(\\npub fn $line\\(\\) \\{(?:(?!\\n\\}).)*?)\\n    sync\\(mut vm, pc, r, k\\)/\$1/s" "$at/src/day/$file"
+  ! cmp -s "src/day/$file" "$at/src/day/$file" || { echo "FAILED $name: $line no longer saves"; exit 1; }
 fi
-cd "$at" && "$dream" build -O $cpu --accept-assume run_check.dream -o "$work/$name" > "$work/$name.log" 2>&1 || { echo "FAILED $name"; grep -A5 error "$work/$name.log"; exit 1; }
+cd "$at" && "$dream" build -O $cpu --accept-assume src/run_check.dream -o "$work/$name" > "$work/$name.log" 2>&1 || { echo "FAILED $name"; grep -A5 error "$work/$name.log"; exit 1; }
 rm -rf "$at"
 R
 cat > "$work/one.sh" <<'R'

@@ -30,27 +30,21 @@ settled() {
   esac
 }
 
-mkdir "$work/engine"
-cp -R "$root"/engine/[!.]* "$work/engine"
-image_version "$work/engine"
-cd "$work/engine"
-case $kind in *stress) perl -pi -e "s/pub stress: u32 = 0/pub stress: u32 = ${DAY_GC_STRESS:-1}/" heap.dream ;; esac
-! grep -q "pub stress: u32 = 0$" heap.dream || perl -pi -e "s/const STRESSES: bool = true/const STRESSES: bool = false/" heap.dream
-case $target in x86_64-*) perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" step.dream ;; esac
-case $target in aarch64-*) perl -pi -e "s/const TURNS: bool = false/const TURNS: bool = true/" peephole.dream ;; esac
-c older.c "$work/older.o"
+cd "$root"
+case $kind in *stress) copy_source "$work/tree"; cd "$work/tree"; let_stress . "${DAY_GC_STRESS:-1}" ;; esac
+c engine/older.c "$work/older.o"
 case $kind in
   release|stress)
-    c program.c "$out/main.o"
-    compiled program.dream
+    c engine/program.c "$out/main.o"
+    compiled src/program.dream
     settled
     cp "$work/dream.o" "$out/day.o"
     cp "$work/older.o" "$out" ;;
   lib|lib-stress)
-    c outside.c "$work/own.o"
+    c engine/outside.c "$work/own.o"
     case $target in *-macos) stub=libday_own.dylib ;; *) stub=libday_own.so ;; esac
-    shared -O2 -fPIC outside.c older.c -o "$work/$stub"
-    compiled library.dream
+    shared -O2 -fPIC engine/outside.c engine/older.c -o "$work/$stub"
+    compiled src/library.dream
     settled
     case $target in x86_64-*) renamed 's/\0day_new\0/\0own_new\0/g == 1 or die "the library begins a VM in another way\n"' ;; esac
     case $target in

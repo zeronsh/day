@@ -1,20 +1,23 @@
+use day.platform.on_arm
 use day.bytecode.Ins
 use day.calls.op_unwind
-use day.frame.{Pc, Regs, Table, table_of}
+use day.frame.{Pc, Regs, Table}
 use day.layout.{Function, Gc, Thrown}
 use std.macros.{Code, Item, Tokens}
-use day.table.REALS
+use day.table.reals
 use day.value.Value
 use day.vm.Vm
 
 pub type Run = static fn(Ins, Pc, Regs, Table<Handler>, mut Vm, Regs, u64, u64, f64, Value) -> Value
 
 pub const HANDLERS: usize = 1024
-pub const KEEPS_ROW: bool = true
 pub const REALS_AT: u64 = HANDLERS as u64 + 8
-pub const NOTES: usize = if KEEPS_ROW { 10 } else { 8 }
+pub const NOTES: usize = 10
 
 pub struct Handler { pub run: Run }
+
+@inline
+pub fn keeps_row() -> bool { on_arm() }
 
 @inline
 pub fn plain_row(i: Ins) -> u64
@@ -80,7 +83,7 @@ pub fn next_real(
     last: Value
 ) -> Value {
     let n = pc.ins()
-    let reals = if KEEPS_ROW { Table<Handler> { at: d.word(REALS_AT) } } else { table_of(REALS) }
+    let reals = if keeps_row() { Table<Handler> { at: d.word(REALS_AT) } } else { reals() }
     become reals.entry(marked_row(n)).run(n, pc.on(1), r, d, mut vm, k, t, m, acc, last)
 }
 

@@ -12,25 +12,20 @@ for tool in clang lld-link llvm-dlltool llvm-nm llvm-objcopy python3; do
 done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out" "$work/library" "$work/engine" "$work/outside"
-cp -R "$root"/engine/[!.]* "$work/engine"
-image_version "$work/engine"
-perl -pi -e "s/const KEEPS_ROW: bool = true/const KEEPS_ROW: bool = false/" "$work/engine/step.dream"
+mkdir -p "$out" "$work/library"
 flags="/nologo /machine:x64 /nodefaultlib /dynamicbase /nxcompat /opt:noref /Brepro"
 
 compiled() {
   module=$1; shift
-  "$dream" build -O --small $cpu --target=$target $module.dream "$@" > "$work/$module.log" 2>&1 || { cat "$work/$module.log" >&2; exit 1; }
+  "$dream" build -O --small $cpu --target=$target "$root/src/$module.dream" "$@" > "$work/$module.log" 2>&1 || { cat "$work/$module.log" >&2; exit 1; }
   ! grep "the compiler made a mistake" "$work/$module.log" >&2 || exit 1
 }
 libraries() { for d in "$1"/*.def; do llvm-dlltool -m i386:x86-64 -d "$d" -l "${d%.def}.lib"; done; }
 
-program() { cd "$work/engine"; compiled main --strip -o "$out/day.exe"; }
+program() { compiled main --strip -o "$out/day.exe"; }
 
-outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c outside.c; }
+outside() { clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -mno-incremental-linker-compatible "$@" -c "$root/engine/outside.c"; }
 library() {
-  cp -R "$work"/engine/* "$work/outside"
-  cd "$work/outside"
   compiled library -o "$work/library/whole.dll"
   python3 "$root/tools/pe-object.py" "$work/library/whole.dll" "$work/library/day.obj" "$work/library"
   llvm-objcopy --redefine-sym=day_new=own_new "$work/library/day.obj"

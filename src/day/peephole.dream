@@ -1,35 +1,43 @@
 use day.bounds.Ground
+use day.platform.on_arm
 use day.raw.extent
 use day.bytecode.{Ins, OPS, Op, Operand, SHAPES}
 use day.pool.Index
 use day.unit.{Constant, FIRST_INT}
 
-pub const TURNS: bool = false
+@inline
+pub fn has_turns() -> bool { on_arm() }
 
 pub const NOBODY: u32 = 0xffff_ffff
 
 pub const IS_MARKED: u8 = 1
 pub const HOLDS_FLOATS: u8 = 2
 
-comptime fn traits_of(op: Op) -> u8 {
+comptime fn traits_of(op: Op, turns: bool) -> u8 {
     match op {
         Mul => IS_MARKED | HOLDS_FLOATS
         Mov | Inc | Add | Sub | AddL | AddR | SubL | SubR | MulL | MulR | GetElem | AddI | SubI |
             BitAndI | ShrI | ShlI | GetProp | GetUp | GetUpVal | GetBox | GetGlobal | GetLength |
             MulI | JNLtI | JNGtI | SetProp | SetElem => IS_MARKED
-        Call | CallThis => if TURNS { IS_MARKED } else { 0 }
+        Call | CallThis => if turns { IS_MARKED } else { 0 }
         ScaleK | Div | KSub | KDiv | AddK | SubK | MulK | DivK => HOLDS_FLOATS
         _ => 0
     }
 }
 
-comptime fn all_traits() -> [u8; 256] {
+comptime fn all_traits(turns: bool) -> [u8; 256] {
     var out: [u8; 256] = [0; 256]
-    for i in 0..OPS.len { out[i] = traits_of(OPS[i]) }
+    for i in 0..OPS.len { out[i] = traits_of(OPS[i], turns) }
     out
 }
 
-pub const TRAITS: [u8; 256] = all_traits()
+const TRAITS_OF_ARM: [u8; 256] = all_traits(true)
+const TRAITS_OF_X64: [u8; 256] = all_traits(false)
+
+@inline
+pub fn traits(op: Op) -> u8 {
+    if has_turns() { TRAITS_OF_ARM[op as usize] } else { TRAITS_OF_X64[op as usize] }
+}
 
 struct Held {
     left: u32 = NOBODY
@@ -336,7 +344,7 @@ pub fn reads_elements(op: Op) -> bool {
 
 @inline
 pub fn turn_bit(op: Op) -> u32 {
-    if !TURNS { return 0 }
+    if !has_turns() { return 0 }
     match op {
         GetProp => 1
         AddI => 2
@@ -394,19 +402,18 @@ pub fn is_paired(i: Ins, op: Op, n: Ins) -> bool
 }
 
 @noinline
-pub fn mark_of(i: Ins, op: Op, given: u32, turns: u32, n: Ins) -> u64
+pub fn mark_of(i: Ins, op: Op, given: u32, turn: bool, n: Ins) -> u64
     ensures result < 4
     ensures trusts_either(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_either(op) && result == FROM_RIGHT implies i.c() as u32 == given
     ensures result == PAIRED && runs_two(op) implies is_paired(i, op, n)
     ensures result == PAIRED && trusts_first(op) implies runs_two(op)
-    ensures reads_elements(op) implies result == element_mark(i, given, turns & turn_bit(op) != 0)
+    ensures reads_elements(op) implies result == element_mark(i, given, turn)
     ensures trusts_first(op) && result == FROM_LEFT implies i.b() as u32 == given
     ensures trusts_first(op) implies result != FROM_RIGHT
     ensures takes_turns(op) && result % 2 == FROM_LEFT implies i.b() as u32 == given
 {
     if is_paired(i, op, n) { return PAIRED }
-    let turn = turns & turn_bit(op) != 0
     match op {
         Add | Sub | Mul | AddL | AddR | SubL | SubR | MulL | MulR => {
             if i.b() as u32 == given {
@@ -455,7 +462,7 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
         invariant forall j in at..code.len: code[j].bits == old(code)[j].bits
     {
         let was = op_at(code, at)
-        if TRAITS[was as usize] & IS_MARKED == 0 {
+        if traits(was) & IS_MARKED == 0 {
             given = code[at].a() as u32
             at += 1 + SHAPES[was as usize].words as usize
             continue
@@ -463,7 +470,7 @@ pub fn fuse_pairs(mut code: [Ins]) -> u32
         let op = if was == Mov || was == Mul || was == Inc { fused_op(code, at, was) } else { was }
         let i = code[at]
         let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
-        code[at] = renamed(marked(i, mark_of(i, was, given, turns, n)), op)
+        code[at] = renamed(marked(i, mark_of(i, was, given, turns & turn_bit(was) != 0, n)), op)
         given = i.a() as u32
         if was == SetProp && given == 0 { own = own +% 1 }
         turns = turns ^ turn_bit(was)

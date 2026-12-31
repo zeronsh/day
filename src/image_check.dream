@@ -1,8 +1,10 @@
 use day.texts.hash_units
+use day.bytecode.{OPS, SHAPES}
+use day.peephole.marked
 use day.verify.flaw_of
 use day.disasm.disasm
-use day.image.open
-use day.compiler.generate
+use day.image.{HAS_TURNS, HEADER, VERSION, open}
+use day.compiler.{Compiler, generate}
 use day.image_write.{Keep, write}
 use day.parser.{Goal, Options, parse}
 use day.resolve.{EnvId, Resolver, World}
@@ -39,7 +41,7 @@ impl World for Fresh {
 
 const STACK: usize = 4194304
 
-fn compile(path: [u8], text: [u8], module: bool, keep: Keep) -> Vec<u8>
+fn compiled(text: [u8], module: bool) -> Compiler
     needs Alloc, World
     fails String
 {
@@ -54,7 +56,14 @@ fn compile(path: [u8], text: [u8], module: bool, keep: Keep) -> Vec<u8>
     }
     var r = Resolver.new(move tree, STACK)
     let root = r.resolve_program(EnvId {})
-    let c = generate(move r, root) catch { e => fail "{e.pos} {e.message}" }
+    generate(move r, root) catch { e => fail "{e.pos} {e.message}" }
+}
+
+fn compile(path: [u8], text: [u8], module: bool, keep: Keep) -> Vec<u8>
+    needs Alloc, World
+    fails String
+{
+    let c = compiled(text, module)?
     write(c.unit, c.r.tree.names, path, keep)
 }
 
@@ -176,4 +185,51 @@ fn main(args: [str])
         }
     }
     Out.println("same {same} refused {refused} different {different}")
+}
+
+const PROGRAMS: [[u8]; 8] = [
+    file_bytes! { "tests/smoke/every_piece_of_syntax.js" },
+    file_bytes! { "tests/smoke/seldom_walked_ways.js" },
+    file_bytes! { "tests/smoke/promises_and_async_loops.js" },
+    file_bytes! { "tests/smoke/private_members_and_copies.js" },
+    file_bytes! { "tests/smoke/control_flow.js" },
+    file_bytes! { "tests/smoke/known_variables.js" },
+    file_bytes! { "tests/semantics/calls_hidden_in_instructions.js" },
+    file_bytes! { "tests/modules/live.mjs" }
+]
+const FINGERPRINT: (u32, u32) = (1, 3520156614)
+
+fn without_marks(mut unit: Unit) {
+    for f in unit.functions {
+        var at = f.code.from as usize
+        while at < f.code.to as usize {
+            let i = unit.code[at]
+            unit.code[at] = marked(i, 0)
+            at += 1 + SHAPES[i.op_byte() as usize].words as usize
+        }
+    }
+}
+
+test "compiled code that changed has another version" {
+    provide World = Fresh {}
+    var told: Vec<u32> = []
+    for (i, shape) in SHAPES.iter().enumerate() {
+        told.push(hash_units("{OPS.at(i):?} {shape.a:?} {shape.b:?} {shape.c:?} {shape.wide} {shape.words}".bytes()))
+    }
+    for (n, text) in PROGRAMS.iter().enumerate() {
+        for keep in [Keep.Source, Lines, Nothing] {
+            var c = compiled(text, n == PROGRAMS.len - 1) else { panic("not compiled") }
+            without_marks(mut c.unit)
+            var image = write(c.unit, c.r.tree.names, b"x", keep)
+            let flags = image[..].read<u32>(16)
+            image[..].write(16, flags - flags & HAS_TURNS)
+            told.push(hash_units(image[16..image.len]))
+        }
+    }
+    var bytes: Vec<u8> = []
+    for x in told { bytes.extend(x.to_le_bytes()) }
+    let now = (VERSION, hash_units(bytes))
+    if now != FINGERPRINT {
+        panic("the compiler makes other code than version {FINGERPRINT.0} did: raise VERSION in image.dream if it was not raised yet, then FINGERPRINT here is {now:?}")
+    }
 }

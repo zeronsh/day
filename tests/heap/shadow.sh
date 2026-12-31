@@ -21,15 +21,15 @@ if [ "$1" = --one ]; then
 fi
 . "$root/tools/dream.sh"
 rm -rf "$out"
-mkdir -p "$out/said" "$out/engine"
-cp -R "$root"/engine/[!.]* "$out/engine"
-python3 "$root/tests/heap/shadow.py" "$out/engine" || exit 1
+mkdir -p "$out/said"
+copy_source "$out"; let_stress "$out"
+python3 "$root/tests/heap/shadow.py" "$out/src/day" || exit 1
 clang -O2 -fPIC -c "$root/tests/heap/shadow.c" -o "$out/shadow.o" || exit 1
 clang -O2 -fPIC -c "$out/engine/outside.c" -o "$out/own.o" || exit 1
 clang -shared "$out/shadow.o" "$out/own.o" -o "$out/libday_own.so" || exit 1
 speed=-O
 [ "$DEBUG" ] && speed=
-(cd "$out/engine" && "$dream" build $speed --accept-assume --library-path="$out" program.dream -o "$out/libday.a") >"$out/log" 2>&1 || { cat "$out/log"; exit 1; }
+(cd "$out" && "$dream" build $speed --accept-assume --library-path="$out" src/program.dream -o "$out/libday.a") >"$out/log" 2>&1 || { cat "$out/log"; exit 1; }
 printf '#include <stddef.h>\nvoid day_program(int, size_t);\nvoid *own_new(void) { return NULL; }\nint main(int n, char **words) { day_program(n, (size_t)words); return 0; }\n' >"$out/main.c"
 clang "$out/main.c" "$out/libday.a" "$out/shadow.o" "$out/own.o" -lm -ldl -lpthread -rdynamic -o "$out/day" || exit 1
 ulimit -c 0

@@ -20,7 +20,7 @@ if [ -z "${BASE:-}" ]; then
   BASE=build/fuzz/base/$commit
   if [ ! -x "$BASE" ]; then
     rm -rf build/fuzz/base; mkdir -p build/fuzz/base/tree
-    git archive "$commit" $(git ls-tree --name-only "$commit" build.sh engine tools) | tar x -C build/fuzz/base/tree
+    git archive "$commit" $(git ls-tree --name-only "$commit" build.sh dream.toml src engine tools) | tar x -C build/fuzz/base/tree
     echo "fuzz: building $commit"
     builder=build.sh; [ ! -f build/fuzz/base/tree/engine/build.sh ] || builder=engine/build.sh
     maker=$(sed -n 's/^version //p' build/fuzz/base/tree/tools/dream.txt); maker=${DREAM_PREFIX:-$HOME/.local}/dream-$maker/dream

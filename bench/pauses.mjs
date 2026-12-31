@@ -13,7 +13,7 @@ const HELP = `usage: node bench/pauses.mjs [options] [day binary...]
 
 Builds a heap of a given size, then replaces parts of it while making garbage, and prints how long
 the collector stopped the program: stops, median, 99th percentile and longest in ms, collector and
-run time in ms, peak memory in MB. The binaries are engine/gc_script.dream built with
+run time in ms, peak memory in MB. The binaries are src/gc_script.dream built with
 DREAM (dream); without one the working tree is built.
 
   -k, --kinds LIST   ${KINDS.join(",")} (default: all)
@@ -39,7 +39,7 @@ if (opts.help) {
 mkdirSync(WORK, { recursive: true });
 if (!binaries.length) opts.build ??= join(WORK, "day");
 if (opts.build) {
-  if (spawnSync(process.env.DREAM ?? "dream", ["build", "-O", "gc_script.dream", "-o", resolve(opts.build)], { cwd: join(ROOT, "engine"), stdio: "inherit" }).status !== 0) process.exit(1);
+  if (spawnSync(process.env.DREAM ?? "dream", ["build", "-O", "src/gc_script.dream", "-o", resolve(opts.build)], { cwd: ROOT, stdio: "inherit" }).status !== 0) process.exit(1);
   binaries.push(opts.build);
 }
 

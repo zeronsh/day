@@ -17,8 +17,8 @@ built() {
   kind=$1 copy="$work/$1.d"; late=50 alone=false
   case $kind in late*) ;; alone*) alone=true ;; clock) late=0 ;; *) usage ;; esac
   case $kind in *-1) late=1000 stress=1 ;; *-*) stress=${kind#*-} ;; *) stress=0 ;; esac
-  rm -rf "$copy" "$work/$kind"; mkdir -p "$copy"; cp -R build.sh engine tools "$copy"
-  perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/; s/pub stress: u32 = 0/pub stress: u32 = $stress/" "$copy/engine/heap.dream"
+  rm -rf "$copy" "$work/$kind"; copy_source "$copy"; cp -R build.sh tools "$copy"; let_stress "$copy" $stress
+  perl -pi -e "s/^pub const LATE: u32 = 0/pub const LATE: u32 = $late/; s/^pub const ALONE: bool = false/pub const ALONE: bool = $alone/" "$copy/src/day/heap.dream"
   [ "$kind" != clock ] || { perl -0777 -pi -e '
     s/pub fn clock_nanos\(\) -> u64 \{ sys\.nanos\(Steady\) \}/pub const DICE: u64 = 0x80_0000_0000
 pub fn clock_nanos() -> u64 {
@@ -31,13 +31,13 @@ pub fn clock_nanos() -> u64 {
 pub fn dice_begin(seed: u64) {
     let _ = pages_open(DICE as usize, page_size())
     store_nth<u64>(DICE, 0, seed *% 0x9e37_79b9_7f4a_7c15)
-}/ == 1 or die "the clock is read in another way\n"' "$copy/engine/platform.dream" &&
+}/ == 1 or die "the clock is read in another way\n"' "$copy/src/day/platform.dream" &&
     perl -0777 -pi -e '
-      s/use platform\.write_out/use platform.{dice_begin, write_out}/ == 1 or die;
+      s/use day\.platform\.write_out/use day.platform.{dice_begin, write_out}/ == 1 or die;
       s/\n    var vm = vm_new\(\)/\n    dice_begin(numbers[3] as u64)$&/ == 1 or die;
-      s/if trial\.epoch != 0 \{ vm\.proto_epoch = trial\.epoch \}// == 1 or die' "$copy/engine/gc_script.dream"; } || return 1
+      s/if trial\.epoch != 0 \{ vm\.proto_epoch = trial\.epoch \}// == 1 or die' "$copy/src/gc_script.dream"; } || return 1
   if [ "$kind" = clock ]; then
-    (cd "$copy/engine" && "$dream" build -O $cpu gc_script.dream -o "$work/$kind")
+    (cd "$copy" && "$dream" build -O $cpu src/gc_script.dream -o "$work/$kind")
   else
     sh "$copy/build.sh" release "$work/$kind"
   fi > "$work/$kind.log" 2>&1 || { grep -A6 error "$work/$kind.log"; echo "$kind was not built"; return 1; }

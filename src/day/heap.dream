@@ -1,4 +1,4 @@
-use day.raw.{part_load, part_store, place_of, room}
+use day.raw.{is_watched, part_load, part_store, place_of, room}
 use day.passing.Passing
 use day.gc.{Cycle, Pace, Stats, Swept}
 use day.layout.{Cell, Gc, Object}
@@ -26,7 +26,7 @@ pub const MIXED: u8 = 2
 pub const LARGE: u8 = 3
 pub const TAIL: u8 = 4
 
-const STRESSES: bool = true
+const STRESSES: bool = false
 pub const IDLE: u8 = 0
 pub const MARK: u8 = 1
 pub const PURGE: u8 = 2
@@ -384,7 +384,7 @@ impl Heap {
     @inline
     pub fn is_calm(self) -> bool { self.young < self.young_limit && !self.is_stressed() }
     @inline
-    pub fn is_stressed(self) -> bool { STRESSES && self.stress != 0 }
+    pub fn is_stressed(self) -> bool { (STRESSES || is_watched()) && self.stress != 0 }
     pub fn free(mut self) {
         self.spans.free()
         self.remembered.free()

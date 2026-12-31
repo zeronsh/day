@@ -12,7 +12,7 @@ use day.property.{
 use day.shape.{ACCESSOR, PLAIN, WRITABLE, takes_slot}
 use day.stale.wiped
 use day.step.{HANDLERS, Handler, NOTES, REALS_AT, callee_of, op}
-use day.table.{REALS, WHOLE}
+use day.table.{reals, whole}
 use day.value.{EMPTY, NOT_CELL, TAG_INT, Value}
 use day.vm.Vm
 
@@ -89,7 +89,7 @@ fn op_look_on() {
     wiped(mut vm)
     look(vm, i, pc, r, k, d, 0, last, acc.to_bits())
     unsave(mut vm)
-    become table_of(REALS).entry(i.bits % 256).run(i, pc, r, d, mut vm, k, t, m, acc, last)
+    become reals().entry(i.bits % 256).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 
 fn apart(op: Op) -> Op {
@@ -111,7 +111,7 @@ fn apart(op: Op) -> Op {
 }
 
 pub fn steps_apart(vm: Vm) {
-    let (seen, whole) = (vm.handlers, table_of(WHOLE))
+    let (seen, whole) = (vm.handlers, whole())
     seen.put_word(REALS_AT, seen.at)
     for i in 0..HANDLERS as u64 {
         let byte = i % 256
@@ -127,7 +127,7 @@ fn looked<const MARK: usize>() {
     if t != TAG_INT || m != NOT_CELL { panic("a constant register was lost") }
     unsave(mut vm)
     let at = i.bits % 256 + (MARK % 4) as u64 * 256
-    let table = if MARK >= 4 { table_of(REALS) } else { table_of(WHOLE) }
+    let table = if MARK >= 4 { reals() } else { whole() }
     become table.entry(at).run(i, pc, r, d, mut vm, k, t, m, acc, last)
 }
 

@@ -1,3 +1,4 @@
+use day.platform.on_arm
 use day.element.{F16, F32, F64, I16, I32, I8, U16, U32, U8, U8C}
 use day.typed_ops.{get_typed, set_typed}
 use day.builtin_disposable.{op_using_add, op_using_fail, op_using_open, op_using_step}
@@ -47,9 +48,9 @@ use day.quick_regexp.op_new_regexp
 use day.semantic.{op_concat, op_declare_globals, op_switch, op_typeof}
 use day.fused.{inc_jump, op_inc_length_jump, op_add_whole, op_masked_element, op_mul_add}
 use day.frame.{Table, table_of}
-use day.peephole.{TURNS, takes_turns, trusts_either, trusts_first}
+use day.peephole.{takes_turns, trusts_either, trusts_first}
 use day.raw.{atom_put_nth, place}
-use day.step.{HANDLERS, Handler, KEEPS_ROW, NOTES, REALS_AT, Run, op, sync, jump}
+use day.step.{HANDLERS, Handler, NOTES, keeps_row, REALS_AT, Run, op, sync, jump}
 use day.throw.{op_throw_error, type_error}
 
 @op
@@ -328,7 +329,7 @@ comptime fn handlers() -> [Handler; 256] {
     t
 }
 
-const MARKED: usize = if TURNS { 60 } else { 56 }
+const MARKED: usize = 60
 
 struct Marked {
     n: usize = 0
@@ -377,10 +378,7 @@ comptime fn given_first(mut t: Marked) {
     t.put(256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<1> })
 }
 
-const SECOND: usize = if TURNS { 2 } else { 0 }
-const OTHER: usize = if TURNS { 3 } else { 2 }
-
-comptime fn second_copies(mut t: Marked) {
+comptime fn second_copies<const SECOND: usize, const OTHER: usize>(mut t: Marked) {
     t.put(512 + Op.AddI as usize, Handler { run: arith<ADD, RI, SECOND> })
     t.put(512 + Op.SubI as usize, Handler { run: arith<SUB, RI, SECOND> })
     t.put(768 + Op.AddI as usize, Handler { run: arith<ADD, RI, 1> })
@@ -401,10 +399,7 @@ comptime fn copies<const C: usize>(mut t: Marked) {
     t.put(C * 256 + Op.GetGlobalBox as usize, Handler { run: get_global_box<C> })
 }
 
-const THIRD: usize = if TURNS { 3 } else { 1 }
-
 comptime fn call_copies(mut t: Marked) {
-    if !TURNS { return }
     t.put(512 + Op.Call as usize, Handler { run: op_call<false, false, 1> })
     t.put(512 + Op.CallThis as usize, Handler { run: op_call<true, false, 1> })
     t.put(512 + Op.MovCall as usize, Handler { run: op_call<false, true, 1> })
@@ -417,27 +412,33 @@ comptime fn property_copies<const C: usize, const RUN: usize>(mut t: Marked) {
     t.put(C * 256 + Op.GetPropProto as usize, Handler { run: get_prop_proto<RUN> })
 }
 
-comptime fn marked() -> Marked {
+comptime fn marked(turns: bool) -> Marked {
     var t = Marked {}
     given<1>(mut t)
     given<2>(mut t)
     given_first(mut t)
-    second_copies(mut t)
     paired(mut t)
     copies<1>(mut t)
     copies<2>(mut t)
     copies<3>(mut t)
-    property_copies<2, SECOND>(mut t)
-    property_copies<3, THIRD>(mut t)
-    call_copies(mut t)
+    if turns {
+        second_copies<2, 3>(mut t)
+        property_copies<2, 2>(mut t)
+        property_copies<3, 3>(mut t)
+        call_copies(mut t)
+    } else {
+        second_copies<0, 2>(mut t)
+        property_copies<2, 0>(mut t)
+        property_copies<3, 1>(mut t)
+    }
     t
 }
 
-comptime fn spread() -> [Handler; HANDLERS] {
-    let (first, few) = (handlers(), marked())
+comptime fn spread(turns: bool) -> [Handler; HANDLERS] {
+    let (first, few) = (handlers(), marked(turns))
     var t = [Handler { run: op_missing }; HANDLERS]
     for i in 0..HANDLERS { t[i] = first[i % 256] }
-    for i in 0..MARKED { t[few.places[i] as usize] = few.run[i] }
+    for i in 0..few.n { t[few.places[i] as usize] = few.run[i] }
     t
 }
 
@@ -465,9 +466,9 @@ comptime fn apart() -> Marked {
     t
 }
 
-comptime fn shared() -> [Handler; HANDLERS] {
+comptime fn shared(turns: bool) -> [Handler; HANDLERS] {
     let few = apart()
-    var t = spread()
+    var t = spread(turns)
     for i in 0..APART { t[few.places[i] as usize] = few.run[i] }
     t
 }
@@ -479,22 +480,36 @@ comptime fn places() -> [u16; APART] {
     t
 }
 
-comptime fn own() -> [Handler; APART] {
-    let (few, whole) = (apart(), spread())
+comptime fn own(turns: bool) -> [Handler; APART] {
+    let (few, whole) = (apart(), spread(turns))
     var t = [Handler { run: op_missing }; APART]
     for i in 0..APART { t[i] = whole[few.places[i] as usize] }
     t
 }
 
-pub const WHOLE: [Handler; HANDLERS] = spread()
-pub const REALS: [Handler; HANDLERS] = shared()
-const OWN: [Handler; APART] = own()
+const WHOLE_OF_ARM: [Handler; HANDLERS] = spread(true)
+const WHOLE_OF_X64: [Handler; HANDLERS] = spread(false)
+const REALS_OF_ARM: [Handler; HANDLERS] = shared(true)
+const REALS_OF_X64: [Handler; HANDLERS] = shared(false)
+const OWN_OF_ARM: [Handler; APART] = own(true)
+const OWN_OF_X64: [Handler; APART] = own(false)
 const PLACES: [u16; APART] = places()
+
+@inline
+pub fn whole() -> Table<Handler> {
+    if on_arm() { table_of(WHOLE_OF_ARM) } else { table_of(WHOLE_OF_X64) }
+}
+
+@inline
+pub fn reals() -> Table<Handler> {
+    if on_arm() { table_of(REALS_OF_ARM) } else { table_of(REALS_OF_X64) }
+}
 
 @noinline
 pub fn spread_to(to: Table<Handler>) {
-    let (shared, own) = (table_of(REALS), table_of(OWN))
-    if KEEPS_ROW { atom_put_nth<u64>(to.at, REALS_AT, shared.at) }
+    let shared = reals()
+    let own = if on_arm() { table_of(OWN_OF_ARM) } else { table_of(OWN_OF_X64) }
+    if keeps_row() { atom_put_nth<u64>(to.at, REALS_AT, shared.at) }
     for i in 0..HANDLERS as u64 { atom_put_nth<u64>(to.at, i, shared.word(i)) }
     for i in 0..APART { atom_put_nth<u64>(to.at, PLACES[i] as u64, own.word(i as u64)) }
 }
@@ -524,7 +539,7 @@ fn reads_last(op: Op, mark: usize) -> bool {
 }
 
 test "a marked row differs from the plain one only where the mark is proven" {
-    let table = table_of(WHOLE)
+    let table = whole()
     let missing = table_of([Handler { run: op_missing }]).word(0)
     for byte in 0..256usize {
         let plain = table.word(byte as u64)
@@ -551,7 +566,7 @@ fn takes_reals(op: Op, mark: usize) -> bool {
 }
 
 test "a row after a double differs only where the mark names it" {
-    let (shared, own) = (table_of(REALS), table_of(WHOLE))
+    let (shared, own) = (reals(), whole())
     for i in 0..HANDLERS {
         let op = OPS.at(i % 256)
         let takes = op is Some(op) && takes_reals(op, i / 256)
@@ -563,5 +578,5 @@ test "the packed table spreads to the whole one" {
     var room = [0u64; HANDLERS + NOTES]
     let to = Table<Handler> { at: place(room) }
     spread_to(to)
-    for i in 0..HANDLERS as u64 { expect to.word(i) == table_of(WHOLE).word(i) }
+    for i in 0..HANDLERS as u64 { expect to.word(i) == whole().word(i) }
 }

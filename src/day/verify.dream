@@ -160,7 +160,7 @@ pub fn mark_again(mut code: [Ins]) {
         let op = plain(code[at].op() else { Nop })
         let i = if op == Call || op == CallThis { marked(code[at], 0) } else { code[at] }
         let n = if at + 1 < code.len { code[at + 1] } else { Ins { bits: 0 } }
-        code[at] = marked(i, mark_of(i, op, given, turns, n))
+        code[at] = marked(i, mark_of(i, op, given, turns & turn_bit(op) != 0, n))
         given = i.a() as u32
         turns = turns ^ turn_bit(op)
         at += words_of(i)
@@ -686,7 +686,7 @@ impl Verifier {
             let simple = plain(op)
             if simple != op && fused_op(code, at, simple) != op { self.broken(FusedWrongly) }
             let n = if at + 1 < n { code[at + 1] } else { Ins { bits: 0 } }
-            if mark_in(i) != mark_of(i, simple, given, turns, n) { self.broken(MarkedWrongly) }
+            if mark_in(i) != mark_of(i, simple, given, turns & turn_bit(simple) != 0, n) { self.broken(MarkedWrongly) }
             given = i.a() as u32
             turns = turns ^ turn_bit(simple)
             if op == CreateArgs && i.x() as u32 == ARGS_KEEP {

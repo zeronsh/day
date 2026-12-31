@@ -86,11 +86,15 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn sources(root: &Path) -> Option<Vec<String>> {
-    let names = std::fs::read_dir(root.join("engine")).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-    let mut files: Vec<String> = names
-        .filter(|name| name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && ["c", "data", "dream", "h"].contains(&kind)))
-        .map(|name| format!("engine/{name}"))
-        .collect();
+    let mut files = Vec::new();
+    for folder in ["engine", "src", "src/day"] {
+        let names = std::fs::read_dir(root.join(folder)).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        files.extend(
+            names
+                .filter(|name| name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && ["c", "data", "dream", "h"].contains(&kind)))
+                .map(|name| format!("{folder}/{name}")),
+        );
+    }
     files.sort();
     Some(files)
 }

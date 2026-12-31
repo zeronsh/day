@@ -1,12 +1,12 @@
 #!/bin/sh
-cd "$(dirname "$0")/../engine" || exit 2
+cd "$(dirname "$0")/.." || exit 2
 case ${1:-} in -*) echo "usage: [DREAM=PATH] [JOBS=N] [LIMIT=SECONDS] tests/units.sh [module...]; without names every module that no other one uses is tested, and with it all it uses. A module that runs longer than LIMIT, 600 without it, is ended and its stacks stay in build/units-stuck"; exit 2 ;; esac
-root=..; . ../tools/dream.sh; export dream cpu
+root=$PWD; . tools/dream.sh; export dream cpu
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
-used=$(sed -nE 's/^ *(pub )?use ([a-z_0-9]+).*/\2/p' [a-z]*.dream | sort -u)
-[ $# -gt 0 ] || set -- $(ls [a-z]*.dream | grep -v '\..*\.' | sed 's/\.dream$//' | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })
+used=$(sed -nE 's/^ *(pub )?use day\.([a-z_0-9]+).*/\2/p' src/*.dream src/day/*.dream | sort -u)
+[ $# -gt 0 ] || set -- $(ls src src/day | grep '\.dream$' | grep -v '\..*\.' | sed 's/\.dream$//' | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })
 [ $# -gt 0 ] || { echo "no modules found"; exit 2; }
-stuck=$PWD/../build/units-stuck limit=${LIMIT:-600}; export stuck limit
+stuck=$PWD/build/units-stuck limit=${LIMIT:-600}; export stuck limit
 cat > "$work/family.sh" <<'END'
 ps -A -o pid= -o ppid= | awk -v top="$1" '{ above[$1] = $2 } END { for (p in above) { q = p; for (n = 0; q != top && q in above && n < 99; n++) q = above[q]; if (q == top) print p } }' | sort -n
 END
@@ -24,7 +24,8 @@ touch "$work/$2.stuck"
 kill -9 $family 2> /dev/null
 END
 cat > "$work/one.sh" <<'END'
-"$dream" test $4 $cpu -j "$1" "$2.dream" > "$work/$2.log" 2>&1 & run=$!
+file=src/$2.dream; [ -e "$file" ] || file=src/day/$2.dream
+"$dream" test $4 $cpu -j "$1" "$file" > "$work/$2.log" 2>&1 & run=$!
 sh "$work/watch.sh" $run "$2" > /dev/null 2>&1 &
 wait $run; code=$?
 if [ -e "$work/$2.stuck" ]; then echo "FAIL $2 did not end in $limit seconds$3, its stacks are in build/units-stuck/$2.txt"; exit; fi
