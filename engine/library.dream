@@ -85,12 +85,15 @@ foreign fn value_slow(home: usize, value: u64) -> u64 {
     v.bits
 }
 
+@noinline
+fn value_apart(home: u64, value: u64) -> u64 {
+    raw.outside<(u64, u64), u64>(entry(foreign_entry(value_slow)), (home, value))
+}
+
 @inline
 fn seen(mut vm: Vm, value: u64) -> Value {
     if known(vm, value) is Some(v) { return v }
-    Value {
-        bits: raw.outside<(u64, u64), u64>(entry(foreign_entry(value_slow)), (place_of(vm), value))
-    }
+    Value { bits: value_apart(place_of(vm), value) }
 }
 
 fn admit(mut vm: Vm, bytes: usize)
@@ -666,18 +669,18 @@ foreign fn number_slow(home: usize, value: u64, to: usize) -> bool {
     passed(mut vm, done)
 }
 
-fn number_quick(home: usize, value: u64, to: usize) -> bool {
+@noinline
+fn number_apart(home: usize, value: u64, to: usize) -> bool {
+    raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
+}
+
+pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
     let vm = mut vm_at(home)
     if (Value { bits: value }).as_number() is Some(n) && !vm.is_stopping() && !heap_spent(vm) {
         raw.store(to as u64, n)
         return true
     }
-    false
-}
-
-pub foreign fn day_to_number(home: usize, value: u64, to: usize) -> bool {
-    number_quick(home, value, to) ||
-        raw.outside<(usize, u64, usize), bool>(entry(foreign_entry(number_slow)), (home, value, to))
+    number_apart(home, value, to)
 }
 
 fn whole_put(mut vm: Vm, value: u64, to: usize)
