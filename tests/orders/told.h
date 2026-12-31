@@ -27,3 +27,17 @@ __attribute__((unused)) static void told_block_of_the_runtime(const void *block)
 	for (char **one = environ; one && *one; one++) words++;
 	VALGRIND_HG_DISABLE_CHECKING(block, words * 8);
 }
+
+#define TOLD(at, given, taken, act) __extension__({ \
+	__auto_type told_at = (at); \
+	told_before(told_at, sizeof *told_at, given); \
+	__auto_type told_x = act; \
+	told_after(told_at, taken); \
+	told_x; \
+})
+#undef atomic_load
+#undef atomic_store
+#undef atomic_fetch_add
+#define atomic_load(at) TOLD(at, memory_order_relaxed, memory_order_seq_cst, __c11_atomic_load(told_at, memory_order_seq_cst))
+#define atomic_store(at, x) (void)TOLD(at, memory_order_seq_cst, memory_order_relaxed, (__c11_atomic_store(told_at, x, memory_order_seq_cst), 0))
+#define atomic_fetch_add(at, x) TOLD(at, memory_order_seq_cst, memory_order_seq_cst, __c11_atomic_fetch_add(told_at, x, memory_order_seq_cst))

@@ -18,7 +18,7 @@ R
 
 libc() {
   real=$(clang -print-file-name=libc.so.6); export real; mkdir "$work/names"
-  { nm -D --defined-only "$real" | awk '$2 != "A" { sub(/@.*/, "", $3); print $3 }'; printf '%s\n' _NSGetExecutablePath posix_spawn_file_actions_addinherit_np; } |
+  { nm -D --defined-only "$real" | awk '$2 != "A" { sub(/@.*/, "", $3); print $3 }'; printf '%s\n' _NSGetExecutablePath posix_spawn_file_actions_addinherit_np own_before own_after; } |
     sort -u | awk '{ print ".globl " $1 "\n.type " $1 ", %function\n" $1 ":" }' > "$work/names.s"
   clang -shared -nostdlib -Wl,-soname,libc.so.6 "$work/names.s" -o "$work/names/libc.so.6"
 }
@@ -44,7 +44,7 @@ at=$(mktemp -d "$work/XXXXXX")
 cp -R "$from/build.sh" "$from/dream.toml" "$from/engine" "$from/src" "$from/tools" "$at"; cd "$at"
 [ -z "$file" ] || { cp "$file" was; perl -0777 -pi -e "$change" "$file"; ! cmp -s "$file" was || { echo "FAILED $name: the fault no longer fits $file"; exit 1; }; }
 perl "$from/tests/orders/told.pl"
-printf '#!/bin/sh\nexec "%s" "$@" --accept-assume\n' "$(command -v "$dream")" > dream; chmod +x dream
+printf '#!/bin/sh\nexec "%s" "$@" --accept-assume "--library-path=%s"\n' "$(command -v "$dream")" "$work/names" > dream; chmod +x dream
 told="-include $from/tests/orders/told.h"
 DREAM=$at/dream CC="clang $told" sh ./build.sh lib "$at/lib" > log 2>&1 || { cat log; exit 1; }
 status=1; first=; tries=$hosts
@@ -83,7 +83,7 @@ case ${1:-all} in all|state)
   objdump -t "$work/lib/libday.a" | awk 'NF > 4 && $(NF-2) ~ /^(\.data|\.bss|\.tdata|\.tbss|\*COM\*)/ && $(NF-2) !~ /\.rel\.ro/ && $NF !~ /^\./ { print $NF }'; } | sort -u > "$work/state"
   diff tests/orders/state "$work/state" && echo "ok the VMs share what they shared" || status=1 ;;
 esac
-case ${1:-all} in all|present|faults) libc ;; esac
+case ${1:-all} in all|present|faults|races) libc ;; esac
 case ${1:-all} in all|present) printf -- '-\0present\0-\0-\0' | run || status=1 ;; esac
 case ${1:-all} in all|faults) fed tests/orders/faults | run || status=1 ;; esac
 case ${1:-all} in all|races) { printf -- '-\0present\0together threads interrupt\0-\0'; fed tests/orders/races; } | told || status=1 ;; esac
