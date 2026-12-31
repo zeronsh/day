@@ -76,6 +76,7 @@ R
 
 fed() { while IFS='|' read -r file name test change; do printf '%s\0%s\0%s\0%s\0' "${file:--}" "$name" "${test:--}" "${change:--}"; done < "$1"; }
 for kind in Misc Dubious; do printf '{\n glibc_signals_again_in_its_own_wait\n Helgrind:%s\n ...\n fun:__pthread_cond_wait_common\n ...\n}\n' $kind; done > "$work/quiet"
+printf '{\n dream_notes_the_same_word_at_the_first_call_of_every_thread\n Helgrind:Race\n fun:called.first*\n}\n' >> "$work/quiet"
 told() { xargs -0 -P 1 -n 4 sh "$work/told.sh"; }
 run() { xargs -0 -P "${JOBS:-4}" -n 4 sh "$work/one.sh"; }
 status=0
