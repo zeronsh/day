@@ -16,9 +16,8 @@ const SLOTS: usize = 832
 const IMAGES: usize = 0x5555_0000_0000
 const STACK_LIMIT: usize = 3
 const STACK_MOST: u64 = 0x400_0000
-const OUT_OF_REACH: u64 = 16 << 10
-const FRAME_ON_ARM: usize = 20
-const FRAME_ON_X64: usize = 7
+const OUT_OF_REACH: usize = 16 << 10
+const FRAME_WORDS: usize = 32
 
 @inline
 pub fn on_mac() -> bool { sys.again() == -35 }
@@ -250,7 +249,7 @@ struct Side {
 }
 
 foreign fn landing(side: view Side) {
-    for i in 0.. if on_arm() { FRAME_ON_ARM } else { FRAME_ON_X64 } {
+    for i in 0..FRAME_WORDS {
         store_nth<u64>(side.into as u64, i as u64, load_nth<u64>(side.away as u64, i as u64))
     }
     var left = 0usize
@@ -270,13 +269,9 @@ pub fn registers_save(mut registers: Registers) {
     }
     var side = Side { away: 0, into }
     let at = addr_of_mut(mut side)
-    let frame = (at.address() as u64 -% OUT_OF_REACH) & ~15u64
-    store_nth<u64>(
-        frame,
-        if on_arm() { 1 } else { FRAME_ON_X64 as u64 - 1 },
-        foreign_entry(landing).address() as u64
-    )
-    switch_stack(addr_of_mut(mut side.away), frame as usize, at.address())
+    let top = (at.address() -% OUT_OF_REACH) & ~15usize
+    let first = sys.prepare_stack(top, top, top, foreign_entry(landing).address())
+    switch_stack(addr_of_mut(mut side.away), first, at.address())
 }
 
 @inline
