@@ -8,7 +8,7 @@ use layout.TypedArray
 use quick.{MAP_SIZE, REGEXP_FLAG, REGEXP_SOURCE, SET_SIZE, TYPED_BYTES, TYPED_LENGTH}
 use layout.NativeFunction
 use bytecode.{Ins, Op}
-use calls.{call, op_unwind, resume_frame}
+use calls.{CODE_ENTRY_CLASS, call, op_ask_prop, op_unwind, resume_frame}
 use dictionary.{dictionary_get, dictionary_put, get_above, is_dictionary, own_entry}
 use elements.{EPOCH_SPENT, Extent, FIRST_SLOTS, nothing}
 use frame.{kind_and_flags, Grid, Pc, Regs, Slot, table_of, value_at, value_put}
@@ -310,7 +310,7 @@ pub fn locate(mut vm: Vm, v: Value, key: Key) -> Found
 }
 
 @inline
-fn requicken(pc: Pc, op: Op) { pc.back(1).put(0, pc.site().bits & ~0xff | op as u64) }
+pub fn requicken(pc: Pc, op: Op) { pc.back(1).put(0, pc.site().bits & ~0xff | op as u64) }
 
 @inline
 pub fn pack(low: u32, high: u32) -> u64 { low as u64 | high as u64 << 32 }
@@ -327,6 +327,7 @@ pub fn mega_fill(mut vm: Vm, v: Value, key: Key, found: Found) {
 
 fn cache_get(mut vm: Vm, pc: Pc, v: Value, key: Key, found: Found) {
     let op = pc.site().op()
+    if op is Some(AskProp) { pc.put(3, 0) }
     if found.how == Own {
         let word = pack(shape_in(v), found.offset as i32 as u32)
         if op is Some(GetProp | GetLength) {
@@ -341,7 +342,7 @@ fn cache_get(mut vm: Vm, pc: Pc, v: Value, key: Key, found: Found) {
         }
     } else if !v.is_bool() {
         let id = receiver_id(v)
-        let same = op is Some(GetPropProto | GetPropPrim) && pc.word(0) as u32 == id
+        let same = op is Some(GetPropProto | GetPropPrim | AskProp) && pc.word(0) as u32 == id
         if same || op is Some(GetProp | GetLength) {
             pc.put(0, pack(id, cache_epoch(vm)))
             pc.put(1, found.slot.at)
@@ -383,6 +384,7 @@ fn get_and_cache(mut vm: Vm, i: Ins, pc: Pc, v: Value, key: Key) -> Value
     if found.how == Own || found.how == Above {
         let held = found.slot.get()
         cache_get(mut vm, pc, v, key, found)
+        if found.how == Above && v.is_object() { ask_directly(mut vm, pc, v)? }
         return held
     }
     if found.how == Computed {
@@ -484,6 +486,46 @@ pub fn mega_has(vm: Vm, v: Value, key: Key) -> bool? {
     if e.epoch == OWN || e.getter == vm.proto_epoch { Some(true) } else { None }
 }
 
+const WAITED: u64 = 0x4000
+
+fn ask_directly(mut vm: Vm, pc: Pc, v: Value)
+    fails Thrown
+{
+    let (site, call) = (pc.site(), pc.on(2).ins())
+    if !site.does(GetPropProto) || !call.does(CallThis) || call.c() != 0 || call.b() != site.a() {
+        return
+    }
+    let f = Slot { at: pc.word(1) }.get()
+    if !f.is_cell() || Gc<Cell>.at(f.bits).kind != FUNCTION { return }
+    let code = Gc<Function>.at(f.bits).code
+    if code.nparams != 0 || code.entry & CODE_ENTRY_CLASS != 0 { return }
+    if code.start.ins().does(LoadBody) {
+        if site.bits & WAITED == 0 {
+            pc.back(1).put(0, site.bits & ~0xff | WAITED | Op.GetProp as u64)
+        }
+        return
+    }
+    if code.n_ins < 4 { return }
+    let at = if code.start.ins().does(ThisSloppy) { code.start.on(1) } else { code.start }
+    let (get, then) = (at.ins(), Ins { bits: at.word(3) })
+    if !returns_property(get) || get.b() != 0 || !then.does(Return) || then.a() != get.a() {
+        return
+    }
+    let found = locate(mut vm, v, Key { bits: code.k.get(get.c()).bits })?
+    if found.how != Own || found.offset <= 0 { return }
+    if code.asked == 0 {
+        if vm.asked == u32.MAX { return }
+        vm.asked += 1
+        code.now().asked = vm.asked
+    }
+    pc.put(3, pack(code.asked, -found.offset as i32 as u32))
+    requicken(pc, AskProp)
+}
+
+fn returns_property(get: Ins) -> bool {
+    get.op() is Some(GetProp | GetPropInline | GetPropOOL | GetPropPoly | GetPropMega)
+}
+
 pub fn getter_kept(mut vm: Vm, v: Value, key: Key, found: Found) {
     let (gets, epoch) = (vm.gets, cache_epoch(vm))
     remember(mut vm, gets, shape_in(v), key, accessor_word(found) | FAR, 0, epoch)
@@ -537,6 +579,10 @@ pub fn op_mov_get_prop() {
             let pc = pc.on(3)
             go! {}
         }
+    }
+    if n.does(AskProp) {
+        let (i, pc) = (n, pc.on(1))
+        jump! { op_ask_prop }
     }
     go! {}
 }

@@ -4,7 +4,7 @@ use heap.units_like
 use create.copy_values
 use closing.closure_fill
 use exotic.{call_proxy, construct_proxy}
-use frame.{Pc, Regs, Table, table_of}
+use frame.{Pc, Regs, Slot, Table, table_of, value_at}
 use generator.{handler_threw, unwind_async}
 use function.{bound_args, closure_new, handlers_of, receiver_for, upvalues_of}
 use raw.{Spot, here}
@@ -16,6 +16,7 @@ use layout.{
     Link, NATIVE_FUNCTION, NativeFunction, OBJECT, Object, PROXY, STRING, Thrown
 }
 use platform.on_arm
+use property.{get_prop_proto, op_get_prop_slow, requicken, shape_in}
 use quick.QUICK
 use quick_function.op_call_bound
 use space.word_at
@@ -23,7 +24,7 @@ use std.cpu.{likely, unlikely}
 use roots.scrub
 use halting.stop_throw
 use step
-use step.{plain_row, Handler, callee_of, go, jump, next, op, slow_past, slow_set, sync}
+use step.{plain_row, Handler, callee_of, given, go, jump, next, op, slow_past, slow_set, sync}
 use throw.{not_callable, range_error, type_error, reference_error}
 use unit.{ASYNC as ASYNC_CODE, DERIVED, GENERATOR as GENERATOR_CODE, LAZY}
 use gc.barrier_cell
@@ -189,12 +190,41 @@ fn op_call_miss() {
     let code = callee_of(f).code
     let (argc, wanted) = (pc.third(i) as u64, code.nparams as u64)
     if code.entry & CODE_ENTRY_CLASS != 0 || stack_low(vm, f) { jump! { op_call_slow } }
-    if argc >= wanted { pc.put(0, code.entry) }
+    if argc >= wanted && pc.word(0) as i64 >= 0 { pc.put(0, code.entry) }
     arguments_fill(f, argc, wanted)
     let (back, base, k) = (pc, r, code.k)
     link_call(c, back, base, k)
     let (pc, r) = (code.start, f)
     go! {}
+}
+
+@op
+pub fn op_ask_prop() {
+    let v = r.get(pc.second(i))
+    if unlikely(v.bits & m != 0) { jump! { op_get_prop_slow } }
+    let (ic, shape) = (pc.word(0), shape_in(v))
+    if unlikely(shape != ic as u32) || unlikely(vm.proto_epoch != (ic >> 32) as u32) {
+        jump! { op_get_prop_slow }
+    }
+    let f = Slot { at: pc.word(1) }.get()
+    if unlikely(f.bits & m != 0) { jump! { op_ask_prop_other } }
+    let function: Gc<Function> = Gc.at(f.bits)
+    let (site, known) = (pc.on(3), pc.word(3))
+    if unlikely(function.cell().kind != FUNCTION) || unlikely(function.code.asked != known as u32) {
+        jump! { op_ask_prop_other }
+    }
+    let given = value_at(v.bits -% (known as i64 >> 32) as u64, 0)
+    r.set(site.result(), given)
+    let pc = site.on(1)
+    given! { given }
+}
+
+@op
+@cold
+fn op_ask_prop_other() {
+    pc.put(3, 0)
+    requicken(pc, GetPropProto)
+    jump! { get_prop_proto<0> }
 }
 
 @op
