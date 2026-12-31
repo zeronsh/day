@@ -11,7 +11,7 @@ use day.api.{
     day_to_number, day_typeof, day_undefined, day_utf8
 }
 use day.api.day_boolean
-use day.embed.{OWN, Own, embed_new, refusal, stands_at_home, vm_at}
+use day.embed.{FAILED, OWN, Own, embed_new, refusal, stands_at_home, vm_at}
 use day.processor.is_fit
 use day.raw
 use day.raw.here
@@ -451,7 +451,7 @@ impl Core {
         needs Alloc
         fails JsError from Alloc
     {
-        if unlikely(type_of(self.vm, raw) == Type.Exception) { fail self.taken() }
+        if unlikely(raw == FAILED) { fail self.taken() }
         raw
     }
 
@@ -518,7 +518,7 @@ impl Core {
         needs Alloc
     {
         let found = day_get(self.vm, raw, name.bytes())
-        if type_of(self.vm, found) == Type.Exception {
+        if found == FAILED {
             day_take_exception(self.vm)
             return None
         }
