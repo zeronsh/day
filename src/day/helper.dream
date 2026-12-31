@@ -6,6 +6,7 @@ use std.intrinsics.{addr_of, addr_of_mut, foreign}
 
 const STACK: usize = 256 << 10
 const ALL_SIGNALS: u64 = 0xffff_ffff_ffff_ffff
+const ALL_BUT_REFUSED_CALLS: u64 = ALL_SIGNALS & ~(1 << 30)
 const BLOCKED: i32 = 1
 const BLOCKED_ON_LINUX: i32 = 0
 const EXACTLY: i32 = 3
@@ -50,8 +51,11 @@ pub fn helper_begun(work: foreign fn(usize) -> usize, given: usize) -> usize {
     let attributes = addr_of_mut(mut about).address()
     if foreign<(usize,), i32>("pthread_attr_init", (attributes,)) != 0 { return 0 }
     foreign<(usize, usize), i32>("pthread_attr_setstacksize", (attributes, STACK))
-    let before =
-        signals_blocked(if on_mac() { BLOCKED } else { BLOCKED_ON_LINUX }, [ALL_SIGNALS; 16])
+    let before = if on_mac() {
+        signals_blocked(BLOCKED, [ALL_SIGNALS; 16])
+    } else {
+        signals_blocked(BLOCKED_ON_LINUX, [ALL_BUT_REFUSED_CALLS; 16])
+    }
     var id = 0usize
     let refused: i32 =
         foreign("pthread_create", (addr_of_mut(mut id).address(), attributes, work, given))
