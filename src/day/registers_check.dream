@@ -1,0 +1,62 @@
+@trusted
+
+use day.platform.{Registers, on_arm, registers_save}
+use std.intrinsics.{addr_of, addr_of_mut, fn_addr}
+
+const KEPT_ON_X64: usize = 6
+const KEPT_ON_ARM: usize = 17
+
+fn mark(i: usize) -> u64 { 0x5a5a_0000_0000_0000 | (i as u64 + 1) << 20 | 0x7_1234 }
+
+asm x64 fn full_on_x64(marks: ptr<u64> in rsi, into: ptr<u64> in rdi, save: usize in rax)
+    changes rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, rbx, rbp, r12, r13, r14, xmm0, xmm1, xmm2,
+        xmm3, xmm4, xmm5, xmm6, xmm7, xmm8, xmm9, xmm10, xmm11, xmm12, xmm13, xmm14, xmm15
+    stack 4096
+{
+    .byte 0x41, 0x57
+    sub rsp, 8
+    mov rbx, [rsi]
+    mov rbp, [rsi + 8]
+    mov r12, [rsi + 16]
+    mov r13, [rsi + 24]
+    mov r14, [rsi + 32]
+    .byte 0x4c, 0x8b, 0x7e, 0x28
+    call rax
+    add rsp, 8
+    .byte 0x41, 0x5f
+}
+
+asm arm64 fn full_on_arm(marks: ptr<u64> in x1, into: ptr<u64> in x0, save: usize in x9)
+    changes x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x19,
+        x20, x21, x22, x23, x24, x25, x26, d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12,
+        d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30,
+        d31, x30
+    stack 4096
+{
+    sub sp, sp, 16
+    .inst 0xa90073fb
+    ldp x19, x20, [x1]
+    ldp x21, x22, [x1, 16]
+    ldp x23, x24, [x1, 32]
+    ldp x25, x26, [x1, 48]
+    ldp d8, d9, [x1, 64]
+    ldp d10, d11, [x1, 80]
+    ldp d12, d13, [x1, 96]
+    ldp d14, d15, [x1, 112]
+    .inst 0xf940403c
+    blr x9
+    .inst 0xa94073fb
+    add sp, sp, 16
+}
+
+test "each register that a call preserves is found by the collector" {
+    var marks = [0u64; KEPT_ON_ARM]
+    for i in 0..marks.len { marks[i] = mark(i) }
+    var registers = Registers {}
+    let (from, into) = (addr_of(marks[0]), addr_of_mut(mut registers.words[0]))
+    let save = fn_addr(registers_save)
+    if on_arm() { full_on_arm(from, into, save) } else { full_on_x64(from, into, save) }
+    for i in 0.. if on_arm() { KEPT_ON_ARM } else { KEPT_ON_X64 } {
+        expect registers.words.contains(marks[i])
+    }
+}
