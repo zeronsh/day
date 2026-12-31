@@ -1,6 +1,6 @@
 @trusted
 
-use std.intrinsics.{addr_of, addr_of_mut, foreign, int_to_ptr, on_macos, slice_ptr}
+use std.intrinsics.{addr_of, addr_of_mut, foreign, int_to_ptr, on_macos, slice_ptr, thread_ptr}
 use day.raw.{clear_bytes, here, load, load_nth, move_bytes, store, store_nth}
 use std.intrinsics
 use std.sys
@@ -191,7 +191,10 @@ pub fn stack_bounds() -> Bounds {
         let me = this_thread()
         let high: usize = foreign("pthread_get_stackaddr_np", (me,))
         let size: usize = foreign("pthread_get_stacksize_np", (me,))
-        return Bounds { low: high - size, high }
+        let (told, block) = (Bounds { low: high - size, high }, thread_ptr().address())
+        if told.holds(here()) || block < here() { return told }
+        let found = region_above_guard(here())
+        return if found.holds(block) { Bounds { low: found.low, high: block } } else { told }
     }
     if on_linux() {
         let at = here()
@@ -205,6 +208,31 @@ pub fn stack_bounds() -> Bounds {
     let at = addr_of_mut(mut bounds).address()
     foreign<(usize, usize), ()>("GetCurrentThreadStackLimits@kernel32", (at, at + 8))
     bounds
+}
+
+pub fn region_above_guard(at: usize) -> Bounds {
+    let (region, may) = region_at(at)
+    let (below, may_below) = region_at(region.low - 1)
+    if may <= 0 || may_below != 0 || below.high != region.low { return Bounds { low: 0, high: 0 } }
+    region
+}
+
+fn region_at(at: usize) -> (Bounds, i32) {
+    const BASIC: i32 = 9
+    const FAILED: i32 = -1
+    var (place, about, more) = ([at, 0], [0i32; 9], [9u32, 0])
+    let found = addr_of_mut(mut place).address()
+    let refused: i32 = foreign("mach_vm_region", (
+        foreign<(), u32>("mach_task_self", ()),
+        found,
+        found + 8,
+        BASIC,
+        addr_of_mut(mut about).address(),
+        addr_of_mut(mut more).address(),
+        addr_of_mut(mut more).address() + 4
+    ))
+    let region = Bounds { low: place[0], high: place[0] + place[1] }
+    (region, if refused == 0 { about[0] } else { FAILED })
 }
 
 fn this_thread() -> usize { foreign("pthread_self", ()) }

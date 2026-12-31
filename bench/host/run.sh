@@ -7,6 +7,8 @@ if [ -z "$SKIP_BUILD" ]; then
   rm -rf "$out/tree"; mkdir -p "$out/tree"; cp -R build.sh src engine tools dream.toml "$out/tree"
   cat >> "$out/tree/src/library.dream" <<'D'
 
+use day.embed.vm_at
+
 pub foreign fn day_collections(home: usize, told: usize) {
     let stats = vm_at(home).heap.stats
     let words = [stats.minor as u64 + stats.major as u64, stats.nanos, stats.longest]

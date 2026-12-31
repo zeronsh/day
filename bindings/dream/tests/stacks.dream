@@ -1,5 +1,4 @@
 use day.{JsError, Vm}
-use std.c.{Foreign, Outside}
 use std.cores.Cores
 use std.thread.threads
 use std.time.millis
@@ -20,7 +19,7 @@ const DEEP: [str] = [
 ]
 
 fn dig(mut vm: Vm<App>, sources: [str])
-    needs Foreign, Alloc
+    needs Alloc
 {
     for source in sources {
         match try vm.enter(|js| { js.eval("dig.js", "\{ {source} \}")?; }) {
@@ -32,7 +31,7 @@ fn dig(mut vm: Vm<App>, sources: [str])
 }
 
 fn made() -> Vm<App> from Alloc
-    needs Foreign, Alloc
+    needs Alloc
 {
     var vm = Vm.new(App {}) catch { e => panic("{e}") }
     vm.function("call", move |js, args| Value(args.at(0).call(js, ())?)) catch { e => panic("{e}") }
@@ -41,7 +40,6 @@ fn made() -> Vm<App> from Alloc
 }
 
 fn dig_apart(sources: [str]) {
-    provide Foreign = Outside {}
     provide Alloc = Heap {}
     var vm = made()
     dig(mut vm, sources)
@@ -50,7 +48,7 @@ fn dig_apart(sources: [str]) {
 }
 
 fn in_tasks(mut vm: Vm<App>, sources: [str])
-    needs Io, Foreign, shared Alloc
+    needs Io, shared Alloc
 {
     Io.scope(|mut tasks| {
         for id in 0..3 {
@@ -68,13 +66,12 @@ fn in_tasks(mut vm: Vm<App>, sources: [str])
 }
 
 fn on_cores(mut vm: Vm<App>, sources: [str])
-    needs Foreign, shared Alloc
+    needs shared Alloc
 {
     provide Io = Cores.new(3)
     Io.scope(|mut tasks| {
         for _ in 0..4 {
             tasks.spawn(|| {
-                provide Foreign = Outside {}
                 provide Alloc = Heap {}
                 var vm = made()
                 for _ in 0..2 {
@@ -92,7 +89,7 @@ fn on_cores(mut vm: Vm<App>, sources: [str])
 }
 
 fn main(given: [str])
-    needs Out, Io, Foreign
+    needs Out, Io
 {
     provide Alloc = SharedArena.new()
     let sources = if given[1] == "deep" { DEEP } else { LIGHT }
@@ -104,7 +101,6 @@ fn main(given: [str])
     on_cores(mut vm, sources)
     threads(|mut t| {
         t.start(|| {
-            provide Foreign = Outside {}
             provide Alloc = SharedArena.new()
             var vm = made()
             on_cores(mut vm, LIGHT)

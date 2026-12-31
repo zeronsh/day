@@ -1,0 +1,50 @@
+@trusted
+
+use day.embed.on_thread_stack
+use day.platform.{on_linux, on_mac, region_above_guard, stack_bounds}
+use std.sys
+use std.task.{OF_CORES, fiber_at, task_here}
+
+const PAGE: usize = 4096
+const USUAL: usize = 8 << 20
+
+pub struct Stack {
+    pub low: usize = 0
+    pub high: usize = 0
+}
+
+@inline
+pub fn moves() -> bool {
+    let task = task_here()
+    task != 0 && fiber_at(task).peek().class & OF_CORES != 0
+}
+
+pub fn stack_below(high: usize) -> Stack {
+    let task = task_here()
+    if task == 0 { return Stack {} }
+    let memory = fiber_at(task).peek().memory
+    if memory != 0 && memory < high { return Stack { low: memory, high } }
+    if on_thread_stack() { return Stack {} }
+    let low = if on_mac() {
+        region_above_guard(high).low
+    } else if on_linux() {
+        low_by_pages(high)
+    } else {
+        stack_bounds().low
+    }
+    Stack { low, high: if low == 0 { 0 } else { high } }
+}
+
+fn low_by_pages(at: usize) -> usize {
+    var low = at & ~(PAGE - 1)
+    let usual = low + PAGE - USUAL
+    if may_read(usual) && !may_read(usual - PAGE) { return usual }
+    while may_read(low - PAGE) { low -= PAGE }
+    low
+}
+
+fn may_read(at: usize) -> bool {
+    const ASKS_FOR_SIGNALS: usize = 14
+    const NOT_THERE: isize = -14
+    sys.linux(ASKS_FOR_SIGNALS, usize.MAX, at, 0, 8, 0, 0) != NOT_THERE
+}

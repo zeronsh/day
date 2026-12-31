@@ -5,10 +5,12 @@ root=$PWD; . tools/dream.sh
 work=$root/build/dream; at=bindings/dream; parts=${1:-"debug release stress refused ends stacks example"}
 mkdir -p "$work"
 rm -f "$work/failed"
-./build.sh lib "$work/lib" & plain=$!
-./build.sh lib-stress "$work/lib-stress" & stress=$!
-wait $plain; wait $stress
-linked() { echo "--library-path=$work/$1 --rpath=$work/$1"; }
+stressed=$work/stressed; rm -rf "$stressed"
+copy_source "$stressed"; let_stress "$stressed" 1; mkdir -p "$stressed/bindings"; cp -R "$at" "$stressed/bindings"
+built() {
+  "$dream" build "$@" > "$work/built.$$" 2>&1 || { grep -A6 "error" "$work/built.$$"; return 1; }
+  ! grep "the compiler made a mistake" "$work/built.$$"
+}
 refused() {
   "$dream" check --json "$at/tests/refused.dream" > "$work/refused.json" 2>&1 && return 1
   awk '
@@ -20,7 +22,7 @@ refused() {
   ' "$work/refused.json" "$at/tests/refused.dream"
 }
 ends() {
-  "$dream" build "$at/tests/ends.dream" -o "$work/ends" $(linked lib-stress) || return 1
+  built "$stressed/$at/tests/ends.dream" -o "$work/ends" || return 1
   for case in "none 0 three" "panic 101 two" "exit 7 two" "fail 1 two" "lent 101 one" "nested 101 one" "waits 101 one"; do
     set -- $case
     status=0; "$work/ends" "$1" > "$work/ends.$1" 2> "$work/ends.$1.err" || status=$?
@@ -28,9 +30,9 @@ ends() {
   done
 }
 stacks() {
-  "$dream" build "$at/tests/stacks.dream" -o "$work/stacks" $(linked lib) || return 1
-  "$dream" build -O "$at/tests/stacks.dream" -o "$work/stacks-fast" $(linked lib) || return 1
-  "$dream" build "$at/tests/stacks.dream" -o "$work/stacks-stress" $(linked lib-stress) || return 1
+  built "$at/tests/stacks.dream" -o "$work/stacks" || return 1
+  built -O "$at/tests/stacks.dream" -o "$work/stacks-fast" || return 1
+  built "$stressed/$at/tests/stacks.dream" -o "$work/stacks-stress" || return 1
   for case in "stacks deep" "stacks-fast deep" "stacks-stress light"; do
     set -- $case
     rounds=$("$work/$1" "$2") || { echo "$1 $2 ended with $?"; return 1; }
@@ -38,15 +40,15 @@ stacks() {
   done
 }
 example() {
-  "$dream" build -O "$at/examples/plugins.dream" -o "$work/plugins" $(linked lib) || return 1
+  built -O "$at/examples/plugins.dream" -o "$work/plugins" || return 1
   "$work/plugins" > "$work/plugins.txt" || return 1
   diff "$at/examples/plugins.txt" "$work/plugins.txt"
 }
 run() {
   case $1 in
-    debug)   "$dream" test "$at/tests/main.dream" $(linked lib) ;;
-    release) "$dream" test -O "$at/tests/main.dream" $(linked lib) ;;
-    stress)  "$dream" test "$at/tests/main.dream" $(linked lib-stress) ;;
+    debug)   "$dream" test "$at/tests/main.dream" ;;
+    release) "$dream" test -O "$at/tests/main.dream" ;;
+    stress)  "$dream" test "$stressed/$at/tests/main.dream" ;;
     *)       "$1" ;;
   esac
 }

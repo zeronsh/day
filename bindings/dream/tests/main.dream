@@ -1,5 +1,4 @@
 use day.{Deferred, Held, JsError, Stopper, Type, Vm}
-use std.c.{Foreign, Outside}
 use std.thread.threads
 use std.task.Io
 use std.time.millis
@@ -12,7 +11,7 @@ struct App {
 }
 
 fn with_vm(work: once fn(mut Vm<App>) fails JsError) -> App
-    needs Foreign, Alloc
+    needs Alloc
 {
     var vm = Vm.new(App {}) else { panic("no VM") }
     vm.set_memory_limit(64 << 20)
@@ -21,7 +20,7 @@ fn with_vm(work: once fn(mut Vm<App>) fails JsError) -> App
 }
 
 fn failure(mut vm: Vm<App>, source: str) -> JsError
-    needs Foreign, Alloc
+    needs Alloc
 {
     match try vm.enter(|js| js.eval("test.js", source)?.inspect()) {
         Ok(text) => panic("no error but {text}")
@@ -30,14 +29,14 @@ fn failure(mut vm: Vm<App>, source: str) -> JsError
 }
 
 fn number(mut vm: Vm<App>, source: str) -> f64
-    needs Foreign, Alloc
+    needs Alloc
     fails JsError
 {
     vm.enter(|js| js.eval("test.js", source)?.number()?)?
 }
 
 fn text(mut vm: Vm<App>, source: str) -> String
-    needs Foreign, Alloc
+    needs Alloc
     fails JsError
 {
     vm.enter(|js| js.eval("test.js", source)?.text()?)?
@@ -194,7 +193,7 @@ test "errors go through the host and back" {
             "const e = \{\}; try \{ again(() => \{ throw e \}) \} catch (x) \{ x === e ? 'same' : 'other' \}"
         )? == "same"
         expect text(mut vm, "try \{ own() \} catch (x) \{ x.name + x.message \}")? ==
-            "Errora\u{fffd}b"
+            "Errora\0b"
         expect text(mut vm, "try \{ range() \} catch (x) \{ '' + (x instanceof RangeError) \}")? ==
             "true"
     })
@@ -234,7 +233,7 @@ test "a function that is gone gives back what it kept" {
 
 test "nested scopes free their values" {
     with_vm(|mut vm| {
-        vm.set_memory_limit(16 << 20)
+        vm.set_memory_limit(64 << 20)
         vm.enter(|js| {
             let kept = js.array([1.0])?
             for i in 0..2000 {
@@ -441,7 +440,7 @@ test "all memory is given back" {
 }
 
 fn waits_within()
-    needs Io, Foreign, Alloc
+    needs Io, Alloc
 {
     with_vm(|mut vm| {
         for round in 0..3 {

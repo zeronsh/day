@@ -4,7 +4,7 @@ case ${1:-} in -*) echo "usage: [DREAM=PATH] [JOBS=N] [LIMIT=SECONDS] tests/unit
 root=$PWD; . tools/dream.sh; export dream cpu
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; export work
 used=$(sed -nE 's/^ *(pub )?use day\.([a-z_0-9]+).*/\2/p' src/*.dream src/day/*.dream | sort -u)
-[ $# -gt 0 ] || set -- $(ls src src/day | grep '\.dream$' | grep -v '\..*\.' | sed 's/\.dream$//' | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })
+[ $# -gt 0 ] || set -- $(ls src src/day | grep '\.dream$' | grep -v '\..*\.' | sed 's/\.dream$//' | grep -vx day | sort | { echo "$used" > "$work/used"; comm -23 - "$work/used"; })
 [ $# -gt 0 ] || { echo "no modules found"; exit 2; }
 stuck=$PWD/build/units-stuck limit=${LIMIT:-600}; export stuck limit
 cat > "$work/family.sh" <<'END'

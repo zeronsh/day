@@ -44,6 +44,16 @@ const STACK_LEAST: usize = 32 << 10
 
 type Told = static fn(mut Vm, bool, [u8])
 
+pub const OWN: usize = 1
+
+pub struct Own {
+    pub call: static fn(u64) -> u64
+    pub release: static fn(usize)
+    pub print: static fn(usize, bool, [u8])
+    pub find: static fn(usize, [u8], [u8]) -> u64
+    pub read: static fn(usize, [u8]) -> u64
+}
+
 pub struct Embed {
     pub handles: Handles = Handles.over(8, 0, 0)
     pub refs: Handles = Handles.over(8, 0, 0)
@@ -59,6 +69,7 @@ pub struct Embed {
     bounds: Bounds = Bounds { low: 0, high: 0 }
     steady: Bounds = Bounds { low: 0, high: 0 }
     pub told: Told? = None
+    pub host: Own? = None
     pub console: usize = 0
     pub console_data: usize = 0
     pub resolve: usize = 0
@@ -262,6 +273,10 @@ fn thread_bounds(mine: u64) -> Bounds {
         high: raw.load_nth<u64>(mine, THREAD_HIGH) as usize
     }
 }
+
+pub fn on_thread_stack() -> bool { thread_bounds(thread_words()).holds(here()) }
+
+pub fn stands_at_home(vm: Vm) -> bool { vm.embed.bounds.holds(here()) }
 
 @inline
 fn is_steady(vm: Vm, mine: u64) -> bool {

@@ -2,7 +2,7 @@
 
 use std.intrinsics.addr_of
 use day.calls.{native_low, stack_low, too_deep}
-use day.embed.{calm, given, kept_surely, room_for, scope_close, scope_open, uncalm}
+use day.embed.{OWN, calm, given, kept_surely, room_for, scope_close, scope_open, uncalm}
 use day.frame.{Regs, table_of}
 use day.function.fn_materialize
 use day.gc.{alloc_leaf_apart as alloc_leaf, barrier_apart as barrier_cell, external, finalizer}
@@ -53,7 +53,8 @@ struct HostMemory {
     bytes: i64
 }
 
-fn release_call(release: usize, data: usize) {
+fn release_call(vm: Vm, release: usize, data: usize) {
+    if release == OWN && vm.embed.host is Some(own) { return (own.release)(data) }
     if release != 0 { raw.outside<(usize,), ()>(release as u64, (data,)) }
 }
 
@@ -86,7 +87,11 @@ fn host_run(mut vm: Vm, this: Value, target: Value, args: [Value]) -> Value
     uncalm(vm)
     vm.embed.mode = 0
     let at = addr_of(info).address() as u64
-    let answer = raw.outside<(u64, u64), u64>(f.callback as u64, (place_of(vm), at))
+    let answer = if f.callback == OWN && vm.embed.host is Some(own) {
+        (own.call)(at)
+    } else {
+        raw.outside<(u64, u64), u64>(f.callback as u64, (place_of(vm), at))
+    }
     calm(mut vm)
     let made = try given(mut vm, answer)
     vm.top = top
@@ -123,7 +128,7 @@ fn host_construct(mut vm: Vm, target: Value, args: [Value]) -> Value
 
 fn function_release(mut vm: Vm, cell: Gc<Cell>) {
     let f: Gc<HostFunction> = cell.to()
-    release_call(f.release, f.data)
+    release_call(vm, f.release, f.data)
 }
 
 pub fn host_function(
@@ -163,7 +168,7 @@ pub fn host_constructor(mut vm: Vm, o: Gc<Object>, prototype: Gc<Object>)
 
 fn object_release(mut vm: Vm, cell: Gc<Cell>) {
     let o: Gc<HostObject> = cell.to()
-    release_call(raw.load<usize>(o.class as u64), o.data)
+    release_call(vm, raw.load<usize>(o.class as u64), o.data)
 }
 
 pub fn host_object(mut vm: Vm, class: usize, data: usize, proto: Link<Object>) -> Gc<Object>
@@ -184,7 +189,7 @@ pub fn host_data(v: Value, class: usize) -> usize {
 fn memory_release(mut vm: Vm, cell: Gc<Cell>) {
     let m: Gc<HostMemory> = cell.to()
     external(mut vm, -m.bytes)
-    release_call(m.release, m.data)
+    release_call(vm, m.release, m.data)
 }
 
 pub fn host_buffer(mut vm: Vm, bytes: u64, len: i64, release: usize, data: usize) -> Gc<ArrayBuffer>
@@ -236,6 +241,9 @@ pub fn text_kept(mut vm: Vm, text: Gc<Text>) -> (Gc<Cell>, usize)
 }
 
 pub fn console_told(mut vm: Vm, is_error: bool, text: [u8]) {
+    if vm.embed.console == OWN && vm.embed.host is Some(own) {
+        return (own.print)(vm.embed.console_data, is_error, text)
+    }
     uncalm(vm)
     raw.outside<(usize, bool, u64, usize), ()>(vm.embed.console as u64, (
         vm.embed.console_data,
@@ -246,19 +254,26 @@ pub fn console_told(mut vm: Vm, is_error: bool, text: [u8]) {
     calm(mut vm)
 }
 
-fn host_asked(mut vm: Vm, which: usize, first: Gc<Text>, second: Gc<Text>) -> Value
+fn host_asked(mut vm: Vm, is_find: bool, first: Gc<Text>, second: Gc<Text>) -> Value
     fails Thrown
 {
+    let which = if is_find { vm.embed.resolve } else { vm.embed.load }
     if which == 0 { return UNDEFINED }
-    let (a, b) = (text_kept(mut vm, first)?.0, text_kept(mut vm, second)?.0)
+    let ((a, n), (b, m)) = (text_kept(mut vm, first)?, text_kept(mut vm, second)?)
     let scope = scope_open(mut vm)
     uncalm(vm)
-    let answer = raw.outside<(u64, usize, u64, u64), u64>(which as u64, (
-        place_of(vm),
-        vm.embed.loader_data,
-        a.bits + 8,
-        b.bits + 8
-    ))
+    let data = vm.embed.loader_data
+    let answer = if vm.embed.host is Some(own) {
+        let (first, second) = (a.items_at<u8>(a.bits, 8, n), b.items_at<u8>(b.bits, 8, m))
+        if is_find { (own.find)(data, first, second) } else { (own.read)(data, first) }
+    } else {
+        raw.outside<(u64, usize, u64, u64), u64>(which as u64, (
+            place_of(vm),
+            data,
+            a.bits + 8,
+            b.bits + 8
+        ))
+    }
     calm(mut vm)
     let made = try given(mut vm, answer)
     scope_close(mut vm, scope, UNDEFINED)
@@ -272,8 +287,7 @@ fn host_asked(mut vm: Vm, which: usize, first: Gc<Text>, second: Gc<Text>) -> Va
 fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
     fails Thrown
 {
-    let which = vm.embed.resolve
-    let v = host_asked(mut vm, which, specifier, referrer)?
+    let v = host_asked(mut vm, true, specifier, referrer)?
     if v.is_nullish() { return Link.none() }
     vm.to_text(v)?.link()
 }
@@ -281,9 +295,8 @@ fn find(mut vm: Vm, specifier: Gc<Text>, referrer: Gc<Text>) -> Link<Text>
 fn read(mut vm: Vm, name: Gc<Text>, kind: Value) -> Loaded
     fails Thrown
 {
-    let which = vm.embed.load
     let of = kind.string() else { vm.empty() }
-    let v = host_asked(mut vm, which, name, of)?
+    let v = host_asked(mut vm, false, name, of)?
     if v.is_nullish() { return Absent }
     if !kind.is_string() && module_behind(v) is Some(m) { return Ready(m) }
     let text = vm.to_text(v)?
