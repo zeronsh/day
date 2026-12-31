@@ -64,7 +64,7 @@ int main(void) {
 	day_set(vm, global, "print", day_function(vm, "print", 0, print, NULL, NULL));
 	day_close_scope(vm, scope, day_undefined());
 	day_set_heap_limit(vm, 16 << 20);
-	day_set_time_limit(vm, BUDGET);
+	if (!day_set_time_limit(vm, BUDGET)) { puts("no time limit"); return 1; }
 
 	int failures = 0;
 	failures += run(vm, "counter.js", "const c = new Counter; for (let i = 1; i <= 100; i++) c.add(i); print('total', c.add(0))");
