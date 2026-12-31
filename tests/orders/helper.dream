@@ -11,6 +11,7 @@ const ADD: usize = 0
 const LOOSE: usize = 0
 const ASKED: u32 = 1
 const REST: u32 = 2
+const JOINED: u32 = 2
 
 foreign let asked: [u32; SERVERS] = [0; SERVERS]
 foreign let ended: [u32; SERVERS] = [0; SERVERS]
@@ -32,6 +33,7 @@ pub fn helper_begun(work: foreign fn(usize) -> usize, run: usize) -> usize {
 pub fn helper_ended(id: usize) {
     let bell = addr_of(ended().place()[id - 1])
     while atomic_observe(bell) == 0 { sleep_on(bell.address() as u64, 0) }
+    if !atomic_replace<u32, LOOSE>(bell, 1, JOINED).1 { panic("a helper ended twice") }
 }
 
 pub fn forks_heard(before: foreign fn(), after: foreign fn(), child: foreign fn()) -> bool {
@@ -54,7 +56,7 @@ pub fn model_rest(i: usize) {
     if atomic_replace<u32, LOOSE>(bell, 0, REST).1 { rung(bell) }
 }
 
-pub fn model_ended(i: usize) -> bool { atomic_peek(addr_of(ended().place()[i])) == 1 }
+pub fn model_ended(i: usize) -> bool { atomic_peek(addr_of(ended().place()[i])) != 0 }
 
 pub fn model_reset() {
     watch_reset()
